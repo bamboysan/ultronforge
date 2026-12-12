@@ -48,6 +48,28 @@ def _purge_file_and_blob(path: Path) -> None:
                 pass
 
 
+def _run_live_cmd(cmd: str, *, check: bool = True) -> int:
+    """Run a shell command while streaming stdout/stderr live line-by-line (visible in Jupyter/Colab)."""
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    proc = subprocess.Popen(
+        cmd,
+        shell=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        env=env,
+    )
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        print(line, end="", flush=True)
+    rc = proc.wait()
+    if check and rc != 0:
+        raise subprocess.CalledProcessError(rc, cmd)
+    return rc
+
+
 def _download_with_retry(fn: Any, *args: Any, max_retries: int = 5, **kwargs: Any) -> Any:
     for attempt in range(1, max_retries + 1):
         try:
@@ -160,6 +182,14 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
     state = ResumeCheckpointState(active_root / "resume_state.json")
     out_dtype = torch.bfloat16 if qcfg.full_dtype == "bfloat16" else torch.float16
     produced_artifact: dict[str, Any] = {}
+
+    # Reuse an already-downloaded local source_checkpoint in active_root if all expected shards are present
+    cached_src = active_root / "source_checkpoint"
+    if source_dir is None and cached_src.exists() and (cached_src / "config.json").exists():
+        expected_shards = sorted(set(weight_index["weight_map"].values())) if weight_index else ["model.safetensors"]
+        if expected_shards and all((cached_src / sf).exists() for sf in expected_shards):
+            source_dir = cached_src
+            print(f"[Cache] Reusing already-downloaded local checkpoint -> {source_dir} (0 GB re-download!)", flush=True)
 
     # --- PATH A0: ULTRON-X Zero-Blob Shard-by-Shard GPU Streaming (supports 3D fused MoE like Qwen4 & 2D Dense!) ---
     if target_fmt.startswith("ULTRON_X_"):
@@ -275,6 +305,9 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
             raw_dir = active_root / "source_checkpoint"
             raw_dir.mkdir(parents=True, exist_ok=True)
             print(f"[Acquire] Downloading '{repo_id}' (bounded max_workers=2) -> {raw_dir}...", flush=True)
+            ignore_pats = ["*.bin", "*.pt", "*.pth", "original/*"]
+            if weight_index is not None:
+                ignore_pats.append("*.gguf")
             source_dir = Path(
                 _download_with_retry(
                     snapshot_download,
@@ -283,7 +316,7 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
                     token=token,
                     local_dir=str(raw_dir),
                     max_workers=2,
-                    ignore_patterns=["*.bin", "*.pt", "*.pth", "original/*"],
+                    ignore_patterns=ignore_pats,
                 )
             )
 
@@ -307,25 +340,48 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
             produced_artifact = {"format": target_fmt, "path": str(staging_dir), "size_gb": round(sz_gb, 3)}
 
         else:
-            # Single GGUF Output with Pre-Flight Check + Balanced Multi-Domain imatrix + Sensitivity Mixed-Precision
+            # Single GGUF Output with Live Streaming Logs + VRAM-Safe imatrix + Sensitivity Mixed-Precision
             llama_dir = Path("/content/llama.cpp") if Path("/content").exists() else (active_root / "llama.cpp")
-            if not llama_dir.exists():
-                print("[GGUF] Cloning and building llama.cpp...", flush=True)
-                subprocess.run(f'git clone --depth 1 https://github.com/ggerganov/llama.cpp "{llama_dir}"', shell=True, check=True)
+            quant_bin = llama_dir / "build" / "bin" / "llama-quantize"
+            imat_bin = llama_dir / "build" / "bin" / "llama-imatrix"
+            if not quant_bin.exists():
+                print("[GGUF] Cloning and building llama.cpp (live output)...", flush=True)
+                if not llama_dir.exists():
+                    _run_live_cmd(f'git clone --depth 1 https://github.com/ggerganov/llama.cpp "{llama_dir}"')
                 cuda_flag = "-DGGML_CUDA=ON" if device == "cuda" else "-DGGML_CUDA=OFF"
-                subprocess.run(f'cmake -S "{llama_dir}" -B "{llama_dir}/build" {cuda_flag} -DLLAMA_CURL=OFF', shell=True, check=True)
-                subprocess.run(f'cmake --build "{llama_dir}/build" --config Release -j 4 --target llama-quantize llama-imatrix', shell=True, check=True)
+                _run_live_cmd(f'cmake -S "{llama_dir}" -B "{llama_dir}/build" {cuda_flag} -DLLAMA_CURL=OFF')
+                _run_live_cmd(f'cmake --build "{llama_dir}/build" --config Release -j 4 --target llama-quantize llama-imatrix')
 
+            free_disk = probe_free_disk_gb(active_root)
             inter_type = qcfg.gguf_intermediate_type
+            # Fast-path: if ample free disk exists, bf16 intermediate avoids 45+ min Python CPU q8_0 quantization!
+            if inter_type == "q8_0" and free_disk > max(profile.source_disk_gb * 1.35, 30.0) and not state.is_stage_done("gguf_inter_done"):
+                inter_type = "bf16"
+                print(f"[GGUF] Ample free disk ({free_disk:.1f} GB) -> using fast 'bf16' intermediate (~10x faster than CPU q8_0).", flush=True)
+
             inter_gguf = active_root / f"intermediate-{inter_type}.gguf"
+            # Reuse existing completed intermediate if resuming
+            for cand_t in (inter_type, "q8_0", "bf16", "f16"):
+                cand_p = active_root / f"intermediate-{cand_t}.gguf"
+                if state.is_stage_done("gguf_inter_done") and cand_p.exists() and cand_p.stat().st_size > 100 * 1024 * 1024:
+                    inter_gguf = cand_p
+                    inter_type = cand_t
+                    break
+
             out_gguf = staging_dir / f"{recipe.name}-{target_fmt}.gguf"
 
             if target_fmt in ("F16", "BF16"):
-                subprocess.run(f'"{sys.executable}" "{llama_dir}/convert_hf_to_gguf.py" "{source_dir}" --outfile "{out_gguf}" --outtype {target_fmt.lower()}', shell=True, check=True)
+                print(f"[GGUF] Converting source -> {out_gguf.name} ({target_fmt.lower()}, live output)...", flush=True)
+                _run_live_cmd(f'"{sys.executable}" "{llama_dir}/convert_hf_to_gguf.py" "{source_dir}" --outfile "{out_gguf}" --outtype {target_fmt.lower()}')
             else:
-                if not inter_gguf.exists():
-                    print(f"[GGUF] Converting source -> intermediate ({inter_type})...", flush=True)
-                    subprocess.run(f'"{sys.executable}" "{llama_dir}/convert_hf_to_gguf.py" "{source_dir}" --outfile "{inter_gguf}" --outtype {inter_type}', shell=True, check=True)
+                if not (state.is_stage_done("gguf_inter_done") and inter_gguf.exists()):
+                    if inter_gguf.exists():
+                        inter_gguf.unlink()
+                    print(f"[GGUF] Converting source -> intermediate ({inter_type}, live output)...", flush=True)
+                    _run_live_cmd(f'"{sys.executable}" "{llama_dir}/convert_hf_to_gguf.py" "{source_dir}" --outfile "{inter_gguf}" --outtype {inter_type}')
+                    state.mark_stage_done("gguf_inter_done", str(inter_gguf))
+                else:
+                    print(f"[GGUF Resume] Reusing completed intermediate -> {inter_gguf.name}", flush=True)
 
                 imatrix_arg = ""
                 if qcfg.use_imatrix and target_fmt not in ("Q8_0", "Q6_K"):
@@ -333,10 +389,26 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
                     calib_txt.write_text("\n\n".join(list(BALANCED_CALIBRATION_CORPUS) * 10), encoding="utf-8")
                     imat_path = active_root / "imatrix.dat"
                     if not imat_path.exists():
-                        print("[GGUF] Computing Balanced Multi-Domain imatrix...", flush=True)
-                        ngl = "99" if device == "cuda" else "0"
-                        subprocess.run(f'"{llama_dir}/build/bin/llama-imatrix" -m "{inter_gguf}" -f "{calib_txt}" -o "{imat_path}" --chunks 48 -ngl {ngl}', shell=True, check=True)
-                    if imat_path.exists():
+                        inter_gb = inter_gguf.stat().st_size / (1024**3)
+                        if device == "cuda" and vram_gb > 4.0:
+                            safe_ratio = min(1.0, max(0.0, (vram_gb - 3.0) / max(inter_gb * 1.15, 1.0)))
+                            ngl = 99 if safe_ratio >= 0.98 else max(0, int(profile.num_layers * safe_ratio))
+                        else:
+                            ngl = 0
+                        print(f"[GGUF] Computing Balanced Multi-Domain imatrix (inter={inter_gb:.1f} GB, VRAM={vram_gb:.1f} GB -> -ngl {ngl})...", flush=True)
+                        rc = _run_live_cmd(
+                            f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{imat_path}" -c 512 --chunks 24 -ngl {ngl}',
+                            check=False,
+                        )
+                        if rc != 0 and ngl > 0:
+                            print("[GGUF] GPU imatrix hit memory/op limit; retrying safely with -ngl 0 (CPU)...", flush=True)
+                            rc = _run_live_cmd(
+                                f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{imat_path}" -c 512 --chunks 16 -ngl 0',
+                                check=False,
+                            )
+                        if rc != 0:
+                            print("[GGUF] Warning: imatrix unavailable for this architecture/memory budget; continuing with Mixed-Precision quantization.", flush=True)
+                    if imat_path.exists() and imat_path.stat().st_size > 0:
                         imatrix_arg = f'--imatrix "{imat_path}"'
 
                 mix_flags = ""
@@ -346,8 +418,8 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
                         f"--token-embedding-type {qcfg.gguf_protect_embed_type} "
                         f'--tensor-type "attn_v\\.weight={qcfg.gguf_protect_output_type}"'
                     )
-                print(f"[GGUF] Quantizing -> {out_gguf.name}...", flush=True)
-                subprocess.run(f'"{llama_dir}/build/bin/llama-quantize" {imatrix_arg} {mix_flags} "{inter_gguf}" "{out_gguf}" {target_fmt}', shell=True, check=True)
+                print(f"[GGUF] Quantizing -> {out_gguf.name} (live output)...", flush=True)
+                _run_live_cmd(f'"{quant_bin}" {imatrix_arg} {mix_flags} "{inter_gguf}" "{out_gguf}" {target_fmt}')
 
                 if recipe.storage.cleanup_intermediates and inter_gguf.exists():
                     inter_gguf.unlink()

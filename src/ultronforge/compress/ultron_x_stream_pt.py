@@ -344,10 +344,12 @@ def stream_compress_hf_to_ultron_x(
     # Copy non-weight metadata files once
     if source_dir is not None:
         for f in source_dir.iterdir():
-            if f.is_file() and f.suffix != ".safetensors" and f.name != "model.safetensors.index.json":
+            if f.is_file() and f.suffix.lower() not in (".safetensors", ".gguf", ".bin", ".pt", ".pth") and f.name != "model.safetensors.index.json":
                 shutil.copy2(f, staging_dir / f.name)
-        shard_paths = sorted(source_dir.glob("*.safetensors"))
-        shard_list = [p.name for p in shard_paths]
+        if weight_index is not None:
+            shard_list = sorted(set(weight_index["weight_map"].values()))
+        else:
+            shard_list = [p.name for p in sorted(source_dir.glob("*.safetensors"))]
     else:
         meta_tmp = active_root / "_ux_meta_tmp"
         download_retry_fn(
@@ -357,7 +359,7 @@ def stream_compress_hf_to_ultron_x(
             token=token,
             local_dir=str(meta_tmp),
             max_workers=2,
-            ignore_patterns=["*.safetensors", "*.bin", "*.pt", "*.pth"],
+            ignore_patterns=["*.safetensors", "*.gguf", "*.bin", "*.pt", "*.pth"],
         )
         for f in meta_tmp.iterdir():
             if f.is_file():
