@@ -1151,8 +1151,82 @@ if hub_target:
         print(f"  model, tokenizer = load_ultron_x_model('./{slug}')", flush=True)
 print("=" * 72, flush=True)
 '''
+    c4 = '''# @title 4. Verify Intelligence: Real Fidelity Audit + Low-VRAM On-the-Fly Chat Test
+import importlib, json, subprocess, sys
+from pathlib import Path
+
+RUN_FIDELITY_AUDIT = True  # @param {type:"boolean"}
+RUN_LIVE_CHAT_TEST = True  # @param {type:"boolean"}
+SYNC_LOADER_TO_HF = True  # @param {type:"boolean"}
+CUSTOM_PROMPT = ""  # @param {type:"string"}
+
+REPO_DIR = Path("/content/ultronforge") if Path("/content").exists() else Path("./ultronforge_cloud")
+src_dir = str((REPO_DIR / "src").resolve())
+if src_dir not in sys.path:
+    sys.path.insert(0, src_dir)
+for _m in list(sys.modules):
+    if _m == "ultronforge" or _m.startswith("ultronforge."):
+        del sys.modules[_m]
+importlib.invalidate_caches()
+
+slug = MODEL_INPUT.strip().split("/")[-1].split(":")[0].replace(" ", "_")
+work_root = (Path("/content/ultron_work") if Path("/content").exists() else Path("./runs/workspace")) / slug
+orig_dir = work_root / "source_checkpoint"
+comp_dir = work_root / "publish_staging"
+
+# Refresh latest v2 On-the-Fly loader into staging (and optionally push the 15 KB loader file to HF Hub)
+from ultronforge.compress.ultron_x_runtime import write_ultron_x_hf_loader
+if (comp_dir / "ultron_x_manifest.json").exists():
+    loader_file = write_ultron_x_hf_loader(comp_dir)
+    if SYNC_LOADER_TO_HF and HF_REPO_ID.strip():
+        from huggingface_hub import HfApi
+        HfApi().upload_file(
+            path_or_fileobj=str(loader_file),
+            path_in_repo="ultron_x_loader.py",
+            repo_id=HF_REPO_ID.strip(),
+            repo_type="model",
+            commit_message="Update ultron_x_loader.py to v2.0 On-the-Fly Low-VRAM Inference",
+        )
+        print(f"[HF Hub] Updated ultron_x_loader.py v2.0 -> https://huggingface.co/{HF_REPO_ID.strip()}", flush=True)
+
+if RUN_FIDELITY_AUDIT and orig_dir.exists() and (comp_dir / "ultron_x_manifest.json").exists():
+    from ultronforge.compress.ultron_x_verify import verify_ultron_x_checkpoint
+    print("\\n[Audit] Measuring real activation-output Cosine Similarity & SQNR (Original vs Compressed)...", flush=True)
+    report = verify_ultron_x_checkpoint(orig_dir, comp_dir, max_tensors_per_codec=12)
+    print(json.dumps(report, indent=2), flush=True)
+
+if RUN_LIVE_CHAT_TEST and (comp_dir / "ultron_x_manifest.json").exists():
+    # Ensure transformers supports the target architecture (e.g. Qwen4Moe requires latest transformers)
+    cfg_raw = json.loads((comp_dir / "config.json").read_text(encoding="utf-8"))
+    archs = cfg_raw.get("architectures") or []
+    import transformers
+    if archs and not hasattr(transformers, archs[0]):
+        print(f"[Setup] Installing latest transformers from GitHub for {archs[0]}...", flush=True)
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "git+https://github.com/huggingface/transformers.git"], check=True)
+        importlib.invalidate_caches()
+
+    if str(comp_dir) not in sys.path:
+        sys.path.insert(0, str(comp_dir))
+    if "ultron_x_loader" in sys.modules:
+        del sys.modules["ultron_x_loader"]
+    from ultron_x_loader import load_ultron_x_model, run_quick_intelligence_suite
+
+    model, tokenizer = load_ultron_x_model(comp_dir, low_vram=True, trust_remote_code=TRUST_REMOTE_CODE)
+    run_quick_intelligence_suite(model, tokenizer, max_new_tokens=160)
+
+    if CUSTOM_PROMPT.strip():
+        import torch
+        dev = next(p.device for p in model.parameters() if p.device.type != "meta")
+        txt = tokenizer.apply_chat_template([{"role": "user", "content": CUSTOM_PROMPT.strip()}], tokenize=False, add_generation_prompt=True) if getattr(tokenizer, "chat_template", None) else CUSTOM_PROMPT.strip()
+        inp = tokenizer(txt, return_tensors="pt")
+        inp.pop("token_type_ids", None)
+        inp = {k: v.to(dev) for k, v in inp.items()}
+        with torch.no_grad():
+            out = model.generate(**inp, max_new_tokens=256, do_sample=False)
+        print("\\n--- [Custom Prompt] ---\\n" + tokenizer.decode(out[0][inp["input_ids"].shape[1]:], skip_special_tokens=True), flush=True)
+'''
     nb = new_notebook(
-        cells=[new_markdown_cell(md), new_code_cell(c1), new_code_cell(c2), new_code_cell(c3)],
+        cells=[new_markdown_cell(md), new_code_cell(c1), new_code_cell(c2), new_code_cell(c3), new_code_cell(c4)],
         metadata={"kernelspec": {"name": "python3", "display_name": "Python 3"}, "accelerator": "GPU"},
     )
     out = Path(output_path)
