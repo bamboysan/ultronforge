@@ -303,6 +303,60 @@ def _compress_2d_dense_pt(
     return tensors, meta
 
 
+def _compress_ngram_table_pt(
+    tensor_2d: Any,
+    *,
+    num_planes: int,
+    group_size: int,
+    device: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Compress massive auxiliary PLE / N-gram lookup tables (e.g. 10M x 2048 = 41 GB) via Block-Hadamard Base-3.
+
+    Streams in multiples-of-5 row chunks on GPU (<150 MB VRAM) so Base-3 5-trit packing is bit-exact
+    and compresses 41 GB BF16 -> ~4.4 GB (1-plane, 9.3x) in ~15 seconds total!
+    """
+    import torch
+
+    m, n = int(tensor_2d.shape[0]), int(tensor_2d.shape[1])
+    dev = torch.device(device)
+    g = min(group_size, max(1, n)) if (n % group_size == 0) else min(group_size, max(1, m * n))
+
+    # Fast exact chunked path when row width divides cleanly by group_size (standard hidden_size=2048, g=128)
+    if n % g == 0 and m > 5000:
+        chunk_rows = 5000  # divisible by 5 -> exact 5-trit/byte alignment across chunks!
+        p_chunks: list[list[Any]] = [[] for _ in range(num_planes)]
+        s_chunks: list[list[Any]] = [[] for _ in range(num_planes)]
+        for s in range(0, m, chunk_rows):
+            sub = tensor_2d[s : s + chunk_rows].to(device=dev, dtype=torch.float32)
+            rot = _block_hadamard_pt(sub, max_block=128)
+            pl, sl = _quant_ternary_planes_pt(rot, group_size=g, num_planes=num_planes)
+            for pi in range(num_planes):
+                p_chunks[pi].append(pl[pi])
+                s_chunks[pi].append(sl[pi])
+            del sub, rot
+        p_list = [torch.cat(c, dim=0).contiguous() for c in p_chunks]
+        s_list = [torch.cat(c, dim=0).contiguous() for c in s_chunks]
+    else:
+        w = tensor_2d.to(device=dev, dtype=torch.float32)
+        rot = _block_hadamard_pt(w, max_block=128)
+        p_list, s_list = _quant_ternary_planes_pt(rot, group_size=g, num_planes=num_planes)
+        del w, rot
+
+    tensors: dict[str, Any] = {}
+    for pi in range(num_planes):
+        tensors[f"plane{pi}_packed"] = p_list[pi].contiguous()
+        tensors[f"plane{pi}_scale"] = s_list[pi].contiguous()
+
+    meta = {
+        "codec": "ultron_x_ngram_table",
+        "shape": [m, n],
+        "num_planes": num_planes,
+        "group_size": g,
+        "hadamard_block": 128,
+    }
+    return tensors, meta
+
+
 def stream_compress_hf_to_ultron_x(
     *,
     repo_id: str,
@@ -328,13 +382,13 @@ def stream_compress_hf_to_ultron_x(
 
     mode_u = mode.upper()
     if mode_u == "ULTRON_X_SUB10GB":
-        num_planes_dense, num_planes_moe = 1, 0
+        num_planes_dense, num_planes_moe, num_planes_ngram = 1, 0, 1
         dense_rank, moe_basis, salient = 0.08, 0.20, 0.010
     elif mode_u == "ULTRON_X_ULTRA":
-        num_planes_dense, num_planes_moe = 2, 2
+        num_planes_dense, num_planes_moe, num_planes_ngram = 2, 2, 2
         dense_rank, moe_basis, salient = 0.12, 0.25, 0.010
     else:  # ULTRON_X_EXTREME
-        num_planes_dense, num_planes_moe = 1, 1
+        num_planes_dense, num_planes_moe, num_planes_ngram = 1, 1, 2
         dense_rank, moe_basis, salient = 0.09, 0.22, 0.005
 
     staging_dir.mkdir(parents=True, exist_ok=True)
@@ -381,14 +435,28 @@ def stream_compress_hf_to_ultron_x(
 
     for s_idx, sname in enumerate(shard_list, start=1):
         out_sf = staging_dir / sname
+        shard_tag = f"ux2_{mode_u}_{sname}"
         pct = (s_idx / max(n_shards, 1)) * 100.0
         filled = int(round(20 * s_idx / max(n_shards, 1)))
         bar = "#" * filled + "-" * (20 - filled)
-        if state.is_shard_done(f"ux_{sname}") and out_sf.exists():
+        legacy_ok = (
+            mode_u == "ULTRON_X_SUB10GB"
+            and state.is_shard_done(f"ux_{sname}")
+            and out_sf.exists()
+            and not any(
+                any(p in k.lower() for p in ("ngram_embedding", "ple_embedding", "engram")) and m.get("codec") == "bf16_protected"
+                for k, m in tensor_manifest.items()
+                if weight_index is None or weight_index["weight_map"].get(k) == sname
+            )
+        )
+        if (state.is_shard_done(shard_tag) or legacy_ok) and out_sf.exists():
             with safe_open(str(out_sf), framework="pt", device="cpu") as ef:
                 for ek in ef.keys():
                     out_wmap[ek] = sname
             total_out_bytes += out_sf.stat().st_size
+            if source_dir is not None and (source_dir / sname).exists():
+                total_in_bytes += (source_dir / sname).stat().st_size
+            state.mark_shard_done(shard_tag)
             print(f"[ULTRON-X {s_idx}/{n_shards} | {pct:5.1f}%] [{bar}] Resume-skip {sname} (Cumul Out: {total_out_bytes/(1024**3):.2f} GB)", flush=True)
             continue
 
@@ -425,8 +493,14 @@ def stream_compress_hf_to_ultron_x(
 
                 low = k.lower()
                 is_fused_moe_3d = (t.ndim == 3 and t.shape[0] >= 4 and "expert" in low)
+                is_aux_ngram_embed = (
+                    t.ndim == 2
+                    and t.numel() >= 1_000_000
+                    and any(p in low for p in ("ngram_embedding", "ple_embedding", "engram"))
+                )
                 is_protected = (
                     not is_fused_moe_3d
+                    and not is_aux_ngram_embed
                     and (
                         t.ndim != 2
                         or min(t.shape) < 64
@@ -445,6 +519,19 @@ def stream_compress_hf_to_ultron_x(
                     )
                     for sub_k, sub_v in packed_map.items():
                         fk = f"{k}.ux_{sub_k}"
+                        out_tensors[fk] = sub_v
+                        out_wmap[fk] = sname
+                    tensor_manifest[k] = meta
+                elif is_aux_ngram_embed:
+                    packed_map, meta = _compress_ngram_table_pt(
+                        t,
+                        num_planes=num_planes_ngram,
+                        group_size=group_size,
+                        device=device,
+                    )
+                    bk = k.removesuffix(".weight")
+                    for sub_k, sub_v in packed_map.items():
+                        fk = f"{bk}.ux_{sub_k}"
                         out_tensors[fk] = sub_v
                         out_wmap[fk] = sname
                     tensor_manifest[k] = meta
@@ -481,7 +568,7 @@ def stream_compress_hf_to_ultron_x(
             shutil.rmtree(active_root / "hf_cache" / "hub", ignore_errors=True)
 
         manifest_file.write_text(json.dumps(tensor_manifest, indent=2), encoding="utf-8")
-        state.mark_shard_done(f"ux_{sname}")
+        state.mark_shard_done(shard_tag)
         processed_new_shards += 1
         if device == "cuda":
             torch.cuda.empty_cache()

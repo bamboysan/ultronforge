@@ -142,6 +142,14 @@ def unpack_ultron_x_state_dict(
                     w_e.reshape(-1).index_add_(0, oidx, oval_all[ei].to(dev).float())
                 recon[ei] = w_e.to(dtype=target_dtype, device="cpu")
             state[key] = recon
+        elif codec == "ultron_x_ngram_table":
+            m, n = int(meta["shape"][0]), int(meta["shape"][1])
+            bk = key.removesuffix(".weight")
+            p_list = [get_t(f"{bk}.ux_plane{pi}_packed") for pi in range(meta["num_planes"])]
+            s_list = [get_t(f"{bk}.ux_plane{pi}_scale") for pi in range(meta["num_planes"])]
+            rot_r = _unpack_ternary_planes(p_list, s_list, (m, n), meta["group_size"], lut)
+            out = _block_hadamard(rot_r, max_block=meta["hadamard_block"])
+            state[key] = out.to(dtype=target_dtype, device="cpu")
         elif codec == "ultron_x_dense":
             m, n = int(meta["shape"][0]), int(meta["shape"][1])
             bk = key.removesuffix(".weight")

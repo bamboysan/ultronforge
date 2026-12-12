@@ -132,7 +132,9 @@ def test_ultron_x_streaming_pt_and_runner_ast() -> None:
     ast.parse(runner_src)
     ast.parse(ULTRON_X_LOADER_SOURCE)
     assert "ultron_x_fused_moe_3d" in ULTRON_X_LOADER_SOURCE
+    assert "ultron_x_ngram_table" in ULTRON_X_LOADER_SOURCE
     assert "bf16_protected" in ULTRON_X_LOADER_SOURCE
+    assert "ultron_x_ngram_table" in stream_src
     assert "stream_compress_hf_to_ultron_x" in runner_src
 
     # Importable even on CPU-only hosts without PyTorch installed

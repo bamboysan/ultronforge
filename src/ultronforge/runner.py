@@ -455,10 +455,12 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
         hub_id = recipe.publish.hub_repo_id
         api.create_repo(repo_id=hub_id, private=recipe.publish.private, exist_ok=True)
         print(f"[HF Hub] Uploading -> https://huggingface.co/{hub_id} ...", flush=True)
-        if recipe.publish.use_large_folder_upload and hasattr(api, "upload_large_folder"):
-            api.upload_large_folder(folder_path=str(staging_dir), repo_id=hub_id, repo_type="model")
-        else:
-            api.upload_folder(folder_path=str(staging_dir), repo_id=hub_id, commit_message=recipe.publish.commit_message)
+        api.upload_folder(
+            folder_path=str(staging_dir),
+            repo_id=hub_id,
+            repo_type="model",
+            commit_message=recipe.publish.commit_message,
+        )
         print(f"[HF Hub] Published: https://huggingface.co/{hub_id}", flush=True)
 
     return summary
