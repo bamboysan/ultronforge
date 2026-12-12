@@ -639,7 +639,7 @@ def load_ultron_x_model(
         ngram_groups: dict[str, list[tuple[int, str, dict[str, Any]]]] = {}
         for k, meta in manifest.items():
             if meta["codec"] == "ultron_x_ngram_table":
-                m_sh = re.match(r"^(.*)\.shard_(\d+)\.weight$", k)
+                m_sh = re.match(r"^(.*)\\.shard_(\\d+)\\.weight$", k)
                 if m_sh:
                     ngram_groups.setdefault(m_sh.group(1), []).append((int(m_sh.group(2)), k, meta))
                 else:

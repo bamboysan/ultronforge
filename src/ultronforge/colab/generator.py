@@ -1203,6 +1203,9 @@ if RUN_LIVE_CHAT_TEST and (comp_dir / "ultron_x_manifest.json").exists():
     if archs and not hasattr(transformers, archs[0]):
         print(f"[Setup] Installing latest transformers from GitHub for {archs[0]}...", flush=True)
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "git+https://github.com/huggingface/transformers.git"], check=True)
+        for _tm in list(sys.modules):
+            if _tm == "transformers" or _tm.startswith("transformers."):
+                del sys.modules[_tm]
         importlib.invalidate_caches()
 
     if str(comp_dir) not in sys.path:
