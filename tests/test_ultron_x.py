@@ -122,3 +122,20 @@ def test_ultron_x_checkpoint_packing_dense_and_moe_and_runtime_ast(tmp_path: Pat
     r = client.get("/api/prove/ultron-x")
     assert r.status_code == 200
     assert len(r.json()["moe_benchmark"]) >= 6
+
+
+def test_ultron_x_streaming_pt_and_runner_ast() -> None:
+    root = Path(__file__).resolve().parents[1] / "src" / "ultronforge"
+    stream_src = (root / "compress" / "ultron_x_stream_pt.py").read_text(encoding="utf-8")
+    runner_src = (root / "runner.py").read_text(encoding="utf-8")
+    ast.parse(stream_src)
+    ast.parse(runner_src)
+    ast.parse(ULTRON_X_LOADER_SOURCE)
+    assert "ultron_x_fused_moe_3d" in ULTRON_X_LOADER_SOURCE
+    assert "bf16_protected" in ULTRON_X_LOADER_SOURCE
+    assert "stream_compress_hf_to_ultron_x" in runner_src
+
+    # Importable even on CPU-only hosts without PyTorch installed
+    from ultronforge.compress.ultron_x_stream_pt import stream_compress_hf_to_ultron_x
+
+    assert callable(stream_compress_hf_to_ultron_x)

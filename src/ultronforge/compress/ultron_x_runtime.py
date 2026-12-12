@@ -117,8 +117,31 @@ def unpack_ultron_x_state_dict(
     state: dict[str, torch.Tensor] = {}
     for key, meta in manifest.items():
         codec = meta["codec"]
-        if codec == "fp16_protected":
+        if codec in ("fp16_protected", "bf16_protected"):
             state[key] = get_t(key).to(dtype=target_dtype, device="cpu")
+        elif codec == "ultron_x_fused_moe_3d":
+            e_cnt, m, n = int(meta["shape"][0]), int(meta["shape"][1]), int(meta["shape"][2])
+            mean_w = get_t(f"{key}.ux_mean_fp16").float()
+            u = get_t(f"{key}.ux_shared_u_q").float() * get_t(f"{key}.ux_shared_u_scale").float().unsqueeze(1)
+            v = get_t(f"{key}.ux_shared_v_q").float() * get_t(f"{key}.ux_shared_v_scale").float().unsqueeze(1)
+            cores_q = get_t(f"{key}.ux_cores_q")
+            cores_sc = get_t(f"{key}.ux_cores_scale")
+            oidx_all = get_t(f"{key}.ux_outlier_idx")
+            oval_all = get_t(f"{key}.ux_outlier_val")
+            p_all = [get_t(f"{key}.ux_plane{pi}_packed") for pi in range(meta["num_planes"])]
+            s_all = [get_t(f"{key}.ux_plane{pi}_scale") for pi in range(meta["num_planes"])]
+            recon = torch.empty((e_cnt, m, n), dtype=target_dtype, device="cpu")
+            for ei in range(e_cnt):
+                c = cores_q[ei].to(dev).float() * cores_sc[ei].to(dev).float().unsqueeze(1)
+                w_e = mean_w + ((u @ c) @ v)
+                if meta["num_planes"] > 0:
+                    rot_r = _unpack_ternary_planes([p[ei].to(dev) for p in p_all], [s[ei].to(dev) for s in s_all], (m, n), meta["group_size"], lut)
+                    w_e = w_e + _block_hadamard(rot_r, max_block=meta["hadamard_block"])
+                oidx = oidx_all[ei].to(device=dev, dtype=torch.long)
+                if oidx.numel() > 0:
+                    w_e.reshape(-1).index_add_(0, oidx, oval_all[ei].to(dev).float())
+                recon[ei] = w_e.to(dtype=target_dtype, device="cpu")
+            state[key] = recon
         elif codec == "ultron_x_dense":
             m, n = int(meta["shape"][0]), int(meta["shape"][1])
             bk = key.removesuffix(".weight")

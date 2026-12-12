@@ -161,36 +161,27 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
     out_dtype = torch.bfloat16 if qcfg.full_dtype == "bfloat16" else torch.float16
     produced_artifact: dict[str, Any] = {}
 
-    # --- PATH A0: ULTRON-X Breakthrough HSR-Codec (ULTRON_X_SUB10GB / ULTRON_X_EXTREME / ULTRON_X_ULTRA) ---
+    # --- PATH A0: ULTRON-X Zero-Blob Shard-by-Shard GPU Streaming (supports 3D fused MoE like Qwen4 & 2D Dense!) ---
     if target_fmt.startswith("ULTRON_X_"):
-        from ultronforge.compress.ultron_x import compress_checkpoint_ultron_x
+        from ultronforge.compress.ultron_x_stream_pt import stream_compress_hf_to_ultron_x
 
-        if source_dir is None:
-            raw_dir = active_root / "source_checkpoint"
-            raw_dir.mkdir(parents=True, exist_ok=True)
-            print(f"[ULTRON-X] Acquiring '{repo_id}' (bounded max_workers=2) -> {raw_dir}...", flush=True)
-            source_dir = Path(
-                _download_with_retry(
-                    snapshot_download,
-                    repo_id=repo_id,
-                    revision=revision,
-                    token=token,
-                    local_dir=str(raw_dir),
-                    max_workers=2,
-                    ignore_patterns=["*.bin", "*.pt", "*.pth", "original/*"],
-                )
-            )
-        print(f"[ULTRON-X] Running {target_fmt} HSR-Codec (Shared-Basis DeltaMoE + Base-3 1.58-bit Hadamard + FP16 Salient Rescue)...", flush=True)
-        ux_stats = compress_checkpoint_ultron_x(source_dir, staging_dir, mode=target_fmt, group_size=qcfg.group_size)
-        if recipe.storage.cleanup_intermediates and source_dir.name == "source_checkpoint":
-            shutil.rmtree(source_dir, ignore_errors=True)
-        produced_artifact = {
-            "format": target_fmt,
-            "path": str(staging_dir),
-            "size_gb": round(ux_stats["output_mb"] / 1024.0, 4),
-            "compression_ratio": ux_stats["compression_ratio"],
-            "mean_sqnr_db": ux_stats["mean_sqnr_db"],
-        }
+        print(f"[ULTRON-X] Starting Zero-Blob Shard-by-Shard {target_fmt} HSR-Codec on {device.upper()}...", flush=True)
+        produced_artifact = stream_compress_hf_to_ultron_x(
+            repo_id=repo_id,
+            revision=revision,
+            raw_cfg=raw_cfg,
+            weight_index=weight_index,
+            source_dir=source_dir,
+            active_root=active_root,
+            staging_dir=staging_dir,
+            state=state,
+            mode=target_fmt,
+            group_size=qcfg.group_size,
+            token=token,
+            device=device,
+            download_retry_fn=_download_with_retry,
+            purge_blob_fn=_purge_file_and_blob,
+        )
 
     # --- PATH A: Direct Zero-Blob Shard-by-Shard Streaming for FP8 / FULL_BF16 / FULL_FP16 ---
     elif target_fmt in ("FP8_E4M3", "FP8_E5M2", "FULL_BF16", "FULL_FP16") and weight_index is not None and source_dir is None:
