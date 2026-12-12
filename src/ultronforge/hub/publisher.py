@@ -26,7 +26,10 @@ def generate_hf_model_card(
     qcfg = recipe.compress.quantization
     arch = recipe.architecture_transform
 
+    target_fmt = qcfg.resolved_single_format()
     tags = ["ultronforge", "compressed", "high-fidelity"]
+    if target_fmt.startswith("ULTRON_X_"):
+        tags.extend(["ultron-x", "hsr-codec"])
     if qcfg.gguf_quants:
         tags.append("gguf")
     if any("FP8" in g.upper() for g in qcfg.gpu_quants):
@@ -42,28 +45,34 @@ def generate_hf_model_card(
 
     tag_lines = "\n".join(f"  - {t}" for t in tags)
 
-    # Artifact Matrix Markdown Table
+    # 1-to-1 Artifact Table
     art_rows = []
-    if qcfg.export_full_safetensors:
+    if target_fmt.startswith("ULTRON_X_"):
+        sz = est.artifact_sizes_gb.get(target_fmt, 0.0)
         art_rows.append(
-            f"| `full/` | Full Compressed Safetensors (`{qcfg.full_dtype.upper()}`) | ~{est.full_artifact_gb:.2f} GB | Drop-in `transformers` / `vLLM` / re-quantization reference |"
+            f"| `./` (Repo Root + `ultron_x_loader.py`) | **ULTRON-X HSR-Codec (`{target_fmt}`)** | ~{sz:.2f} GB | Standalone `ultron_x_loader.py` + PyTorch / `transformers` |"
         )
-    for gq in qcfg.gpu_quants:
-        sz = est.artifact_sizes_gb.get(gq.upper(), 0.0)
+    elif qcfg.export_full_safetensors:
         art_rows.append(
-            f"| `quantized/{gq.lower()}/` | GPU Quant (`{gq.upper()}`) | ~{sz:.2f} GB | High-throughput GPU serving (`vLLM` / `SGLang` / `transformers`) |"
+            f"| `./` (Repo Root) | Full Compressed Safetensors (`{qcfg.full_dtype.upper()}`) | ~{est.full_artifact_gb:.2f} GB | Drop-in `transformers` / `vLLM` / `SGLang` |"
         )
-    for gg in qcfg.gguf_quants:
-        sz = est.artifact_sizes_gb.get(gg.upper(), 0.0)
-        imat = " + `imatrix` Mixed-Precision" if qcfg.use_imatrix and gg.upper() not in ("F16", "BF16") else ""
-        art_rows.append(
-            f"| `gguf/{recipe.name}-{gg.upper()}.gguf` | GGUF `{gg.upper()}`{imat} | ~{sz:.2f} GB | `llama.cpp` / cross-platform CPU+GPU inference |"
-        )
+    else:
+        for gq in qcfg.gpu_quants:
+            sz = est.artifact_sizes_gb.get(gq.upper(), 0.0)
+            art_rows.append(
+                f"| `./` (Repo Root) | GPU Quant (`{gq.upper()}`) | ~{sz:.2f} GB | High-throughput GPU serving (`vLLM` / `SGLang` / `transformers`) |"
+            )
+        for gg in qcfg.gguf_quants:
+            sz = est.artifact_sizes_gb.get(gg.upper(), 0.0)
+            imat = " + `imatrix` Mixed-Precision" if qcfg.use_imatrix and gg.upper() not in ("F16", "BF16") else ""
+            art_rows.append(
+                f"| `{recipe.name}-{gg.upper()}.gguf` | GGUF `{gg.upper()}`{imat} | ~{sz:.2f} GB | `llama.cpp` / Ollama / LM Studio |"
+            )
     if arch.mtp_mode == "attach_draft":
         art_rows.append(
             f"| `mtp_draft_adapter/` | Lossless Speculative MTP Draft ({arch.mtp_num_heads} heads) | Lightweight | 1.8x–2.8x decoding speedup with lossless base verification |"
         )
-    artifact_table = "\n".join(art_rows) or "| `full/` | Full Safetensors | - | Reference checkpoint |"
+    artifact_table = "\n".join(art_rows) or "| `./` | Compressed Checkpoint | - | Reference checkpoint |"
 
     # Parity / Eval Table
     parity_section = ""
@@ -94,6 +103,56 @@ def generate_hf_model_card(
             + "\n"
         )
 
+    if target_fmt.startswith("ULTRON_X_"):
+        usage_block = f"""## Download & Usage (ULTRON-X HSR-Codec)
+
+### 1. Download from Hugging Face
+```bash
+pip install -U huggingface_hub safetensors torch transformers
+huggingface-cli download {hub_repo} --local-dir ./{recipe.name}
+```
+
+### 2. Load & Run in Python (Auto-Bundled `ultron_x_loader.py`)
+```python
+import sys
+sys.path.insert(0, "./{recipe.name}")
+from ultron_x_loader import load_ultron_x_model
+
+model, tokenizer = load_ultron_x_model("./{recipe.name}")
+inputs = tokenizer("Hello! Explain quantum computing simply:", return_tensors="pt").to(model.device)
+out = model.generate(**inputs, max_new_tokens=128)
+print(tokenizer.decode(out[0], skip_special_tokens=True))
+```"""
+    elif qcfg.gguf_quants:
+        gg_tag = qcfg.gguf_quants[0]
+        usage_block = f"""## Download & Usage (GGUF)
+
+### Download via Hugging Face CLI
+```bash
+huggingface-cli download {hub_repo} --local-dir ./{recipe.name}
+```
+
+### Run directly with `llama.cpp`
+```bash
+llama-cli -hf {hub_repo}:{gg_tag} -p "Explain orthogonal Hadamard rotation in neural network quantization."
+```"""
+    else:
+        usage_block = f"""## Download & Usage (Transformers / vLLM)
+
+### Download via Hugging Face CLI
+```bash
+huggingface-cli download {hub_repo} --local-dir ./{recipe.name}
+```
+
+### Load directly in Python
+```python
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+model_id = "{hub_repo}"
+tokenizer = AutoTokenizer.from_pretrained(model_id)
+model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype="auto", device_map="auto")
+```"""
+
     return f"""---
 base_model: {base_repo}
 library_name: transformers
@@ -113,6 +172,7 @@ All compression steps prioritize exact intelligence and logit-distribution fidel
 ## Compression Specification
 
 - **Source Checkpoint**: `{base_repo}` (`revision: {recipe.get_primary_source().revision}`)
+- **Target Format**: `{target_fmt}` (Strict 1-Input → 1-Output Architecture Mirror)
 - **Compression Tier**: `{recipe.compress.tier}`
 - **Architecture Mode**: `{arch.mode}` | **MTP Handling**: `{arch.mtp_mode}`
 - **Outlier Smoothing / Rotation**: `{recipe.compress.rotation_mode}`
@@ -120,29 +180,13 @@ All compression steps prioritize exact intelligence and logit-distribution fidel
 - **KL-Divergence Quality Gate**: `<= {recipe.compress.kl_quality_gate}`
 - **Original-as-Teacher Parity Recovery**: `{recipe.compress.parity_recovery.enabled}`
 
-## Available Artifacts
+## Available Artifact
 
 | Path | Format | Est. Size | Recommended Runtime |
 | :--- | :--- | :---: | :--- |
 {artifact_table}
 {parity_section}{eval_section}
-## Usage
-
-### Transformers / vLLM (Full Compressed or GPU Quantized)
-
-```python
-from transformers import AutoModelForCausalLM, AutoTokenizer
-
-model_id = "{hub_repo}"
-tokenizer = AutoTokenizer.from_pretrained(model_id, subfolder="full")
-model = AutoModelForCausalLM.from_pretrained(model_id, subfolder="full", torch_dtype="auto", device_map="auto")
-```
-
-### llama.cpp (GGUF)
-
-```bash
-llama-cli -hf {hub_repo}:{qcfg.gguf_quants[0] if qcfg.gguf_quants else 'Q4_K_M'} -p "Explain orthogonal Hadamard rotation in neural network quantization."
-```
+{usage_block}
 
 ## Reproducibility
 

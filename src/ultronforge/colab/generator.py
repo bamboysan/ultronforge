@@ -899,8 +899,8 @@ def generate_github_colab_notebook(
 3. Klik **Runtime → Run all** (`Ctrl+F9`).
 """
 
-    c1 = f'''# @title 1. Clone Private GitHub Repository & Install UltronForge Engine
-import os, subprocess, sys
+    c1 = f'''# @title 1. Clone / Update Private GitHub Repository & Install UltronForge Engine
+import importlib, os, subprocess, sys
 from pathlib import Path
 
 GITHUB_REPO = "{gh_repo}"
@@ -918,12 +918,26 @@ REPO_DIR = Path("/content/ultronforge") if Path("/content").exists() else Path("
 auth_prefix = f"{{GITHUB_TOKEN}}@" if GITHUB_TOKEN else ""
 clone_url = f"https://{{auth_prefix}}github.com/{{GITHUB_REPO}}.git"
 
-if REPO_DIR.exists():
-    subprocess.run(["git", "-C", str(REPO_DIR), "pull", "--ff-only"], check=True)
-else:
-    subprocess.run(["git", "clone", "--depth", "1", "-b", GITHUB_BRANCH, clone_url, str(REPO_DIR)], check=True)
+def _run_stream(cmd):
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        if GITHUB_TOKEN:
+            line = line.replace(GITHUB_TOKEN, "***")
+        print(line, end="", flush=True)
+    if proc.wait() != 0:
+        raise RuntimeError(f"Command failed (exit {{proc.returncode}})")
 
-subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", f"{{REPO_DIR}}[gpu]"], check=True)
+if REPO_DIR.exists():
+    _run_stream(["git", "-C", str(REPO_DIR), "pull", "--ff-only"])
+else:
+    _run_stream(["git", "clone", "--depth", "1", "-b", GITHUB_BRANCH, clone_url, str(REPO_DIR)])
+
+_run_stream([sys.executable, "-m", "pip", "install", "-q", "-e", f"{{REPO_DIR}}[gpu]"])
+src_dir = str((REPO_DIR / "src").resolve())
+if src_dir not in sys.path:
+    sys.path.insert(0, src_dir)
+importlib.invalidate_caches()
 print(f"[UltronForge] Engine ready from github.com/{{GITHUB_REPO}} ({{GITHUB_BRANCH}})", flush=True)
 '''
 
@@ -946,13 +960,28 @@ RECIPE_PATH.write_text(r"""{recipe_yaml}""", encoding="utf-8")
 print(f"[UltronForge] Active recipe saved -> {{RECIPE_PATH}}", flush=True)
 '''
 
-    c3 = '''# @title 3. Execute 1-to-1 High-Fidelity Compression & Hugging Face Hub Publish
-import subprocess, sys
+    c3 = '''# @title 3. Execute 1-to-1 High-Fidelity Compression (Live Progress) & Hugging Face Hub Publish
+import importlib, sys
+from pathlib import Path
 
-subprocess.run(
-    [sys.executable, "-m", "ultronforge.runner", "--recipe", str(RECIPE_PATH)],
-    check=True,
-)
+REPO_DIR = Path("/content/ultronforge") if Path("/content").exists() else Path("./ultronforge_cloud")
+src_dir = str((REPO_DIR / "src").resolve())
+if src_dir not in sys.path:
+    sys.path.insert(0, src_dir)
+
+for _mod in list(sys.modules):
+    if _mod == "ultronforge" or _mod.startswith("ultronforge."):
+        del sys.modules[_mod]
+importlib.invalidate_caches()
+
+from ultronforge.config import ForgeRecipe
+from ultronforge.runner import run_compression_pipeline
+
+recipe = ForgeRecipe.from_yaml(RECIPE_PATH)
+summary = run_compression_pipeline(recipe)
+print("\\n[Done] Output:", summary.get("output"), flush=True)
+if recipe.publish.push_to_hub and recipe.publish.hub_repo_id:
+    print(f"[Hugging Face] https://huggingface.co/{recipe.publish.hub_repo_id}", flush=True)
 '''
 
     nb = new_notebook(
@@ -991,8 +1020,8 @@ Runs directly from your **private GitHub repository** (`{github_repo}`).
 
 Select **Runtime → Change runtime type → GPU**, fill in Cell 2 (`MODEL_INPUT`, `OUTPUT_FORMAT`, `HF_REPO_ID`), then click **Runtime → Run all**.
 """
-    c1 = f'''# @title 1. Clone Private GitHub Repository & Install UltronForge
-import os, subprocess, sys
+    c1 = f'''# @title 1. Clone / Update Private GitHub Repository & Install UltronForge
+import importlib, os, subprocess, sys
 from pathlib import Path
 
 GITHUB_REPO = "{github_repo}"  # @param {{type:"string"}}
@@ -1010,16 +1039,34 @@ REPO_DIR = Path("/content/ultronforge") if Path("/content").exists() else Path("
 auth = f"{{GITHUB_TOKEN}}@" if GITHUB_TOKEN else ""
 url = f"https://{{auth}}github.com/{{GITHUB_REPO}}.git"
 
-if REPO_DIR.exists():
-    subprocess.run(["git", "-C", str(REPO_DIR), "pull", "--ff-only"], check=True)
-else:
-    subprocess.run(["git", "clone", "--depth", "1", "-b", GITHUB_BRANCH, url, str(REPO_DIR)], check=True)
+def _run_stream(cmd):
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        if GITHUB_TOKEN:
+            line = line.replace(GITHUB_TOKEN, "***")
+        print(line, end="", flush=True)
+    if proc.wait() != 0:
+        raise RuntimeError(f"Command failed (exit {{proc.returncode}})")
 
-subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", f"{{REPO_DIR}}[gpu]"], check=True)
+if REPO_DIR.exists():
+    print(f"[Git] Pulling latest changes from {{GITHUB_REPO}} ({{GITHUB_BRANCH}})...", flush=True)
+    _run_stream(["git", "-C", str(REPO_DIR), "pull", "--ff-only"])
+else:
+    print(f"[Git] Cloning {{GITHUB_REPO}} ({{GITHUB_BRANCH}})...", flush=True)
+    _run_stream(["git", "clone", "--depth", "1", "-b", GITHUB_BRANCH, url, str(REPO_DIR)])
+
+print("[Pip] Installing UltronForge GPU dependencies...", flush=True)
+_run_stream([sys.executable, "-m", "pip", "install", "-q", "-e", f"{{REPO_DIR}}[gpu]"])
+
+src_dir = str((REPO_DIR / "src").resolve())
+if src_dir not in sys.path:
+    sys.path.insert(0, src_dir)
+importlib.invalidate_caches()
 print(f"[UltronForge] Ready from github.com/{{GITHUB_REPO}} ({{GITHUB_BRANCH}})", flush=True)
 '''
     c2 = '''# @title 2. Configure 1 Input Model -> 1 Compressed Output & Hugging Face Destination
-import os
+import os, re
 
 MODEL_INPUT = ""  # @param {type:"string"}
 OUTPUT_FORMAT = "ULTRON_X_SUB10GB"  # @param ["ULTRON_X_SUB10GB", "ULTRON_X_EXTREME", "ULTRON_X_ULTRA", "AUTO", "FULL_BF16", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "Q8_0", "Q6_K", "Q5_K_M", "Q4_K_M", "IQ4_NL", "IQ4_XS", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M"]
@@ -1031,6 +1078,11 @@ MOUNT_GOOGLE_DRIVE = False  # @param {type:"boolean"}
 
 if not MODEL_INPUT.strip():
     raise ValueError("Fill in MODEL_INPUT with any Hugging Face URL, Repo ID, or ollama command.")
+
+_hf_id = HF_REPO_ID.strip()
+if _hf_id:
+    if _hf_id.count("/") != 1 or ":" in _hf_id or not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$", _hf_id):
+        raise ValueError(f"Invalid HF_REPO_ID '{_hf_id}'. Use 'username/repo-name' (exactly ONE '/' and NO ':').")
 
 if MOUNT_GOOGLE_DRIVE or STORAGE_MODE == "external_mount_spillover":
     try:
@@ -1047,25 +1099,57 @@ if not os.environ.get("HF_TOKEN"):
             os.environ["HF_TOKEN"] = tok
     except Exception:
         pass
-print(f"[Config] Input: {MODEL_INPUT} -> 1 Output: {OUTPUT_FORMAT} | Storage: {STORAGE_MODE}", flush=True)
+print(f"[Config] Input: {MODEL_INPUT.strip()} -> 1 Output: {OUTPUT_FORMAT} | Storage: {STORAGE_MODE} | HF Target: {_hf_id or '(local only)'}", flush=True)
 '''
-    c3 = '''# @title 3. Execute 1-to-1 High-Fidelity Compression & Publish to Hugging Face Hub
-import subprocess, sys
+    c3 = '''# @title 3. Execute 1-to-1 High-Fidelity Compression (Live Progress) & Publish to Hugging Face Hub
+import importlib, sys
+from pathlib import Path
 
-cmd = [
-    sys.executable, "-m", "ultronforge.runner",
-    "--input", MODEL_INPUT.strip(),
-    "--format", OUTPUT_FORMAT,
-    "--storage", STORAGE_MODE,
-]
-if HF_REPO_ID.strip():
-    cmd.extend(["--push-to-hub", HF_REPO_ID.strip()])
-if PRIVATE_HF_REPO:
-    cmd.append("--private")
-if TRUST_REMOTE_CODE:
-    cmd.append("--trust-remote-code")
+REPO_DIR = Path("/content/ultronforge") if Path("/content").exists() else Path("./ultronforge_cloud")
+src_dir = str((REPO_DIR / "src").resolve())
+if src_dir not in sys.path:
+    sys.path.insert(0, src_dir)
 
-subprocess.run(cmd, check=True)
+# Reload runner module so git pull updates take effect immediately without restarting runtime
+for _mod in list(sys.modules):
+    if _mod == "ultronforge" or _mod.startswith("ultronforge."):
+        del sys.modules[_mod]
+importlib.invalidate_caches()
+
+from ultronforge.config import ForgeRecipe, ModelSourceSpec, PublishConfig, QuantizationConfig, StorageConfig
+from ultronforge.runner import run_compression_pipeline
+
+slug = MODEL_INPUT.strip().split("/")[-1].split(":")[0].replace(" ", "_")
+hub_target = HF_REPO_ID.strip() or None
+
+recipe = ForgeRecipe(
+    name=slug,
+    source=ModelSourceSpec(input=MODEL_INPUT.strip(), trust_remote_code=TRUST_REMOTE_CODE),
+    storage=StorageConfig(mode=STORAGE_MODE),
+    publish=PublishConfig(push_to_hub=bool(hub_target), hub_repo_id=hub_target, private=PRIVATE_HF_REPO),
+)
+recipe.compress.quantization = QuantizationConfig(target_format=OUTPUT_FORMAT)
+
+# Runs directly in-process so ALL tqdm download bars, shard progress, ETA & HF upload bars stream LIVE!
+summary = run_compression_pipeline(recipe)
+
+print("\\n" + "=" * 72, flush=True)
+print("ULTRONFORGE COMPRESSION & PUBLISH COMPLETE", flush=True)
+print("=" * 72, flush=True)
+out_info = summary.get("output", {})
+print(f"Format       : {out_info.get('format')}", flush=True)
+print(f"Final Size   : {out_info.get('size_gb')} GB (Compression: {out_info.get('compression_ratio', 'N/A')}x)", flush=True)
+print(f"Local Folder : {out_info.get('path')}", flush=True)
+if hub_target:
+    print(f"Hugging Face : https://huggingface.co/{hub_target}", flush=True)
+    print(f"\\n[Download Command] Run on any machine/server:", flush=True)
+    print(f"  huggingface-cli download {hub_target} --local-dir ./{slug}", flush=True)
+    if str(out_info.get("format", "")).startswith("ULTRON_X_"):
+        print(f"\\n[Load in Python]:", flush=True)
+        print(f"  import sys; sys.path.insert(0, './{slug}')", flush=True)
+        print(f"  from ultron_x_loader import load_ultron_x_model", flush=True)
+        print(f"  model, tokenizer = load_ultron_x_model('./{slug}')", flush=True)
+print("=" * 72, flush=True)
 '''
     nb = new_notebook(
         cells=[new_markdown_cell(md), new_code_cell(c1), new_code_cell(c2), new_code_cell(c3)],

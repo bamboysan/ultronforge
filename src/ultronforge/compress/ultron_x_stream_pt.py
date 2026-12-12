@@ -373,21 +373,26 @@ def stream_compress_hf_to_ultron_x(
     out_wmap: dict[str, str] = {}
     total_out_bytes = 0
     total_in_bytes = 0
+    processed_new_shards = 0
     t_start = time.time()
+    n_shards = len(shard_list)
 
     for s_idx, sname in enumerate(shard_list, start=1):
         out_sf = staging_dir / sname
+        pct = (s_idx / max(n_shards, 1)) * 100.0
+        filled = int(round(20 * s_idx / max(n_shards, 1)))
+        bar = "#" * filled + "-" * (20 - filled)
         if state.is_shard_done(f"ux_{sname}") and out_sf.exists():
             with safe_open(str(out_sf), framework="pt", device="cpu") as ef:
                 for ek in ef.keys():
                     out_wmap[ek] = sname
             total_out_bytes += out_sf.stat().st_size
-            print(f"[ULTRON-X Resume {s_idx}/{len(shard_list)}] Reusing {sname}", flush=True)
+            print(f"[ULTRON-X {s_idx}/{n_shards} | {pct:5.1f}%] [{bar}] Resume-skip {sname} (Cumul Out: {total_out_bytes/(1024**3):.2f} GB)", flush=True)
             continue
 
         t_s = time.time()
         print(
-            f"[ULTRON-X {s_idx}/{len(shard_list)}] Streaming {sname} ({mode_u} on {device.upper()} | Free disk: {probe_free_disk_gb(active_root):.1f} GB)...",
+            f"[ULTRON-X {s_idx}/{n_shards} | {pct:5.1f}%] [{bar}] Downloading & compressing {sname} ({mode_u} on {device.upper()} | Free disk: {probe_free_disk_gb(active_root):.1f} GB)...",
             flush=True,
         )
         if source_dir is not None:
@@ -475,12 +480,17 @@ def stream_compress_hf_to_ultron_x(
 
         manifest_file.write_text(json.dumps(tensor_manifest, indent=2), encoding="utf-8")
         state.mark_shard_done(f"ux_{sname}")
+        processed_new_shards += 1
         if device == "cuda":
             torch.cuda.empty_cache()
         gc.collect()
+        elapsed_s = max(time.time() - t_start, 0.1)
+        avg_s = elapsed_s / max(processed_new_shards, 1)
+        eta_min = (avg_s * max(n_shards - s_idx, 0)) / 60.0
         print(
-            f"  -> {sname}: {in_shard_b/(1024**3):.2f} GB -> {out_shard_b/(1024**3):.2f} GB "
-            f"({in_shard_b/max(out_shard_b,1):.1f}x) in {time.time()-t_s:.1f}s",
+            f"  -> Done {sname}: {in_shard_b/(1024**3):.2f} GB -> {out_shard_b/(1024**3):.2f} GB "
+            f"({in_shard_b/max(out_shard_b,1):.1f}x) in {time.time()-t_s:.1f}s | "
+            f"Total Out: {total_out_bytes/(1024**3):.2f} GB | ETA: ~{eta_min:.1f} min | Free Disk: {probe_free_disk_gb(active_root):.1f} GB",
             flush=True,
         )
 
