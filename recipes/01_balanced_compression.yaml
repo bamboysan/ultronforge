@@ -1,0 +1,46 @@
+name: template_balanced_q4km
+description: Strict 1-to-1 high-fidelity compression template (architecture mirrors source model) producing a single Q4_K_M output with offline-fusable SmoothQuant, mixed-precision protection, and balanced imatrix.
+version: "3.0"
+source:
+  input: org/model-name
+  revision: main
+  trust_remote_code: false
+architecture_transform:
+  mode: native
+  mtp_mode: preserve
+compress:
+  tier: balanced_parity
+  rotation_mode: offline_fusable
+  sensitivity_mixed_precision: true
+  kl_quality_gate: 0.03
+  calibration_mode: sequential_block
+  parity_recovery:
+    enabled: false
+  quantization:
+    enabled: true
+    target_format: Q4_K_M
+    use_imatrix: true
+    gguf_intermediate_type: q8_0
+    gguf_protect_output_type: Q6_K
+    gguf_protect_embed_type: Q6_K
+storage:
+  mode: auto
+  cleanup_intermediates: true
+  resumable: true
+publish:
+  push_to_hub: false
+  hub_repo_id: username/compressed-model-q4km
+  private: false
+  generate_model_card: true
+  use_large_folder_upload: true
+eval:
+  enabled: true
+  fast_kl_parity_gate: true
+  min_top1_agreement: 0.95
+runtime:
+  profile: auto
+  dtype: bfloat16
+  streaming_out_of_core: true
+  use_hf_transfer: false
+  github_repo: bamboysan/ultronforge
+  github_branch: main

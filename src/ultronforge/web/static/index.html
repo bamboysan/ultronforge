@@ -1,0 +1,920 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UltronForge — Universal 1-to-1 High-Fidelity LLM Compression</title>
+  <style>
+    :root {
+      --bg: #080a0f;
+      --bg-elev: #0f131b;
+      --bg-card: #131924;
+      --bg-input: #0a0d14;
+      --border: rgba(148, 163, 184, 0.14);
+      --border-hi: rgba(148, 163, 184, 0.28);
+      --text: #f1f5f9;
+      --text-2: #cbd5e1;
+      --muted: #64748b;
+      --blue: #3b82f6;
+      --cyan: #22d3ee;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #f43f5e;
+      --violet: #8b5cf6;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background:
+        radial-gradient(ellipse 65% 40% at 20% -5%, rgba(59,130,246,0.14), transparent 60%),
+        radial-gradient(ellipse 55% 35% at 85% 0%, rgba(34,211,238,0.10), transparent 55%),
+        var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13.5px;
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    /* NAV */
+    .nav {
+      position: sticky; top: 0; z-index: 50;
+      height: 54px; padding: 0 24px;
+      background: rgba(8, 10, 15, 0.82); backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo {
+      width: 30px; height: 30px; border-radius: 8px;
+      background: linear-gradient(135deg, #2563eb, #06b6d4);
+      display: grid; place-items: center; font-family: var(--mono); font-weight: 800; font-size: 14px; color: #fff;
+      box-shadow: 0 0 24px rgba(37, 99, 235, 0.35);
+    }
+    .brand-title { font-weight: 700; font-size: 14.5px; letter-spacing: -0.01em; }
+    .brand-sub { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+    .nav-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+      font-family: var(--mono); font-size: 11px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-2);
+    }
+    .pill-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--emerald); }
+    .pill-gh { border-color: rgba(139,92,246,0.35); color: #c4b5fd; background: rgba(139,92,246,0.1); }
+
+    /* CONTAINER */
+    .container { max-width: 1440px; margin: 0 auto; padding: 20px 24px 48px; }
+
+    /* HERO MODEL BAR */
+    .hero {
+      background: linear-gradient(180deg, rgba(19,25,36,0.92), rgba(15,19,27,0.96));
+      border: 1px solid var(--border-hi); border-radius: 14px; padding: 18px 20px; margin-bottom: 18px;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.35);
+    }
+    .hero-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+    .hero-top h1 { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+    .hero-top span { font-size: 12px; color: var(--muted); }
+    .omni-row { display: flex; gap: 10px; align-items: center; }
+    .omni-input {
+      flex: 1; height: 42px; background: var(--bg-input); border: 1px solid var(--border-hi); border-radius: 9px;
+      color: var(--text); font-family: var(--mono); font-size: 13px; padding: 0 14px; outline: none;
+      transition: border-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .omni-input:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(34,211,238,0.15); }
+    .omni-input::placeholder { color: var(--muted); }
+
+    /* 1-TO-1 MIRROR SUMMARY STRIP */
+    .mirror-strip {
+      margin-top: 14px; padding: 12px 14px; border-radius: 10px;
+      background: rgba(8, 10, 15, 0.65); border: 1px solid var(--border);
+      display: grid; grid-template-columns: 1.3fr auto 1.3fr; gap: 14px; align-items: center;
+    }
+    @media (max-width: 960px) { .mirror-strip { grid-template-columns: 1fr; } }
+    .m-side { display: flex; flex-direction: column; gap: 4px; }
+    .m-label { font-size: 10.5px; font-family: var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+    .m-val { font-family: var(--mono); font-size: 13px; font-weight: 700; color: var(--text); word-break: break-all; }
+    .m-meta { font-size: 11.5px; color: var(--text-2); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .m-arrow {
+      padding: 6px 12px; border-radius: 999px; font-family: var(--mono); font-size: 11.5px; font-weight: 700;
+      background: rgba(16,185,129,0.14); color: var(--emerald); border: 1px solid rgba(16,185,129,0.35);
+      text-align: center; white-space: nowrap;
+    }
+
+    /* MAIN 2-COLUMN SPLIT */
+    .split { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 18px; align-items: start; }
+    @media (max-width: 1100px) { .split { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 13px;
+      padding: 16px 18px; margin-bottom: 16px;
+    }
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+    .card-head h2 { font-size: 14px; font-weight: 700; letter-spacing: -0.01em; }
+    .card-desc { font-size: 12px; color: var(--muted); margin-bottom: 12px; }
+
+    /* BUTTONS */
+    .btn {
+      height: 36px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--border-hi);
+      background: var(--bg-elev); color: var(--text); font-size: 12.5px; font-weight: 600;
+      cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      text-decoration: none; white-space: nowrap; transition: all 0.15s ease;
+    }
+    .btn:hover { background: #1a2232; border-color: rgba(148,163,184,0.45); }
+    .btn-primary {
+      background: linear-gradient(135deg, #2563eb, #0891b2); border: none; color: #fff;
+      box-shadow: 0 6px 20px rgba(37, 99, 235, 0.3);
+    }
+    .btn-primary:hover { filter: brightness(1.1); transform: translateY(-1px); }
+    .btn-emerald {
+      background: linear-gradient(135deg, #059669, #0d9488); border: none; color: #fff;
+      box-shadow: 0 6px 18px rgba(5, 150, 105, 0.28);
+    }
+    .btn-emerald:hover { filter: brightness(1.08); transform: translateY(-1px); }
+    .btn-sm { height: 28px; padding: 0 10px; font-size: 11.5px; border-radius: 6px; }
+
+    /* SINGLE-SELECT FORMAT RADIO PILLS */
+    .fmt-group { margin-bottom: 12px; }
+    .fmt-group-label { font-family: var(--mono); font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 6px; }
+    .fmt-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+    .fmt-pill {
+      padding: 6px 11px; border-radius: 7px; border: 1px solid var(--border);
+      background: var(--bg-input); color: var(--text-2); font-family: var(--mono); font-size: 11.5px; font-weight: 600;
+      cursor: pointer; user-select: none; transition: all 0.14s ease; display: inline-flex; align-items: center; gap: 5px;
+    }
+    .fmt-pill:hover { border-color: var(--border-hi); color: #fff; }
+    .fmt-pill.selected {
+      background: rgba(34,211,238,0.14); border-color: var(--cyan); color: var(--cyan);
+      box-shadow: 0 0 0 1px rgba(34,211,238,0.35);
+    }
+    .fmt-pill .sub-b { font-size: 10px; color: var(--muted); font-weight: 400; }
+    .fmt-pill.selected .sub-b { color: #a5f3fc; }
+
+    /* FORM CONTROLS */
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 640px) { .grid-2 { grid-template-columns: 1fr; } }
+    .fld label { display: block; font-size: 11.5px; color: var(--text-2); font-weight: 500; margin-bottom: 5px; }
+    .fld input[type="text"], .fld input[type="number"], .fld select {
+      width: 100%; height: 35px; background: var(--bg-input); border: 1px solid var(--border-hi); border-radius: 7px;
+      color: var(--text); font-family: var(--mono); font-size: 12px; padding: 0 10px; outline: none;
+    }
+    .fld input:focus, .fld select:focus { border-color: var(--cyan); }
+    .fld input.invalid { border-color: var(--rose); background: rgba(244,63,94,0.06); }
+    .hint { font-size: 11px; font-family: var(--mono); margin-top: 4px; }
+    .hint-ok { color: var(--emerald); }
+    .hint-err { color: var(--rose); }
+
+    .toggle-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 9px 12px; border-radius: 8px; background: var(--bg-input); border: 1px solid var(--border); margin-bottom: 8px;
+    }
+    .toggle-item strong { font-size: 12.5px; display: block; }
+    .toggle-item small { font-size: 11.5px; color: var(--muted); }
+    .switch { width: 17px; height: 17px; accent-color: var(--cyan); cursor: pointer; flex-shrink: 0; }
+
+    /* RIGHT CODE STUDIO PANEL */
+    .studio-card {
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 13px; overflow: hidden;
+      display: flex; flex-direction: column; height: calc(100vh - 235px); min-height: 540px;
+      position: sticky; top: 72px;
+    }
+    .studio-tabs {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 0 12px; height: 42px; background: var(--bg-elev); border-bottom: 1px solid var(--border);
+    }
+    .stab-list { display: flex; gap: 4px; overflow-x: auto; }
+    .stab {
+      height: 30px; padding: 0 12px; border-radius: 6px; border: 1px solid transparent;
+      background: transparent; color: var(--muted); font-family: var(--mono); font-size: 11.5px; font-weight: 600;
+      cursor: pointer; white-space: nowrap;
+    }
+    .stab:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+    .stab.active { color: var(--cyan); background: rgba(34,211,238,0.12); border-color: rgba(34,211,238,0.3); }
+
+    .spanel { flex: 1; display: none; flex-direction: column; min-height: 0; overflow: hidden; }
+    .spanel.active { display: flex; }
+
+    .editor-wrap { flex: 1; display: flex; min-height: 0; background: #07090e; overflow: hidden; }
+    .gutter {
+      width: 46px; padding: 12px 10px 12px 0; text-align: right; color: #475569;
+      font-family: var(--mono); font-size: 12px; line-height: 1.6; border-right: 1px solid var(--border);
+      user-select: none; overflow: hidden; flex-shrink: 0;
+    }
+    #codeEditor {
+      flex: 1; background: #07090e; color: #e2e8f0; border: none; outline: none; resize: none;
+      font-family: var(--mono); font-size: 12px; line-height: 1.6; padding: 12px 14px;
+      white-space: pre; overflow: auto; tab-size: 2;
+    }
+    .editor-foot {
+      padding: 7px 14px; background: var(--bg-elev); border-top: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; font-family: var(--mono); font-size: 11px;
+    }
+    pre.preview-code {
+      flex: 1; margin: 0; padding: 14px; background: #07090e; color: #cbd5e1;
+      font-family: var(--mono); font-size: 11.5px; line-height: 1.55; overflow: auto; white-space: pre-wrap;
+    }
+    .panel-pad { flex: 1; overflow-y: auto; padding: 14px; }
+
+    .file-row {
+      display: flex; align-items: center; justify-content: space-between; padding: 6px 10px;
+      border-radius: 6px; font-family: var(--mono); font-size: 12px; cursor: pointer; color: var(--text-2);
+    }
+    .file-row:hover { background: rgba(255,255,255,0.05); color: #fff; }
+    .file-row.active { background: rgba(59,130,246,0.16); color: #fff; }
+
+    .term-box {
+      background: #06080c; border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+      font-family: var(--mono); font-size: 11.5px; color: #cbd5e1; height: 210px; overflow-y: auto;
+      white-space: pre-wrap; margin-bottom: 8px;
+    }
+    .badge { padding: 2px 8px; border-radius: 999px; font-family: var(--mono); font-size: 10.5px; font-weight: 700; }
+    .b-cyan { background: rgba(34,211,238,0.14); color: var(--cyan); }
+    .b-green { background: rgba(16,185,129,0.16); color: var(--emerald); }
+    .b-amber { background: rgba(245,158,11,0.16); color: var(--amber); }
+    .b-red { background: rgba(244,63,94,0.16); color: var(--rose); }
+
+    table.mini { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11.5px; }
+    table.mini th, table.mini td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
+    table.mini th { color: var(--muted); font-size: 10.5px; text-transform: uppercase; }
+
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; z-index: 99;
+      background: var(--bg-card); border: 1px solid var(--cyan); color: #fff;
+      padding: 10px 16px; border-radius: 9px; font-size: 12.5px; display: none;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.55);
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="brand">
+      <div class="logo">U</div>
+      <div>
+        <div class="brand-title">UltronForge</div>
+        <div class="brand-sub">1-to-1 High-Fidelity LLM Compression Studio</div>
+      </div>
+    </div>
+    <div class="nav-pills">
+      <span class="pill pill-gh" id="ghPill">🔒 GitHub: bamboysan/ultronforge</span>
+      <span class="pill"><span class="pill-dot"></span><span id="rtPill">Runtime ready</span></span>
+      <span class="pill" id="verPill">v0.3.0</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- HERO UNIVERSAL MODEL INPUT -->
+    <section class="hero">
+      <div class="hero-top">
+        <h1>1 Input Model → 1 Compressed Output Model (Arsitektur &amp; Kecerdasan Mengikuti Asli)</h1>
+        <span>Mendukung URL Hugging Face, Repo ID, perintah Ollama, atau path lokal</span>
+      </div>
+      <div class="omni-row">
+        <input
+          id="omniInput"
+          class="omni-input"
+          type="text"
+          placeholder="Tempel link Hugging Face, org/model, atau 'ollama run ...' lalu tekan Enter..."
+          onkeydown="if(event.key==='Enter') inspectModel()"
+        />
+        <button class="btn btn-primary" style="height:42px; padding:0 20px;" onclick="inspectModel()">Inspect Model</button>
+      </div>
+
+      <!-- 1-TO-1 LIVE ARCHITECTURE & SIZE MIRROR -->
+      <div class="mirror-strip">
+        <div class="m-side">
+          <div class="m-label">Model Sumber (Input)</div>
+          <div class="m-val" id="srcNameDisplay">Belum dipilih — tempel link model di atas</div>
+          <div class="m-meta" id="srcMetaDisplay"><span>Arsitektur &amp; jumlah shard akan terdeteksi otomatis</span></div>
+        </div>
+        <div class="m-arrow" id="ratioBadge">1 : 1 Mirror</div>
+        <div class="m-side">
+          <div class="m-label">1 Output Terpadatkan (Mengikuti Arsitektur Asli)</div>
+          <div class="m-val" id="outFmtDisplay" style="color:var(--cyan);">Q4_K_M</div>
+          <div class="m-meta" id="outMetaDisplay"><span>Arsitektur Dense/MoE/MTP identik dengan model sumber</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MAIN 2-COLUMN WORKSPACE -->
+    <div class="split">
+      <!-- LEFT: FOCUSED 1-TO-1 CONTROLS -->
+      <div>
+        <!-- CARD 1: SINGLE OUTPUT FORMAT SELECTOR -->
+        <div class="card">
+          <div class="card-head">
+            <h2>1. Pilih 1 Format Output Kompresi</h2>
+            <span class="badge b-cyan" id="selectedFmtBadge">1 Output: Q4_K_M</span>
+          </div>
+          <p class="card-desc">
+            Klik tepat <strong>1 format</strong> yang ingin dihasilkan. Jika input Anda sudah mencantumkan tag format (mis. <code>:Q4_K_M</code>), pilihan otomatis mengikuti input tersebut.
+          </p>
+
+          <div class="fmt-group">
+            <div class="fmt-group-label">Full &amp; High-Fidelity GPU Serving (Safetensors — vLLM / SGLang / Transformers)</div>
+            <div class="fmt-grid" id="gpuFmtGrid"></div>
+          </div>
+          <div class="fmt-group">
+            <div class="fmt-group-label">GGUF High-Fidelity &amp; Balanced Sweet Spot (llama.cpp + imatrix Mixed-Precision)</div>
+            <div class="fmt-grid" id="ggufHiGrid"></div>
+          </div>
+          <div class="fmt-group" style="margin-bottom:0;">
+            <div class="fmt-group-label">GGUF Compact &amp; Ultra-Compact</div>
+            <div class="fmt-grid" id="ggufLoGrid"></div>
+          </div>
+        </div>
+
+        <!-- CARD 2: FIDELITY ENGINE & STORAGE -->
+        <div class="card">
+          <div class="card-head">
+            <h2>2. Mesin Preservasi Kecerdasan &amp; Storage</h2>
+            <span class="badge b-green" id="storageBadge">Storage: auto</span>
+          </div>
+
+          <div class="toggle-item">
+            <div>
+              <strong>Offline-Fusable Outlier Smoothing (SmoothQuant)</strong>
+              <small>Meratakan outlier aktivasi secara matematis sebelum kuantisasi — 100% kompatibel langsung dengan semua runtime.</small>
+            </div>
+            <input type="checkbox" id="cRotOn" class="switch" checked onchange="syncToYaml()" />
+          </div>
+          <div class="toggle-item">
+            <div>
+              <strong>Sensitivity Mixed-Precision Protection</strong>
+              <small>Melindungi otomatis tensor kritis (embedding, lm_head, MoE router, MTP head, attention sensitif) pada presisi tinggi.</small>
+            </div>
+            <input type="checkbox" id="cMixedOn" class="switch" checked onchange="syncToYaml()" />
+          </div>
+          <div class="toggle-item">
+            <div>
+              <strong>Balanced Multi-Domain Importance Matrix (imatrix)</strong>
+              <small>Kalibrasi lintas domain (Reasoning/CoT, Math, Code, JSON, Multilingual) menjaga kecerdasan di ≤ 4-bit.</small>
+            </div>
+            <input type="checkbox" id="cImatrixOn" class="switch" checked onchange="syncToYaml()" />
+          </div>
+          <div class="toggle-item">
+            <div>
+              <strong>Zero-Drift Self-Distillation Parity Recovery (Opsional)</strong>
+              <small>Pemulihan distribusi probabilitas menggunakan model asli sebagai referensi (KL/JSD).</small>
+            </div>
+            <input type="checkbox" id="cRecoveryOn" class="switch" onchange="syncToYaml()" />
+          </div>
+
+          <div class="grid-2" style="margin-top:12px;">
+            <div class="fld">
+              <label>Strategi Storage &amp; Anti-Crash Disk</label>
+              <select id="cStorage" onchange="syncToYaml()">
+                <option value="auto" selected>auto (Otomatis cek sisa disk)</option>
+                <option value="streaming_shard_by_shard">streaming_shard_by_shard (Zero-Blob Hemat Disk)</option>
+                <option value="external_mount_spillover">external_mount_spillover (Google Drive / Volume)</option>
+                <option value="local_workspace">local_workspace (Disk Lokal Cepat)</option>
+              </select>
+            </div>
+            <div class="fld">
+              <label>KL-Divergence Quality Gate</label>
+              <input type="number" id="cKlGate" step="0.005" min="0.005" max="0.2" value="0.03" onchange="syncToYaml()" />
+            </div>
+          </div>
+          <label style="display:flex; align-items:center; gap:8px; margin-top:10px; font-size:12px; color:var(--text-2); cursor:pointer;">
+            <input type="checkbox" id="cTrustRc" style="accent-color:var(--cyan);" onchange="syncToYaml()" />
+            <span><code>trust_remote_code</code> (opt-in eksplisit jika model memakai kode arsitektur kustom)</span>
+          </label>
+        </div>
+
+        <!-- CARD 3: HUGGING FACE HUB & COLAB RUNNER -->
+        <div class="card">
+          <div class="card-head">
+            <h2>3. Publish ke Hugging Face &amp; Eksekusi Colab / Lokal</h2>
+          </div>
+          <div class="grid-2" style="margin-bottom:10px;">
+            <div class="fld">
+              <label>Target Hugging Face Repo (<code>username/nama-repo</code>)</label>
+              <input type="text" id="cHubRepo" placeholder="Bamboyid/nama-model-baru" oninput="validateHubInput()" onchange="syncToYaml()" />
+              <div id="hubHint" class="hint"></div>
+            </div>
+            <div class="fld">
+              <label>Private GitHub Engine (untuk Colab Runner)</label>
+              <input type="text" id="cGhRepo" value="bamboysan/ultronforge" onchange="syncToYaml()" />
+            </div>
+          </div>
+          <div style="display:flex; gap:18px; flex-wrap:wrap; margin-bottom:14px;">
+            <label style="display:flex; align-items:center; gap:7px; font-size:12.5px; cursor:pointer;">
+              <input type="checkbox" id="cPushHub" checked style="accent-color:var(--emerald);" onchange="syncToYaml()" />
+              <span>Upload otomatis ke Hugging Face Hub</span>
+            </label>
+            <label style="display:flex; align-items:center; gap:7px; font-size:12.5px; cursor:pointer;">
+              <input type="checkbox" id="cPrivateHub" style="accent-color:var(--cyan);" onchange="syncToYaml()" />
+              <span>Repo Hugging Face Private</span>
+            </label>
+          </div>
+
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <button class="btn btn-primary" style="flex:1.4;" onclick="exportNotebook('github')">
+              Download Colab Notebook (via Private GitHub)
+            </button>
+            <button class="btn btn-emerald" style="flex:1;" onclick="exportNotebook('standalone')">
+              Standalone .ipynb
+            </button>
+            <button class="btn" onclick="saveRecipe()">Save YAML</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT: DEVELOPER CODE, MODEL CARD, TERMINAL & EVAL STUDIO -->
+      <section class="studio-card">
+        <div class="studio-tabs">
+          <div class="stab-list">
+            <button class="stab active" id="st-yaml" onclick="switchRightTab('yaml')">Recipe YAML</button>
+            <button class="stab" id="st-card" onclick="switchRightTab('card')">HF Model Card</button>
+            <button class="stab" id="st-term" onclick="switchRightTab('term')">Workspace &amp; Terminal</button>
+            <button class="stab" id="st-arch" onclick="switchRightTab('arch')">Arch &amp; Eval</button>
+          </div>
+          <div style="display:flex; gap:5px;">
+            <button class="btn btn-sm" onclick="validateYaml(true)">Validate</button>
+            <button class="btn btn-sm" onclick="copyActiveCode()">Copy</button>
+          </div>
+        </div>
+
+        <!-- TAB 1: FULL YAML CODE EDITOR -->
+        <div id="sp-yaml" class="spanel active">
+          <div class="editor-wrap">
+            <div id="gutter" class="gutter">1</div>
+            <textarea id="codeEditor" spellcheck="false" autocomplete="off"></textarea>
+          </div>
+          <div class="editor-foot">
+            <span id="yamlStatus" style="color:var(--emerald);">● Valid YAML</span>
+            <span id="openFileLabel" style="color:var(--muted);">recipes/01_balanced_compression.yaml</span>
+          </div>
+        </div>
+
+        <!-- TAB 2: LIVE HF MODEL CARD -->
+        <div id="sp-card" class="spanel">
+          <pre id="cardPreview" class="preview-code"># Inspect model atau buka resep untuk melihat Model Card Hugging Face...</pre>
+        </div>
+
+        <!-- TAB 3: WORKSPACE FILES + INTEGRATED TERMINAL -->
+        <div id="sp-term" class="spanel">
+          <div class="panel-pad">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <strong style="font-size:12px; color:var(--cyan); font-family:var(--mono);">INTEGRATED CLI TERMINAL</strong>
+              <div style="display:flex; gap:5px;">
+                <button class="btn btn-sm" onclick="runCli('info')">info</button>
+                <button class="btn btn-sm" onclick="if(activePath) runCli('validate ' + activePath)">validate</button>
+                <button class="btn btn-sm" onclick="runCli('demo')">local verify</button>
+              </div>
+            </div>
+            <div id="termBox" class="term-box">UltronForge CLI siap. Ketik perintah: info, inspect, validate, colab, model-card, demo.</div>
+            <div style="display:flex; gap:8px; margin-bottom:16px;">
+              <input id="termIn" type="text" class="omni-input" style="height:32px; font-size:12px;" placeholder="ultronforge inspect https://huggingface.co/org/model" onkeydown="if(event.key==='Enter') runCliInput()" />
+              <button class="btn btn-sm btn-primary" style="height:32px;" onclick="runCliInput()">Run</button>
+            </div>
+
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <strong style="font-size:12px; color:var(--cyan); font-family:var(--mono);">RECIPES &amp; NOTEBOOKS</strong>
+              <button class="btn btn-sm" onclick="refreshFiles()">↻ Refresh</button>
+            </div>
+            <div id="filesList"></div>
+          </div>
+        </div>
+
+        <!-- TAB 4: ARCHITECTURE JSON & PARITY EVAL -->
+        <div id="sp-arch" class="spanel">
+          <div class="panel-pad">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <strong style="font-size:12px; color:var(--cyan); font-family:var(--mono);">PARITY &amp; PARETO ARENA</strong>
+              <label class="btn btn-sm btn-emerald" style="cursor:pointer;">
+                Import eval_report.json
+                <input type="file" accept=".json" style="display:none;" onchange="importReport(this)" />
+              </label>
+            </div>
+            <div id="paretoBox" style="background:#07090e; border:1px solid var(--border); border-radius:8px; padding:8px; margin-bottom:10px;"></div>
+            <table class="mini" style="margin-bottom:16px;">
+              <thead><tr><th>Artifact</th><th>Size</th><th>Score</th><th>IPG</th><th>Pareto</th></tr></thead>
+              <tbody id="evalBody"></tbody>
+            </table>
+            <strong style="font-size:12px; color:var(--cyan); font-family:var(--mono); display:block; margin-bottom:6px;">INSPECTED ARCHITECTURE JSON</strong>
+            <pre id="archJson" class="preview-code" style="height:220px; border:1px solid var(--border); border-radius:8px;">Belum ada model di-inspect.</pre>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const HF_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
+    const GPU_FORMATS = [
+      { id: "FULL_BF16", sub: "16-bit" },
+      { id: "FP8_E4M3", sub: "8-bit · 2x" },
+      { id: "FP8_E5M2", sub: "8-bit" },
+      { id: "HQQ_4BIT", sub: "4-bit" },
+      { id: "HQQ_3BIT", sub: "3-bit" },
+      { id: "BNB_NF4", sub: "4-bit" },
+      { id: "BNB_INT8", sub: "8-bit" },
+    ];
+    const GGUF_HI = [
+      { id: "Q8_0", sub: "8.5 bpw" },
+      { id: "Q6_K", sub: "6.6 bpw" },
+      { id: "Q5_K_M", sub: "5.7 bpw" },
+      { id: "Q4_K_M", sub: "4.8 bpw ★" },
+      { id: "IQ4_NL", sub: "4.5 bpw" },
+      { id: "IQ4_XS", sub: "4.2 bpw" },
+    ];
+    const GGUF_LO = [
+      { id: "Q3_K_M", sub: "3.9 bpw" },
+      { id: "IQ3_M", sub: "3.7 bpw" },
+      { id: "IQ3_XS", sub: "3.3 bpw" },
+      { id: "Q2_K", sub: "3.0 bpw" },
+      { id: "IQ2_M", sub: "2.7 bpw" },
+      { id: "IQ2_XXS", sub: "2.1 bpw" },
+      { id: "IQ1_M", sub: "1.8 bpw" },
+    ];
+
+    let selectedFormat = "Q4_K_M";
+    let activePath = "";
+    let activeRecipe = null;
+    let lastProfile = null;
+    let valTimer = null;
+
+    const editor = document.getElementById("codeEditor");
+    const gutter = document.getElementById("gutter");
+
+    function toast(msg) {
+      const t = document.getElementById("toast");
+      t.textContent = msg;
+      t.style.display = "block";
+      setTimeout(() => { t.style.display = "none"; }, 3600);
+    }
+
+    function switchRightTab(tab) {
+      ["yaml", "card", "term", "arch"].forEach(k => {
+        document.getElementById("st-" + k).classList.toggle("active", k === tab);
+        document.getElementById("sp-" + k).classList.toggle("active", k === tab);
+      });
+      if (tab === "term") refreshFiles();
+      if (tab === "arch") loadReports();
+    }
+
+    function updateGutter() {
+      const n = editor.value.split("\n").length;
+      let s = "";
+      for (let i = 1; i <= n; i++) s += i + "\n";
+      gutter.textContent = s;
+      gutter.scrollTop = editor.scrollTop;
+    }
+    editor.addEventListener("scroll", () => { gutter.scrollTop = editor.scrollTop; });
+    editor.addEventListener("input", () => {
+      updateGutter();
+      clearTimeout(valTimer);
+      valTimer = setTimeout(() => validateYaml(false), 320);
+    });
+    editor.addEventListener("keydown", (e) => {
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const s = editor.selectionStart, end = editor.selectionEnd;
+        editor.value = editor.value.slice(0, s) + "  " + editor.value.slice(end);
+        editor.selectionStart = editor.selectionEnd = s + 2;
+        updateGutter();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault(); saveRecipe();
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault(); validateYaml(true);
+      }
+    });
+
+    function renderFormatGrids() {
+      const mk = list => list.map(f =>
+        `<span class="fmt-pill ${f.id === selectedFormat ? "selected" : ""}" data-fmt="${f.id}" onclick="selectSingleFormat('${f.id}')">${f.id} <span class="sub-b">${f.sub}</span></span>`
+      ).join("");
+      document.getElementById("gpuFmtGrid").innerHTML = mk(GPU_FORMATS);
+      document.getElementById("ggufHiGrid").innerHTML = mk(GGUF_HI);
+      document.getElementById("ggufLoGrid").innerHTML = mk(GGUF_LO);
+      document.getElementById("selectedFmtBadge").textContent = "1 Output: " + selectedFormat;
+      document.getElementById("outFmtDisplay").textContent = selectedFormat;
+    }
+
+    function selectSingleFormat(fmt) {
+      selectedFormat = fmt;
+      renderFormatGrids();
+      syncToYaml();
+    }
+
+    function validateHubInput() {
+      const el = document.getElementById("cHubRepo");
+      const hint = document.getElementById("hubHint");
+      const v = el.value.trim();
+      if (!v) { el.classList.remove("invalid"); hint.textContent = ""; return true; }
+      if (HF_REPO_RE.test(v) && v.split("/").length === 2 && !v.includes(":")) {
+        el.classList.remove("invalid");
+        hint.className = "hint hint-ok";
+        hint.textContent = "✓ Valid: huggingface.co/" + v;
+        return true;
+      }
+      el.classList.add("invalid");
+      hint.className = "hint hint-err";
+      hint.textContent = "✕ Gunakan format 'username/nama-repo' (1 garis miring '/', tanpa ':').";
+      return false;
+    }
+
+    function updateMirrorStrip(est) {
+      const srcIn = activeRecipe?.source?.input || "org/model-name";
+      document.getElementById("srcNameDisplay").textContent = srcIn;
+      const srcGb = lastProfile?.source_disk_gb || (est ? est.full_artifact_gb : 0);
+      const outGb = est ? est.total_output_artifacts_gb : 0;
+
+      if (lastProfile) {
+        const topo = lastProfile.is_moe
+          ? `Sparse MoE (${lastProfile.num_experts}E, top-${lastProfile.num_active_experts})`
+          : "Dense Transformer";
+        document.getElementById("srcMetaDisplay").innerHTML = `
+          <span class="badge b-cyan">${lastProfile.model_type}</span>
+          <span>${topo}</span>
+          <span>• ${lastProfile.attention_type}</span>
+          <span>• ${lastProfile.num_layers} layers</span>
+          ${lastProfile.has_native_mtp ? '<span class="badge b-green">Native MTP</span>' : ""}
+          <span>• ~${lastProfile.source_disk_gb} GB</span>`;
+        document.getElementById("outMetaDisplay").innerHTML = `
+          <span class="badge b-green">Arsitektur Identik (${topo})</span>
+          <span>• Estimasi Output: <strong>~${outGb.toFixed(2)} GB</strong></span>`;
+      } else if (est) {
+        document.getElementById("outMetaDisplay").innerHTML = `
+          <span class="badge b-green">Arsitektur Mengikuti Sumber</span>
+          <span>• Estimasi Output: <strong>~${outGb.toFixed(2)} GB</strong></span>`;
+      }
+
+      if (srcGb > 0 && outGb > 0) {
+        const ratio = (srcGb / outGb).toFixed(1);
+        document.getElementById("ratioBadge").textContent = `${srcGb.toFixed(1)} GB → ${outGb.toFixed(1)} GB (${ratio}×)`;
+      } else {
+        document.getElementById("ratioBadge").textContent = "1 : 1 Mirror";
+      }
+    }
+
+    function populateFromRecipe(rec) {
+      activeRecipe = JSON.parse(JSON.stringify(rec));
+      const q = rec.compress?.quantization || {};
+      selectedFormat = q.target_format || (q.gguf_quants?.[0]) || (q.gpu_quants?.[0]) || "Q4_K_M";
+      renderFormatGrids();
+
+      document.getElementById("cRotOn").checked = (rec.compress?.rotation_mode || "offline_fusable") !== "none";
+      document.getElementById("cMixedOn").checked = rec.compress?.sensitivity_mixed_precision !== false;
+      document.getElementById("cImatrixOn").checked = q.use_imatrix !== false;
+      document.getElementById("cRecoveryOn").checked = Boolean(rec.compress?.parity_recovery?.enabled);
+      document.getElementById("cStorage").value = rec.storage?.mode || "auto";
+      document.getElementById("storageBadge").textContent = "Storage: " + (rec.storage?.mode || "auto");
+      document.getElementById("cKlGate").value = rec.compress?.kl_quality_gate ?? 0.03;
+      document.getElementById("cTrustRc").checked = Boolean(rec.source?.trust_remote_code);
+      document.getElementById("cHubRepo").value = rec.publish?.hub_repo_id || "";
+      document.getElementById("cPushHub").checked = Boolean(rec.publish?.push_to_hub);
+      document.getElementById("cPrivateHub").checked = Boolean(rec.publish?.private);
+      document.getElementById("cGhRepo").value = rec.runtime?.github_repo || "bamboysan/ultronforge";
+      document.getElementById("ghPill").textContent = "🔒 GitHub: " + (rec.runtime?.github_repo || "bamboysan/ultronforge");
+      validateHubInput();
+    }
+
+    async function syncToYaml() {
+      if (!validateHubInput()) return;
+      const base = activeRecipe ? JSON.parse(JSON.stringify(activeRecipe)) : { name: "ultron_compressed", source: { input: "org/model-name" } };
+      delete base.models;
+      base.source = base.source || { input: "org/model-name" };
+      base.source.trust_remote_code = document.getElementById("cTrustRc").checked;
+      base.architecture_transform = { mode: "native", mtp_mode: "preserve" };
+      base.compress = base.compress || {};
+      base.compress.rotation_mode = document.getElementById("cRotOn").checked ? "offline_fusable" : "none";
+      base.compress.sensitivity_mixed_precision = document.getElementById("cMixedOn").checked;
+      base.compress.kl_quality_gate = parseFloat(document.getElementById("cKlGate").value) || 0.03;
+      base.compress.parity_recovery = { ...(base.compress.parity_recovery || {}), enabled: document.getElementById("cRecoveryOn").checked };
+      base.compress.quantization = {
+        enabled: true,
+        target_format: selectedFormat,
+        use_imatrix: document.getElementById("cImatrixOn").checked,
+        gguf_intermediate_type: "q8_0",
+        gguf_protect_output_type: "Q6_K",
+        gguf_protect_embed_type: "Q6_K",
+      };
+      base.storage = {
+        mode: document.getElementById("cStorage").value,
+        workspace_dir: "./runs/workspace",
+        external_mount_path: "/content/drive/MyDrive/UltronForge_Workspace",
+        cleanup_intermediates: true,
+        resumable: true,
+      };
+      base.publish = {
+        push_to_hub: document.getElementById("cPushHub").checked,
+        hub_repo_id: document.getElementById("cHubRepo").value.trim() || null,
+        private: document.getElementById("cPrivateHub").checked,
+        generate_model_card: true,
+        use_large_folder_upload: true,
+      };
+      base.runtime = {
+        ...(base.runtime || {}),
+        profile: "auto",
+        github_repo: document.getElementById("cGhRepo").value.trim() || "bamboysan/ultronforge",
+        github_branch: "main",
+        use_hf_transfer: false,
+      };
+      document.getElementById("storageBadge").textContent = "Storage: " + base.storage.mode;
+      document.getElementById("ghPill").textContent = "🔒 GitHub: " + base.runtime.github_repo;
+
+      const res = await fetch("/api/estimate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(base),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      activeRecipe = base;
+      editor.value = data.yaml;
+      updateGutter();
+      document.getElementById("cardPreview").textContent = data.model_card;
+      document.getElementById("yamlStatus").textContent = "● Valid YAML (1 Output: " + selectedFormat + ")";
+      document.getElementById("yamlStatus").style.color = "var(--emerald)";
+      updateMirrorStrip(data.estimate);
+    }
+
+    async function inspectModel() {
+      const raw = document.getElementById("omniInput").value.trim();
+      if (!raw) return toast("Tempel URL Hugging Face atau perintah Ollama terlebih dahulu.");
+      appendTerm(`$ inspect ${raw}`);
+      toast("Membaca metadata arsitektur model...");
+      const res = await fetch("/api/inspect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model_input: raw, allow_network: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        appendTerm("[ERROR] " + data.detail);
+        return toast("Inspect gagal: " + data.detail);
+      }
+      lastProfile = data.profile;
+      document.getElementById("archJson").textContent = JSON.stringify({ resolved: data.resolved, profile: data.profile }, null, 2);
+
+      const path = `recipes/${data.starter_recipe.name}.yaml`;
+      await fetch("/api/files/write", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path, content: data.starter_yaml }),
+      });
+      await openRecipe(path);
+      updateMirrorStrip(data.estimate);
+      appendTerm(`[OK] ${data.resolved.repo_or_path} | ${data.profile.model_type} | ~${data.profile.source_disk_gb} GB -> ${path}`);
+      toast(`Model siap dipadatkan: ${data.resolved.repo_or_path}`);
+    }
+
+    async function validateYaml(notify = true) {
+      const res = await fetch("/api/yaml/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ yaml_text: editor.value }),
+      });
+      const data = await res.json();
+      const st = document.getElementById("yamlStatus");
+      if (!data.valid) {
+        const msg = data.problems?.[0] ? `${data.problems[0].loc}: ${data.problems[0].msg}` : "Invalid YAML";
+        st.textContent = "✕ " + msg;
+        st.style.color = "var(--rose)";
+        if (notify) toast("Validasi gagal: " + msg);
+        return null;
+      }
+      populateFromRecipe(data.recipe);
+      document.getElementById("cardPreview").textContent = data.model_card;
+      st.textContent = "● Valid YAML (1 Output: " + selectedFormat + ")";
+      st.style.color = "var(--emerald)";
+      updateMirrorStrip(data.estimate);
+      if (notify) toast("Resep valid!");
+      return data.recipe;
+    }
+
+    async function saveRecipe() {
+      if (!activePath) activePath = "recipes/custom_compression.yaml";
+      const res = await fetch("/api/files/write", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: activePath, content: editor.value }),
+      });
+      if (!res.ok) return toast("Gagal menyimpan.");
+      toast("Tersimpan: " + activePath);
+      await validateYaml(false);
+    }
+
+    async function exportNotebook(mode) {
+      const rec = await validateYaml(true);
+      if (!rec) return;
+      const res = await fetch(`/api/colab/generate?mode=${mode}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(rec),
+      });
+      const data = await res.json();
+      if (!res.ok) return toast("Gagal kompilasi notebook.");
+      appendTerm(`[OK] Exported ${mode} Colab notebook -> ${data.notebook_path}`);
+      toast("Mengunduh " + data.notebook_filename);
+      const a = document.createElement("a");
+      a.href = data.download_url;
+      a.download = data.notebook_filename;
+      a.click();
+      refreshFiles();
+    }
+
+    async function openRecipe(path) {
+      const res = await fetch("/api/files/read?path=" + encodeURIComponent(path));
+      if (!res.ok) return;
+      const data = await res.json();
+      activePath = data.path;
+      document.getElementById("openFileLabel").textContent = data.path;
+      editor.value = data.content;
+      updateGutter();
+      await validateYaml(false);
+    }
+
+    async function refreshFiles() {
+      const [recR, nbR] = await Promise.all([fetch("/api/recipes"), fetch("/api/notebooks")]);
+      const recs = (await recR.json()).recipes || [];
+      const nbs = (await nbR.json()).notebooks || [];
+      let html = "";
+      recs.forEach(r => {
+        html += `<div class="file-row ${r.path === activePath ? "active" : ""}" onclick="openRecipe('${r.path}'); switchRightTab('yaml');">
+          <span>📄 ${r.path}</span><span class="badge b-cyan">YAML</span></div>`;
+      });
+      nbs.forEach(n => {
+        html += `<div class="file-row">
+          <span>📓 ${n.path} (${n.size_kb} KB)</span>
+          <a class="btn btn-sm btn-emerald" href="${n.download_url}" download="${n.filename}">Download</a></div>`;
+      });
+      document.getElementById("filesList").innerHTML = html || "<span style='color:var(--muted);'>Kosong.</span>";
+    }
+
+    function appendTerm(line) {
+      const box = document.getElementById("termBox");
+      box.textContent += "\n" + line;
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function runCliInput() {
+      const el = document.getElementById("termIn");
+      const cmd = el.value.trim();
+      if (!cmd) return;
+      el.value = "";
+      await runCli(cmd);
+    }
+
+    async function runCli(cmd) {
+      switchRightTab("term");
+      appendTerm("$ ultronforge " + cmd);
+      const res = await fetch("/api/cli/exec", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command: cmd }),
+      });
+      const data = await res.json();
+      if (!res.ok) return appendTerm("[BLOCKED] " + data.detail);
+      if (data.stdout) appendTerm(data.stdout.trimEnd());
+      if (data.stderr) appendTerm("[stderr] " + data.stderr.trimEnd());
+    }
+
+    async function loadReports() {
+      const res = await fetch("/api/reports");
+      const list = (await res.json()).reports || [];
+      if (!list.length) return;
+      const entries = list[0].report.entries || [];
+      document.getElementById("evalBody").innerHTML = entries.map(e => `
+        <tr><td>${e.model_name}</td><td>${e.disk_gb} GB</td><td style="color:var(--emerald);">${e.overall_score}</td><td>${e.intelligence_per_gb}</td><td>${e.is_pareto_optimal ? "★" : "-"}</td></tr>
+      `).join("");
+      const W = 440, H = 170, pad = 30;
+      const maxX = Math.max(...entries.map(e => e.disk_gb), 1) * 1.15;
+      const minY = Math.max(0, Math.min(...entries.map(e => e.overall_score), 60) - 8);
+      const maxY = Math.min(100, Math.max(...entries.map(e => e.overall_score), 95) + 4);
+      const sx = x => pad + (x / maxX) * (W - pad * 1.6);
+      const sy = y => H - pad - ((y - minY) / Math.max(maxY - minY, 1)) * (H - pad * 1.5);
+      const dots = entries.map(e => `<circle cx="${sx(e.disk_gb)}" cy="${sy(e.overall_score)}" r="5" fill="${e.role==='compressed'?'#10b981':'#22d3ee'}" /><text x="${sx(e.disk_gb)+8}" y="${sy(e.overall_score)+3}" fill="#cbd5e1" font-size="9" font-family="monospace">${e.model_name.slice(0,22)}</text>`).join("");
+      document.getElementById("paretoBox").innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%"><line x1="${pad}" y1="${H-pad}" x2="${W-10}" y2="${H-pad}" stroke="#1e293b"/><line x1="${pad}" y1="10" x2="${pad}" y2="${H-pad}" stroke="#1e293b"/>${dots}</svg>`;
+    }
+
+    async function importReport(input) {
+      if (!input.files?.[0]) return;
+      const fd = new FormData();
+      fd.append("file", input.files[0]);
+      const res = await fetch("/api/reports/upload", { method: "POST", body: fd });
+      if (res.ok) { toast("Laporan eval berhasil diimpor."); loadReports(); }
+    }
+
+    function copyActiveCode() {
+      const txt = document.getElementById("sp-card").classList.contains("active")
+        ? document.getElementById("cardPreview").textContent
+        : editor.value;
+      navigator.clipboard.writeText(txt);
+      toast("Disalin ke clipboard.");
+    }
+
+    async function boot() {
+      const sys = await (await fetch("/api/system")).json();
+      document.getElementById("verPill").textContent = "v" + sys.version;
+      document.getElementById("rtPill").textContent = sys.local_capabilities.device_name;
+      renderFormatGrids();
+      const recs = (await (await fetch("/api/recipes")).json()).recipes || [];
+      if (recs.length) await openRecipe(recs[0].path);
+    }
+    boot();
+  </script>
+</body>
+</html>

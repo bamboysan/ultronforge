@@ -1,0 +1,202 @@
+"""UltronForge Enterprise CLI: inspect, validate, compile cloud notebooks, model-card, compress, merge, demo, and IDE."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Optional
+
+import typer
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+
+from ultronforge import __version__
+from ultronforge.arch.introspector import inspect_model_architecture
+from ultronforge.colab.generator import generate_colab_notebook, generate_github_colab_notebook
+from ultronforge.compress.engine import CompressionEngine
+from ultronforge.config import ForgeRecipe
+from ultronforge.core.backend import get_runtime_capabilities
+from ultronforge.core.estimator import estimate_recipe_resources
+from ultronforge.demo import run_local_sandbox_forge
+from ultronforge.hub.publisher import generate_hf_model_card
+from ultronforge.merge.engine import MergeEngine
+
+app = typer.Typer(
+    name="ultronforge",
+    help="UltronForge — Universal High-Fidelity LLM Compression, Quantization & Hugging Face Publishing Platform.",
+    no_args_is_help=True,
+)
+console = Console()
+
+
+@app.command()
+def info() -> None:
+    """Display local runtime capabilities and UltronForge version."""
+    caps = get_runtime_capabilities()
+    console.print(
+        Panel.fit(
+            f"[bold cyan]UltronForge v{__version__}[/bold cyan]\n"
+            f"Runtime Device: [green]{caps['device_name']}[/green]\n"
+            f"PyTorch: {caps['has_torch']} | CUDA: {caps['has_cuda']} | BF16: {caps['bf16_supported']}",
+            title="Runtime Capabilities",
+        )
+    )
+
+
+@app.command()
+def inspect(
+    model_input: str = typer.Argument(..., help="HF URL, HF Repo ID, 'ollama run ...' tag, or local path."),
+    offline: bool = typer.Option(False, "--offline", help="Disable network metadata queries."),
+) -> None:
+    """Resolve and dynamically introspect any LLM architecture without downloading weights."""
+    resolved, prof = inspect_model_architecture(model_input, allow_network=not offline)
+    table = Table(title=f"Architecture Introspection: {prof.repo_or_path}")
+    table.add_column("Property", style="cyan")
+    table.add_column("Value", style="bold")
+    table.add_row("Source Kind", f"{resolved.source_kind} ({resolved.resolution_note})")
+    table.add_row("Model Type / Class", f"{prof.model_type} / {prof.architecture_class}")
+    table.add_row("Topology", f"Sparse MoE ({prof.num_experts} experts, top-{prof.num_active_experts})" if prof.is_moe else "Dense Transformer")
+    table.add_row("Attention / Layers", f"{prof.attention_type} | {prof.num_layers} layers (prefix: {prof.layer_prefix})")
+    table.add_row("Dimensions", f"hidden={prof.hidden_size} | inter={prof.intermediate_size} | vocab={prof.vocab_size}")
+    table.add_row("Native MTP", f"Yes ({prof.mtp_num_layers} layers)" if prof.has_native_mtp else "No")
+    table.add_row("Source Precision", f"{prof.source_dtype} (FP8 pre-quantized: {prof.is_prequantized_fp8})")
+    table.add_row("Est. Parameters / Disk", f"~{prof.estimated_params_b:.2f}B (~{prof.source_disk_gb:.1f} GB across {prof.num_shards} shard(s))")
+    table.add_row("GGUF Pre-Flight", prof.gguf_compatibility)
+    table.add_row("trust_remote_code Needed", str(prof.requires_trust_remote_code))
+    console.print(table)
+    for w in prof.warnings:
+        console.print(f"  [yellow]![/yellow] {w}")
+
+
+@app.command()
+def validate(recipe_path: Path = typer.Argument(..., exists=True, help="Path to ForgeRecipe YAML file.")) -> None:
+    """Validate a ForgeRecipe YAML and compute artifact sizes, memory footprint, and storage strategy."""
+    recipe = ForgeRecipe.from_yaml(recipe_path)
+    est = estimate_recipe_resources(recipe)
+
+    color = {"READY": "green", "ADVISORY": "yellow", "HIGH_RESOURCE": "red"}.get(est.feasibility, "cyan")
+    table = Table(title=f"UltronForge Validation: {recipe.name} [{color}]{est.feasibility}[/{color}]")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="bold")
+    table.add_row("Source", recipe.get_primary_source().input)
+    table.add_row("Compression Tier / Arch", f"{recipe.compress.tier} | {recipe.architecture_transform.mode} | MTP: {recipe.architecture_transform.mtp_mode}")
+    table.add_row("Output / Active Params", f"{est.effective_output_params_b:.2f}B total ({est.active_params_b:.2f}B active)")
+    table.add_row("Streaming Peak RAM", f"{est.streaming_peak_ram_gb:.2f} GB")
+    table.add_row("Calibration Peak VRAM", f"{est.calibration_peak_vram_gb:.2f} GB ({recipe.compress.calibration_mode})")
+    table.add_row("Recommended Storage Mode", est.recommended_storage_mode)
+    table.add_row("Total Output Artifacts", f"{est.total_output_artifacts_gb:.2f} GB across {len(est.artifact_sizes_gb)} artifact(s)")
+    if est.artifact_sizes_gb:
+        art_str = " | ".join(f"{k}: {v:.2f}GB" for k, v in est.artifact_sizes_gb.items())
+        table.add_row("Artifact Matrix", art_str)
+    console.print(table)
+    for note in est.notes:
+        console.print(f"  [dim]•[/dim] {note}")
+
+
+@app.command()
+def colab(
+    recipe_path: Path = typer.Argument(..., exists=True, help="Path to ForgeRecipe YAML."),
+    output: Optional[Path] = typer.Option(None, "-o", "--output", help="Output .ipynb path."),
+    mode: str = typer.Option("github", "--mode", "-m", help="Notebook mode: 'github' (private GitHub runner) or 'standalone'."),
+) -> None:
+    """Compile a ForgeRecipe YAML into a Cloud/Colab GPU notebook (.ipynb)."""
+    recipe = ForgeRecipe.from_yaml(recipe_path)
+    suffix = "colab_github" if mode == "github" else "colab_standalone"
+    out_path = output or Path("notebooks") / f"{recipe.name}_{suffix}.ipynb"
+    if mode == "github":
+        generate_github_colab_notebook(recipe, out_path)
+    else:
+        generate_colab_notebook(recipe, out_path)
+    console.print(f"[bold green]Cloud Notebook ({mode}) compiled![/bold green] -> [cyan]{out_path}[/cyan]")
+
+
+@app.command("model-card")
+def model_card(
+    recipe_path: Path = typer.Argument(..., exists=True, help="Path to ForgeRecipe YAML."),
+    output: Optional[Path] = typer.Option(None, "-o", "--output", help="Optional output README.md path."),
+) -> None:
+    """Generate a Hugging Face Model Card (README.md) from a recipe."""
+    recipe = ForgeRecipe.from_yaml(recipe_path)
+    card = generate_hf_model_card(recipe)
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(card, encoding="utf-8")
+        console.print(f"[green]Model Card saved -> {output}[/green]")
+    else:
+        console.print(card)
+
+
+@app.command()
+def compress(
+    recipe_path: Path = typer.Argument(..., exists=True, help="Path to ForgeRecipe YAML."),
+    input_dir: Path = typer.Argument(..., exists=True, help="Input local safetensors checkpoint directory."),
+    output_dir: Optional[Path] = typer.Option(None, "-o", "--output", help="Output compressed checkpoint directory."),
+) -> None:
+    """Execute local out-of-core surgical compression on a checkpoint directory."""
+    recipe = ForgeRecipe.from_yaml(recipe_path)
+    out = output_dir or Path(recipe.runtime.output_dir) / "compressed"
+    rep = CompressionEngine(recipe).run(input_dir, out)
+    console.print_json(json.dumps(rep.to_dict()))
+
+
+@app.command()
+def merge(
+    recipe_path: Path = typer.Argument(..., exists=True, help="Path to Phase 2 Merge ForgeRecipe YAML."),
+    output_dir: Optional[Path] = typer.Option(None, "-o", "--output", help="Output checkpoint directory."),
+) -> None:
+    """Execute Phase 2 out-of-core streaming model merge on local checkpoints."""
+    recipe = ForgeRecipe.from_yaml(recipe_path)
+    out = output_dir or Path(recipe.runtime.output_dir) / "merged"
+    ckpt_map = {m.id: Path(m.id) for m in recipe.models}
+    rep = MergeEngine(recipe).run(ckpt_map, out)
+    console.print_json(json.dumps(rep.to_dict()))
+
+
+@app.command()
+def demo(
+    method: str = typer.Option("della", "--method", "-m", help="Sandbox pipeline mode."),
+    output: Path = typer.Option(Path("runs/sandbox_demo"), "-o", "--output", help="Output directory."),
+) -> None:
+    """Run an end-to-end local verification pipeline (safetensors streaming + rotation + compression + parity eval)."""
+    console.print(f"[bold cyan]Running UltronForge Local Verification Pipeline ({method})...[/bold cyan]")
+    res = run_local_sandbox_forge(output_root=output, merge_method=method)
+
+    table = Table(title=f"Verification Complete in {res['elapsed_seconds']}s — Parity & Pareto Arena")
+    table.add_column("Artifact", style="cyan")
+    table.add_column("Size (GB)", justify="right")
+    table.add_column("Score /100", justify="right", style="bold green")
+    table.add_column("IPG (Score/GB)", justify="right", style="yellow")
+    table.add_column("Pareto", justify="center")
+    for e in res["eval_report"]["entries"]:
+        table.add_row(
+            e["model_name"],
+            f"{e['disk_gb']:.2f}",
+            f"{e['overall_score']:.1f}",
+            f"{e['intelligence_per_gb']:.1f}",
+            "[bold green]OPTIMAL[/bold green]" if e["is_pareto_optimal"] else "[dim]-[/dim]",
+        )
+    console.print(table)
+    console.print(f"Report saved -> [green]{res['report_path']}[/green]")
+
+
+@app.command()
+def studio(
+    host: str = typer.Option("127.0.0.1", help="Bind host (localhost recommended for IDE file access)."),
+    port: int = typer.Option(8765, help="Bind port."),
+) -> None:
+    """Launch the UltronForge Full Code-Centric IDE Workbench."""
+    import uvicorn
+
+    console.print(
+        Panel.fit(
+            f"[bold cyan]UltronForge IDE Workbench[/bold cyan] running at [bold green]http://{host}:{port}[/bold green]\n"
+            "Press Ctrl+C to stop.",
+            title="UltronForge",
+        )
+    )
+    uvicorn.run("ultronforge.web.app:app", host=host, port=port, reload=False)
+
+
+if __name__ == "__main__":
+    app()

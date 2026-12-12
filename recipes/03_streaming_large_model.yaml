@@ -1,0 +1,46 @@
+name: template_compact_iq4xs
+description: Strict 1-to-1 compact IQ4_XS compression template with balanced multi-domain imatrix, sensitivity mixed-precision protection, and crash-safe shard streaming.
+version: "3.0"
+source:
+  input: org/model-name
+  revision: main
+  trust_remote_code: false
+architecture_transform:
+  mode: native
+  mtp_mode: preserve
+compress:
+  tier: max_compression
+  rotation_mode: offline_fusable
+  sensitivity_mixed_precision: true
+  kl_quality_gate: 0.04
+  calibration_mode: sequential_block
+  parity_recovery:
+    enabled: false
+  quantization:
+    enabled: true
+    target_format: IQ4_XS
+    use_imatrix: true
+    gguf_intermediate_type: q8_0
+    gguf_protect_output_type: Q6_K
+    gguf_protect_embed_type: Q6_K
+storage:
+  mode: streaming_shard_by_shard
+  cleanup_intermediates: true
+  resumable: true
+publish:
+  push_to_hub: false
+  hub_repo_id: username/compressed-model-iq4xs
+  private: false
+  generate_model_card: true
+  use_large_folder_upload: true
+eval:
+  enabled: true
+  fast_kl_parity_gate: true
+  min_top1_agreement: 0.93
+runtime:
+  profile: auto
+  dtype: bfloat16
+  streaming_out_of_core: true
+  use_hf_transfer: false
+  github_repo: bamboysan/ultronforge
+  github_branch: main

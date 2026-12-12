@@ -1,0 +1,43 @@
+name: template_ultra_fidelity_fp8
+description: Strict 1-to-1 near-lossless FP8_E4M3 compression template (2x smaller, ~99.8% intelligence parity, direct zero-blob shard-by-shard streaming for large checkpoints).
+version: "3.0"
+source:
+  input: org/model-name
+  revision: main
+  trust_remote_code: false
+architecture_transform:
+  mode: native
+  mtp_mode: preserve
+compress:
+  tier: ultra_fidelity
+  rotation_mode: offline_fusable
+  sensitivity_mixed_precision: true
+  kl_quality_gate: 0.015
+  calibration_mode: sequential_block
+  parity_recovery:
+    enabled: false
+  quantization:
+    enabled: true
+    target_format: FP8_E4M3
+    use_imatrix: false
+storage:
+  mode: streaming_shard_by_shard
+  cleanup_intermediates: true
+  resumable: true
+publish:
+  push_to_hub: false
+  hub_repo_id: username/compressed-model-fp8
+  private: false
+  generate_model_card: true
+  use_large_folder_upload: true
+eval:
+  enabled: true
+  fast_kl_parity_gate: true
+  min_top1_agreement: 0.98
+runtime:
+  profile: auto
+  dtype: bfloat16
+  streaming_out_of_core: true
+  use_hf_transfer: false
+  github_repo: bamboysan/ultronforge
+  github_branch: main

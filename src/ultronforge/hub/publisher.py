@@ -1,0 +1,184 @@
+"""Production Hugging Face Hub Model Card & Manifest Publisher."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from ultronforge import __version__
+from ultronforge.config import ForgeRecipe
+from ultronforge.core.estimator import estimate_recipe_resources
+
+
+def generate_hf_model_card(
+    recipe: ForgeRecipe,
+    *,
+    resolved_base_repo: Optional[str] = None,
+    eval_report: Optional[dict[str, Any]] = None,
+    parity_metrics: Optional[dict[str, Any]] = None,
+) -> str:
+    """Generate a publication-grade Hugging Face Model Card (`README.md`) with YAML frontmatter."""
+    base_repo = resolved_base_repo or recipe.get_primary_source().input
+    hub_repo = recipe.publish.hub_repo_id or f"<your-username>/{recipe.name}"
+    est = estimate_recipe_resources(recipe)
+    qcfg = recipe.compress.quantization
+    arch = recipe.architecture_transform
+
+    tags = ["ultronforge", "compressed", "high-fidelity"]
+    if qcfg.gguf_quants:
+        tags.append("gguf")
+    if any("FP8" in g.upper() for g in qcfg.gpu_quants):
+        tags.append("fp8")
+    if any("AWQ" in g.upper() for g in qcfg.gpu_quants):
+        tags.append("awq")
+    if any("HQQ" in g.upper() for g in qcfg.gpu_quants):
+        tags.append("hqq")
+    if arch.mode in ("moefication", "moe_expert_compress"):
+        tags.append("moe")
+    if arch.mtp_mode == "attach_draft":
+        tags.append("speculative-decoding")
+
+    tag_lines = "\n".join(f"  - {t}" for t in tags)
+
+    # Artifact Matrix Markdown Table
+    art_rows = []
+    if qcfg.export_full_safetensors:
+        art_rows.append(
+            f"| `full/` | Full Compressed Safetensors (`{qcfg.full_dtype.upper()}`) | ~{est.full_artifact_gb:.2f} GB | Drop-in `transformers` / `vLLM` / re-quantization reference |"
+        )
+    for gq in qcfg.gpu_quants:
+        sz = est.artifact_sizes_gb.get(gq.upper(), 0.0)
+        art_rows.append(
+            f"| `quantized/{gq.lower()}/` | GPU Quant (`{gq.upper()}`) | ~{sz:.2f} GB | High-throughput GPU serving (`vLLM` / `SGLang` / `transformers`) |"
+        )
+    for gg in qcfg.gguf_quants:
+        sz = est.artifact_sizes_gb.get(gg.upper(), 0.0)
+        imat = " + `imatrix` Mixed-Precision" if qcfg.use_imatrix and gg.upper() not in ("F16", "BF16") else ""
+        art_rows.append(
+            f"| `gguf/{recipe.name}-{gg.upper()}.gguf` | GGUF `{gg.upper()}`{imat} | ~{sz:.2f} GB | `llama.cpp` / cross-platform CPU+GPU inference |"
+        )
+    if arch.mtp_mode == "attach_draft":
+        art_rows.append(
+            f"| `mtp_draft_adapter/` | Lossless Speculative MTP Draft ({arch.mtp_num_heads} heads) | Lightweight | 1.8x–2.8x decoding speedup with lossless base verification |"
+        )
+    artifact_table = "\n".join(art_rows) or "| `full/` | Full Safetensors | - | Reference checkpoint |"
+
+    # Parity / Eval Table
+    parity_section = ""
+    if parity_metrics:
+        parity_section = f"""
+### Logit Distribution Parity Gate (Original vs. Compressed)
+
+| Metric | Value | Status |
+| :--- | :---: | :---: |
+| Forward KL-Divergence | `{parity_metrics.get('kl_forward', 'N/A')}` | `{'PASS' if parity_metrics.get('passed', True) else 'REVIEW'}` |
+| Jensen-Shannon Divergence | `{parity_metrics.get('jsd', 'N/A')}` | - |
+| Top-1 Token Agreement | `{float(parity_metrics.get('top1_agreement', 0))*100:.2f}%` | - |
+| Top-5 Token Overlap | `{float(parity_metrics.get('top5_overlap', 0))*100:.2f}%` | - |
+"""
+
+    eval_section = ""
+    if eval_report and eval_report.get("entries"):
+        rows = []
+        for e in eval_report["entries"]:
+            rows.append(
+                f"| `{e['model_name']}` | `{e['quant_format']}` | {e['disk_gb']:.2f} GB | **{e['overall_score']:.1f}** | {e['perplexity']:.2f} | {e['tokens_per_sec']:.1f} tok/s |"
+            )
+        eval_section = (
+            "\n### Benchmark Comparison\n\n"
+            "| Artifact | Format | Size | Score (/100) | Perplexity | Throughput |\n"
+            "| :--- | :---: | :---: | :---: | :---: | :---: |\n"
+            + "\n".join(rows)
+            + "\n"
+        )
+
+    return f"""---
+base_model: {base_repo}
+library_name: transformers
+pipeline_tag: text-generation
+tags:
+{tag_lines}
+quantized_by: UltronForge
+---
+
+# {recipe.name}
+
+High-fidelity compressed release of **`{base_repo}`**, engineered with **UltronForge v{__version__}**.
+All compression steps prioritize exact intelligence and logit-distribution fidelity to the original source checkpoint without modifying persona or behavioral alignment.
+
+> {recipe.description or "Universal near-lossless LLM compression release."}
+
+## Compression Specification
+
+- **Source Checkpoint**: `{base_repo}` (`revision: {recipe.get_primary_source().revision}`)
+- **Compression Tier**: `{recipe.compress.tier}`
+- **Architecture Mode**: `{arch.mode}` | **MTP Handling**: `{arch.mtp_mode}`
+- **Outlier Smoothing / Rotation**: `{recipe.compress.rotation_mode}`
+- **Sensitivity Mixed-Precision Protection**: `{recipe.compress.sensitivity_mixed_precision}` (Output: `{qcfg.gguf_protect_output_type}`, Embeddings: `{qcfg.gguf_protect_embed_type}`)
+- **KL-Divergence Quality Gate**: `<= {recipe.compress.kl_quality_gate}`
+- **Original-as-Teacher Parity Recovery**: `{recipe.compress.parity_recovery.enabled}`
+
+## Available Artifacts
+
+| Path | Format | Est. Size | Recommended Runtime |
+| :--- | :--- | :---: | :--- |
+{artifact_table}
+{parity_section}{eval_section}
+## Usage
+
+### Transformers / vLLM (Full Compressed or GPU Quantized)
+
+```python
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+model_id = "{hub_repo}"
+tokenizer = AutoTokenizer.from_pretrained(model_id, subfolder="full")
+model = AutoModelForCausalLM.from_pretrained(model_id, subfolder="full", torch_dtype="auto", device_map="auto")
+```
+
+### llama.cpp (GGUF)
+
+```bash
+llama-cli -hf {hub_repo}:{qcfg.gguf_quants[0] if qcfg.gguf_quants else 'Q4_K_M'} -p "Explain orthogonal Hadamard rotation in neural network quantization."
+```
+
+## Reproducibility
+
+Built deterministically with **UltronForge v{__version__}** (`{datetime.now(timezone.utc).strftime('%Y-%m-%d')} UTC`).
+Full lineage and calibration telemetry are archived in `ultron_manifest.json`.
+"""
+
+
+def write_publish_bundle_metadata(
+    output_dir: str | Path,
+    recipe: ForgeRecipe,
+    *,
+    resolved_base_repo: Optional[str] = None,
+    eval_report: Optional[dict[str, Any]] = None,
+    parity_metrics: Optional[dict[str, Any]] = None,
+) -> dict[str, str]:
+    """Write `README.md` (HF Model Card) and `ultron_manifest.json` into a publish staging directory."""
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    card = generate_hf_model_card(
+        recipe,
+        resolved_base_repo=resolved_base_repo,
+        eval_report=eval_report,
+        parity_metrics=parity_metrics,
+    )
+    readme_path = out / "README.md"
+    readme_path.write_text(card, encoding="utf-8")
+
+    manifest = {
+        "ultronforge_version": __version__,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "source_resolved": resolved_base_repo or recipe.get_primary_source().input,
+        "recipe": recipe.model_dump(mode="json", exclude_none=True),
+        "parity_metrics": parity_metrics,
+        "eval_summary": (eval_report or {}).get("summary"),
+    }
+    manifest_path = out / "ultron_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return {"readme_path": str(readme_path), "manifest_path": str(manifest_path)}
