@@ -354,19 +354,29 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
 
             free_disk = probe_free_disk_gb(active_root)
             inter_type = qcfg.gguf_intermediate_type
-            # Fast-path: if ample free disk exists, bf16 intermediate avoids 45+ min Python CPU q8_0 quantization!
-            if inter_type == "q8_0" and free_disk > max(profile.source_disk_gb * 1.35, 30.0) and not state.is_stage_done("gguf_inter_done"):
-                inter_type = "bf16"
-                print(f"[GGUF] Ample free disk ({free_disk:.1f} GB) -> using fast 'bf16' intermediate (~10x faster than CPU q8_0).", flush=True)
-
+            inter_ready = False
             inter_gguf = active_root / f"intermediate-{inter_type}.gguf"
-            # Reuse existing completed intermediate if resuming
-            for cand_t in (inter_type, "q8_0", "bf16", "f16"):
-                cand_p = active_root / f"intermediate-{cand_t}.gguf"
-                if state.is_stage_done("gguf_inter_done") and cand_p.exists() and cand_p.stat().st_size > 100 * 1024 * 1024:
-                    inter_gguf = cand_p
-                    inter_type = cand_t
-                    break
+
+            # Reuse existing completed intermediate GGUF (works even when resuming from an older run!)
+            has_prior_done = state.is_stage_done("gguf_inter_done") or (active_root / "ultron_calib.txt").exists()
+            if has_prior_done:
+                for cand_t in (inter_type, "q8_0", "bf16", "f16"):
+                    cand_p = active_root / f"intermediate-{cand_t}.gguf"
+                    if cand_p.exists() and cand_p.stat().st_size > 50 * 1024 * 1024:
+                        with cand_p.open("rb") as _fh:
+                            magic = _fh.read(4)
+                        if magic == b"GGUF":
+                            inter_gguf = cand_p
+                            inter_type = cand_t
+                            inter_ready = True
+                            state.mark_stage_done("gguf_inter_done", str(inter_gguf))
+                            break
+
+            # Fast-path: if ample free disk exists and not reusing, bf16 avoids 45+ min Python CPU q8_0 quantization!
+            if not inter_ready and inter_type == "q8_0" and free_disk > max(profile.source_disk_gb * 1.35, 30.0):
+                inter_type = "bf16"
+                inter_gguf = active_root / f"intermediate-{inter_type}.gguf"
+                print(f"[GGUF] Ample free disk ({free_disk:.1f} GB) -> using fast 'bf16' intermediate (~10x faster than CPU q8_0).", flush=True)
 
             out_gguf = staging_dir / f"{recipe.name}-{target_fmt}.gguf"
 
@@ -374,14 +384,14 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
                 print(f"[GGUF] Converting source -> {out_gguf.name} ({target_fmt.lower()}, live output)...", flush=True)
                 _run_live_cmd(f'"{sys.executable}" "{llama_dir}/convert_hf_to_gguf.py" "{source_dir}" --outfile "{out_gguf}" --outtype {target_fmt.lower()}')
             else:
-                if not (state.is_stage_done("gguf_inter_done") and inter_gguf.exists()):
+                if not inter_ready:
                     if inter_gguf.exists():
                         inter_gguf.unlink()
                     print(f"[GGUF] Converting source -> intermediate ({inter_type}, live output)...", flush=True)
                     _run_live_cmd(f'"{sys.executable}" "{llama_dir}/convert_hf_to_gguf.py" "{source_dir}" --outfile "{inter_gguf}" --outtype {inter_type}')
                     state.mark_stage_done("gguf_inter_done", str(inter_gguf))
                 else:
-                    print(f"[GGUF Resume] Reusing completed intermediate -> {inter_gguf.name}", flush=True)
+                    print(f"[GGUF Resume] Reusing ALREADY COMPLETED intermediate -> {inter_gguf.name} ({inter_gguf.stat().st_size/(1024**3):.2f} GB, 0 min convert!)", flush=True)
 
                 imatrix_arg = ""
                 if qcfg.use_imatrix and target_fmt not in ("Q8_0", "Q6_K"):
