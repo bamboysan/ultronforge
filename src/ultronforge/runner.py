@@ -161,8 +161,39 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
     out_dtype = torch.bfloat16 if qcfg.full_dtype == "bfloat16" else torch.float16
     produced_artifact: dict[str, Any] = {}
 
+    # --- PATH A0: ULTRON-X Breakthrough HSR-Codec (ULTRON_X_SUB10GB / ULTRON_X_EXTREME / ULTRON_X_ULTRA) ---
+    if target_fmt.startswith("ULTRON_X_"):
+        from ultronforge.compress.ultron_x import compress_checkpoint_ultron_x
+
+        if source_dir is None:
+            raw_dir = active_root / "source_checkpoint"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            print(f"[ULTRON-X] Acquiring '{repo_id}' (bounded max_workers=2) -> {raw_dir}...", flush=True)
+            source_dir = Path(
+                _download_with_retry(
+                    snapshot_download,
+                    repo_id=repo_id,
+                    revision=revision,
+                    token=token,
+                    local_dir=str(raw_dir),
+                    max_workers=2,
+                    ignore_patterns=["*.bin", "*.pt", "*.pth", "original/*"],
+                )
+            )
+        print(f"[ULTRON-X] Running {target_fmt} HSR-Codec (Shared-Basis DeltaMoE + Base-3 1.58-bit Hadamard + FP16 Salient Rescue)...", flush=True)
+        ux_stats = compress_checkpoint_ultron_x(source_dir, staging_dir, mode=target_fmt, group_size=qcfg.group_size)
+        if recipe.storage.cleanup_intermediates and source_dir.name == "source_checkpoint":
+            shutil.rmtree(source_dir, ignore_errors=True)
+        produced_artifact = {
+            "format": target_fmt,
+            "path": str(staging_dir),
+            "size_gb": round(ux_stats["output_mb"] / 1024.0, 4),
+            "compression_ratio": ux_stats["compression_ratio"],
+            "mean_sqnr_db": ux_stats["mean_sqnr_db"],
+        }
+
     # --- PATH A: Direct Zero-Blob Shard-by-Shard Streaming for FP8 / FULL_BF16 / FULL_FP16 ---
-    if target_fmt in ("FP8_E4M3", "FP8_E5M2", "FULL_BF16", "FULL_FP16") and weight_index is not None and source_dir is None:
+    elif target_fmt in ("FP8_E4M3", "FP8_E5M2", "FULL_BF16", "FULL_FP16") and weight_index is not None and source_dir is None:
         is_fp8_target = target_fmt.startswith("FP8_")
         fp8_dt = torch.float8_e4m3fn if target_fmt == "FP8_E4M3" else torch.float8_e5m2
         if not state.is_stage_done("single_output_done"):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ultronforge"
-version = "0.3.0"
+version = "0.4.0"
 description = "Universal 1-to-1 High-Fidelity Open-Source LLM Compression Platform (Local & GitHub-Backed Cloud/Colab Runner + Hugging Face Hub Publisher)"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -139,7 +139,11 @@ class ParityRecoveryConfig(BaseModel):
     max_seq_len: int = Field(1024, ge=128, le=8192)
 
 
-GPU_FORMAT_IDS = {"FP8_E4M3", "FP8_E5M2", "AWQ_INT4", "GPTQ_INT4", "HQQ_4BIT", "HQQ_3BIT", "HQQ_2BIT", "BNB_INT8", "BNB_NF4"}
+GPU_FORMAT_IDS = {
+    "ULTRON_X_SUB10GB", "ULTRON_X_EXTREME", "ULTRON_X_ULTRA",
+    "FP8_E4M3", "FP8_E5M2", "AWQ_INT4", "GPTQ_INT4",
+    "HQQ_4BIT", "HQQ_3BIT", "HQQ_2BIT", "BNB_INT8", "BNB_NF4",
+}
 GGUF_FORMAT_IDS = {
     "BF16", "F16", "Q8_0", "Q6_K", "Q5_K_M", "Q5_K_S", "Q4_K_M", "Q4_K_S",
     "IQ4_NL", "IQ4_XS", "Q3_K_M", "Q3_K_S", "IQ3_M", "IQ3_XS", "Q2_K",

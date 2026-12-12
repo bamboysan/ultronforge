@@ -1022,7 +1022,7 @@ print(f"[UltronForge] Ready from github.com/{{GITHUB_REPO}} ({{GITHUB_BRANCH}})"
 import os
 
 MODEL_INPUT = ""  # @param {type:"string"}
-OUTPUT_FORMAT = "Q4_K_M"  # @param ["AUTO", "FULL_BF16", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "Q8_0", "Q6_K", "Q5_K_M", "Q4_K_M", "IQ4_NL", "IQ4_XS", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M"]
+OUTPUT_FORMAT = "ULTRON_X_SUB10GB"  # @param ["ULTRON_X_SUB10GB", "ULTRON_X_EXTREME", "ULTRON_X_ULTRA", "AUTO", "FULL_BF16", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "Q8_0", "Q6_K", "Q5_K_M", "Q4_K_M", "IQ4_NL", "IQ4_XS", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M"]
 STORAGE_MODE = "auto"  # @param ["auto", "streaming_shard_by_shard", "external_mount_spillover", "local_workspace"]
 HF_REPO_ID = ""  # @param {type:"string"}
 PRIVATE_HF_REPO = False  # @param {type:"boolean"}

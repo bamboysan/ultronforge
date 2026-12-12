@@ -181,6 +181,41 @@ def demo(
 
 
 @app.command()
+def prove(seed: int = typer.Option(42, help="Random seed for reproducible numerical proof.")) -> None:
+    """Run live head-to-head scientific proof comparing ULTRON-X HSR-Codec vs INT4, INT2, BitNet 1.58-bit & ASVD."""
+    from ultronforge.compress.ultron_x_proof import run_ultron_x_scientific_proof
+
+    res = run_ultron_x_scientific_proof(seed=seed)
+    t_dense = Table(title=f"Proof A — Heavy-Tailed Dense Projection ({res['elapsed_seconds']}s)")
+    t_dense.add_column("Method", style="cyan")
+    t_dense.add_column("BPW", justify="right")
+    t_dense.add_column("Ratio", justify="right")
+    t_dense.add_column("Out SQNR (dB)", justify="right", style="bold green")
+    t_dense.add_column("Out Cosine", justify="right", style="yellow")
+    for row in res["dense_benchmark"]:
+        t_dense.add_row(row["method"], str(row["effective_bpw"]), f"{row['ratio_vs_bf16']}x", str(row["output_sqnr_db"]), f"{row['output_cosine']:.5f}")
+    console.print(t_dense)
+
+    t_moe = Table(title="Proof B — Sparse MoE Block + Top-4 Routing + Logit Parity (Projected to 114 GB Model)")
+    t_moe.add_column("Method", style="cyan")
+    t_moe.add_column("Expert BPW", justify="right")
+    t_moe.add_column("114GB -> Size", justify="right", style="bold magenta")
+    t_moe.add_column("Hidden Cos", justify="right")
+    t_moe.add_column("Logit KL ↓", justify="right", style="yellow")
+    t_moe.add_column("Top-1 Agree ↑", justify="right", style="bold green")
+    for row in res["moe_benchmark"]:
+        t_moe.add_row(
+            row["method"],
+            str(row["expert_bpw"]),
+            f"{row['projected_114gb_to_gb']} GB ({row['compression_ratio']}x)",
+            f"{row['hidden_cosine']:.5f}",
+            f"{row['logit_kl_div']:.3f}",
+            f"{row['top1_agreement_pct']}%",
+        )
+    console.print(t_moe)
+
+
+@app.command()
 def studio(
     host: str = typer.Option("127.0.0.1", help="Bind host (localhost recommended for IDE file access)."),
     port: int = typer.Option(8765, help="Bind port."),

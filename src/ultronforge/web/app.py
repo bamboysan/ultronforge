@@ -38,7 +38,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 ALLOWED_READ_ROOTS = ("recipes", "notebooks", "runs", "src", "tests", "README.md", "pyproject.toml")
 ALLOWED_WRITE_ROOTS = ("recipes", "runs")
 ALLOWED_WRITE_EXTS = {".yaml", ".yml", ".json", ".md", ".txt"}
-ALLOWED_CLI_COMMANDS = {"info", "inspect", "validate", "colab", "model-card", "demo"}
+ALLOWED_CLI_COMMANDS = {"info", "inspect", "validate", "colab", "model-card", "demo", "prove"}
 
 app = FastAPI(title="UltronForge IDE Workbench API", version=__version__)
 if STATIC_DIR.exists():
@@ -385,6 +385,13 @@ class SandboxRequest(BaseModel):
 def api_run_sandbox(req: SandboxRequest) -> dict[str, Any]:
     slug = _safe_slug(f"sandbox_{req.merge_method}")
     return run_local_sandbox_forge(output_root=RUNS_DIR / slug, merge_method=req.merge_method, seed=req.seed)
+
+
+@app.get("/api/prove/ultron-x")
+def api_prove_ultron_x() -> dict[str, Any]:
+    from ultronforge.compress.ultron_x_proof import run_ultron_x_scientific_proof
+
+    return run_ultron_x_scientific_proof()
 
 
 @app.get("/api/reports")
