@@ -239,10 +239,12 @@ def build_torch_backend(
     target = _ensure_local_model_dir(model_path_or_repo, hf_token=hf_token)
 
     # Auto-upgrade transformers from GitHub if checkpoint uses a bleeding-edge architecture (e.g. Qwen4)
+    # and optionally install pure-Triton `flash-linear-attention` for 10x faster Gated DeltaNet layers in Colab!
     cfg_json = target / "config.json"
     if cfg_json.exists():
         try:
-            archs = json.loads(cfg_json.read_text(encoding="utf-8")).get("architectures") or []
+            raw_c = json.loads(cfg_json.read_text(encoding="utf-8"))
+            archs = raw_c.get("architectures") or []
             if archs and not hasattr(transformers, archs[0]) and Path("/content").exists():
                 print(f"[Setup] Installing latest transformers from GitHub for {archs[0]}...", flush=True)
                 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "git+https://github.com/huggingface/transformers.git"], check=True)
@@ -252,6 +254,12 @@ def build_torch_backend(
                 importlib.invalidate_caches()
                 import transformers
                 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, TextIteratorStreamer
+            if Path("/content").exists() and any("qwen4" in a.lower() or "qwen3_next" in a.lower() for a in archs):
+                import importlib.util
+
+                if importlib.util.find_spec("fla") is None:
+                    print("[Setup] Installing flash-linear-attention (Triton Gated DeltaNet speedup)...", flush=True)
+                    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "flash-linear-attention"], check=False)
         except Exception:
             pass
 

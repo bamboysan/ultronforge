@@ -66,6 +66,55 @@ if HAS_TRITON:
         total = tl.sum(acc, axis=0)
         tl.store(out_ptr + pid_t * M + pid_m, total)
 
+    @triton.jit
+    def _base3_batched_experts_triton_kernel(
+        x_ptr,          # (1, N) if SHARED_X else (K, N)
+        packed_ptr,     # (K, PACKED_STRIDE) uint8
+        scale_ptr,      # (K, SCALE_STRIDE) float16
+        out_ptr,        # (K, M) float32
+        K,
+        PACKED_STRIDE,
+        SCALE_STRIDE,
+        SHARED_X: tl.constexpr,
+        M: tl.constexpr,
+        N: tl.constexpr,
+        GROUP_SIZE: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+    ):
+        """Fused K-expert Base-3 GEMV: computes all K active experts in ONE single GPU grid (M, K)!"""
+        pid_m = tl.program_id(0)
+        pid_k = tl.program_id(1)
+        if pid_m >= M or pid_k >= K:
+            return
+
+        x_row = 0 if SHARED_X else pid_k
+        p_base = pid_k * PACKED_STRIDE
+        s_base = pid_k * SCALE_STRIDE
+        acc = tl.zeros((BLOCK_N,), dtype=tl.float32)
+        base_el = pid_m * N
+        for n_start in range(0, N, BLOCK_N):
+            offs = n_start + tl.arange(0, BLOCK_N)
+            mask = offs < N
+            x_val = tl.load(x_ptr + x_row * N + offs, mask=mask, other=0.0).to(tl.float32)
+
+            el = base_el + offs
+            byte_idx = el // 5
+            rem = el - byte_idx * 5
+            p_byte = tl.load(packed_ptr + p_base + byte_idx, mask=mask, other=121).to(tl.int32)
+
+            pow3 = tl.where(
+                rem == 0,
+                1,
+                tl.where(rem == 1, 3, tl.where(rem == 2, 9, tl.where(rem == 3, 27, 81))),
+            )
+            trit = ((p_byte // pow3) % 3) - 1
+            grp_idx = el // GROUP_SIZE
+            sc = tl.load(scale_ptr + s_base + grp_idx, mask=mask, other=0.0).to(tl.float32)
+            acc += x_val * (trit.to(tl.float32) * sc)
+
+        total = tl.sum(acc, axis=0)
+        tl.store(out_ptr + pid_k * M + pid_m, total)
+
 
 def _base3_gemv_torch_fallback(
     x_rot: Any,
@@ -135,3 +184,76 @@ def base3_packed_gemv(
 
         lut = _build_base3_lut_runtime(x_rot.device)
     return _base3_gemv_torch_fallback(x_rot, planes_packed, planes_scale, out_features, group_size, lut)
+
+
+def base3_batched_experts_gemv(
+    x_rot: Any,
+    planes_packed_k: list[Any],
+    planes_scale_k: list[Any],
+    out_features: int,
+    group_size: int,
+    *,
+    shared_x: bool = False,
+    lut: Optional[Any] = None,
+) -> Any:
+    """Compute all K active experts' Base-3 GEMV `(K, M)` in a single GPU Triton kernel launch!
+
+    Args:
+        x_rot: `(1, N)` when `shared_x=True` (e.g. gate_up_proj), or `(K, N)` when `shared_x=False` (down_proj).
+        planes_packed_k: list of `(K, packed_len)` uint8 tensors (one per plane).
+        planes_scale_k: list of `(K, num_groups)` fp16 tensors (one per plane).
+    """
+    import torch
+    import torch.nn.functional as F
+
+    k_cnt = int(planes_packed_k[0].shape[0]) if planes_packed_k else int(x_rot.shape[0])
+    if not planes_packed_k:
+        return torch.zeros((k_cnt, out_features), dtype=x_rot.dtype, device=x_rot.device)
+
+    n = int(x_rot.shape[1])
+    if HAS_TRITON and x_rot.is_cuda:
+        x_c = x_rot.contiguous()
+        out_acc = torch.zeros((k_cnt, out_features), dtype=torch.float32, device=x_rot.device)
+        block_n = min(1024, 1 << max(6, (n - 1).bit_length()))
+        grid = (out_features, k_cnt)
+        g_clamped = min(group_size, max(1, out_features * n))
+        for packed_k, scales_k in zip(planes_packed_k, planes_scale_k):
+            p_c = packed_k.contiguous()
+            s_c = scales_k.contiguous()
+            out_p = torch.empty((k_cnt, out_features), dtype=torch.float32, device=x_rot.device)
+            _base3_batched_experts_triton_kernel[grid](
+                x_c,
+                p_c,
+                s_c,
+                out_p,
+                k_cnt,
+                int(p_c.shape[1]),
+                int(s_c.shape[1]),
+                SHARED_X=shared_x,
+                M=out_features,
+                N=n,
+                GROUP_SIZE=g_clamped,
+                BLOCK_N=block_n,
+            )
+            out_acc += out_p
+        return out_acc.to(x_rot.dtype)
+
+    if lut is None:
+        from ultronforge.compress.ultron_x_runtime import _build_base3_lut_runtime
+
+        lut = _build_base3_lut_runtime(x_rot.device)
+    dev = x_rot.device
+    orig_len = out_features * n
+    g = min(group_size, max(1, orig_len))
+    pad = (-orig_len) % g
+    num_g = (orig_len + pad) // g
+    acc_w = torch.zeros((k_cnt, num_g, g), dtype=torch.float32, device=dev)
+    for packed_k, scales_k in zip(planes_packed_k, planes_scale_k):
+        trits = lut[packed_k.to(torch.long)].reshape(k_cnt, -1)[:, :orig_len]
+        if pad:
+            trits = F.pad(trits, (0, pad))
+        acc_w = acc_w + trits.reshape(k_cnt, num_g, g) * scales_k.float().unsqueeze(2)
+    w_k = acc_w.reshape(k_cnt, -1)[:, :orig_len].reshape(k_cnt, out_features, n)
+    if shared_x:
+        return torch.einsum("n,kmn->km", x_rot[0].float(), w_k).to(x_rot.dtype)
+    return torch.bmm(w_k, x_rot.float().unsqueeze(2)).squeeze(2).to(x_rot.dtype)

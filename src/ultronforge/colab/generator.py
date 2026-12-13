@@ -1285,6 +1285,11 @@ if RUN_LIVE_CHAT_TEST or RUN_QUANTITATIVE_BENCH or CUSTOM_PROMPT.strip():
                 del sys.modules[_tm]
         importlib.invalidate_caches()
         import transformers
+    if Path("/content").exists() and any("qwen4" in a.lower() or "qwen3_next" in a.lower() for a in archs):
+        import importlib.util
+        if importlib.util.find_spec("fla") is None:
+            print("[Setup] Installing flash-linear-attention (Triton Gated DeltaNet speedup)...", flush=True)
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "flash-linear-attention"], check=False)
 
     if is_ultron_x:
         if str(comp_dir) not in sys.path:
@@ -1347,12 +1352,13 @@ if RUN_LIVE_CHAT_TEST or RUN_QUANTITATIVE_BENCH or CUSTOM_PROMPT.strip():
         ppl = math.exp(min(nll_sum / max(tok_cnt, 1), 20.0))
 
         gsm_outs, total_gen_toks, total_gen_s = {}, 0, 0.0
-        for item in GSM8K_EVAL_ITEMS:
+        for g_idx, item in enumerate(GSM8K_EVAL_ITEMS, start=1):
             q_prompt = f"{item['question']} Show concise steps and end with `#### <number>`."
             ans_txt, n_gen, dt_s = _ask(q_prompt, 192)
             gsm_outs[item["id"]] = ans_txt
             total_gen_toks += n_gen
             total_gen_s += dt_s
+            print(f"  [GSM8K {g_idx}/{len(GSM8K_EVAL_ITEMS)}] {n_gen} tok in {dt_s:.1f}s ({n_gen/dt_s:.2f} tok/s)", flush=True)
         gsm_score = score_gsm8k_outputs(gsm_outs)
         tok_s = total_gen_toks / max(total_gen_s, 1e-4)
         vram_gb = (torch.cuda.memory_allocated(dev) / (1024**3)) if dev.type == "cuda" else 0.0

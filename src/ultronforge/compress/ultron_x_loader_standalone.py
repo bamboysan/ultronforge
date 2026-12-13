@@ -130,9 +130,47 @@ def _unpack_ngram_rows(
 # ---------------------------------------------------------------------------
 
 try:
-    from ultronforge.kernels.triton_base3 import base3_packed_gemv as _CACHED_BASE3_GEMV
+    from ultronforge.kernels.triton_base3 import (
+        base3_batched_experts_gemv as _CACHED_BASE3_BATCHED_GEMV,
+        base3_packed_gemv as _CACHED_BASE3_GEMV,
+    )
 except Exception:
     _CACHED_BASE3_GEMV = None
+    _CACHED_BASE3_BATCHED_GEMV = None
+
+
+def _run_base3_batched_gemv(
+    x_rot: torch.Tensor,
+    p_k_list: list[torch.Tensor],
+    s_k_list: list[torch.Tensor],
+    out_features: int,
+    in_features: int,
+    group_size: int,
+    *,
+    shared_x: bool,
+    lut: torch.Tensor,
+) -> torch.Tensor:
+    if _CACHED_BASE3_BATCHED_GEMV is not None:
+        return _CACHED_BASE3_BATCHED_GEMV(
+            x_rot, p_k_list, s_k_list, out_features, group_size, shared_x=shared_x, lut=lut
+        )
+    k_cnt = int(p_k_list[0].shape[0])
+    dev = x_rot.device
+    lut_d = lut if lut.device == dev else lut.to(dev)
+    orig_len = out_features * in_features
+    g = min(group_size, max(1, orig_len))
+    pad = (-orig_len) % g
+    num_g = (orig_len + pad) // g
+    acc_w = torch.zeros((k_cnt, num_g, g), dtype=torch.float32, device=dev)
+    for pk, sk in zip(p_k_list, s_k_list):
+        trits = lut_d[pk.to(torch.long)].reshape(k_cnt, -1)[:, :orig_len]
+        if pad:
+            trits = F.pad(trits, (0, pad))
+        acc_w = acc_w + trits.reshape(k_cnt, num_g, g) * sk.float().unsqueeze(2)
+    w_k = acc_w.reshape(k_cnt, -1)[:, :orig_len].reshape(k_cnt, out_features, in_features)
+    if shared_x:
+        return torch.einsum("n,kmn->km", x_rot[0].float(), w_k).to(x_rot.dtype)
+    return torch.bmm(w_k, x_rot.float().unsqueeze(2)).squeeze(2).to(x_rot.dtype)
 
 
 def _run_base3_gemv(
@@ -532,6 +570,68 @@ class UltronXFusedMoEExperts(nn.Module):
         top_k_index: torch.Tensor,
         top_k_weights: torch.Tensor,
     ) -> torch.Tensor:
+        # ULTRA-FAST ZERO-SYNC DECODE PATH (T == 1, GPU-resident experts):
+        # Executes all K active experts in ONE vectorized pass (0 Python expert loop, 0 GPU->CPU syncs, 8x fewer Triton launches!)
+        if hidden_states.shape[0] == 1 and not self._use_cache:
+            dt = hidden_states.dtype
+            e_raw = top_k_index[0].to(torch.long)
+            valid = e_raw < self.num_experts
+            e_idx = e_raw.clamp(0, self.num_experts - 1)
+            w_k = top_k_weights[0].to(dt) * valid.to(dt)
+
+            gu_meta = self._meta["gu"]
+            dn_meta = self._meta["dn"]
+            m_gu, n_gu = int(gu_meta["shape"][1]), int(gu_meta["shape"][2])
+            m_dn, n_dn = int(dn_meta["shape"][1]), int(dn_meta["shape"][2])
+            num_p_gu = int(gu_meta["num_planes"])
+            num_p_dn = int(dn_meta["num_planes"])
+
+            gu_mean = self.gu_mean if self.gu_mean.dtype == dt else self.gu_mean.to(dt)
+            gu_u = self.gu_u if self.gu_u.dtype == dt else self.gu_u.to(dt)
+            gu_v = self.gu_v if self.gu_v.dtype == dt else self.gu_v.to(dt)
+            xv_gu = F.linear(hidden_states, gu_v)[0]
+            cq_gu = self.gu_cores_q[e_idx].to(dt) * self.gu_cores_sc[e_idx].to(dt).unsqueeze(2)
+            xc_gu = torch.matmul(cq_gu, xv_gu)
+            y_gu = F.linear(hidden_states, gu_mean) + F.linear(xc_gu, gu_u)
+            if self.gu_oidx.shape[1] > 0:
+                oidx_gu = self.gu_oidx[e_idx].to(torch.long)
+                oval_gu = self.gu_oval[e_idx].to(dt)
+                rows_gu = torch.div(oidx_gu, n_gu, rounding_mode="floor")
+                cols_gu = oidx_gu - rows_gu * n_gu
+                y_gu.scatter_add_(1, rows_gu, hidden_states[0][cols_gu] * oval_gu)
+            if num_p_gu > 0:
+                x_gu_rot = _block_hadamard(hidden_states.float(), max_block=int(gu_meta["hadamard_block"])).to(dt)
+                p_k_gu = [getattr(self, f"gu_p{pi}")[e_idx] for pi in range(num_p_gu)]
+                s_k_gu = [getattr(self, f"gu_s{pi}")[e_idx] for pi in range(num_p_gu)]
+                y_gu = y_gu + _run_base3_batched_gemv(
+                    x_gu_rot, p_k_gu, s_k_gu, m_gu, n_gu, int(gu_meta["group_size"]), shared_x=True, lut=self._lut
+                )
+
+            gate, up = y_gu.chunk(2, dim=-1)
+            cur_h = self.act_fn(gate) * up
+
+            dn_mean = self.dn_mean if self.dn_mean.dtype == dt else self.dn_mean.to(dt)
+            dn_u = self.dn_u if self.dn_u.dtype == dt else self.dn_u.to(dt)
+            dn_v = self.dn_v if self.dn_v.dtype == dt else self.dn_v.to(dt)
+            xv_dn = F.linear(cur_h, dn_v)
+            cq_dn = self.dn_cores_q[e_idx].to(dt) * self.dn_cores_sc[e_idx].to(dt).unsqueeze(2)
+            xc_dn = torch.bmm(cq_dn, xv_dn.unsqueeze(2)).squeeze(2)
+            y_dn = F.linear(cur_h, dn_mean) + F.linear(xc_dn, dn_u)
+            if self.dn_oidx.shape[1] > 0:
+                oidx_dn = self.dn_oidx[e_idx].to(torch.long)
+                oval_dn = self.dn_oval[e_idx].to(dt)
+                rows_dn = torch.div(oidx_dn, n_dn, rounding_mode="floor")
+                cols_dn = oidx_dn - rows_dn * n_dn
+                y_dn.scatter_add_(1, rows_dn, cur_h.gather(1, cols_dn) * oval_dn)
+            if num_p_dn > 0:
+                x_dn_rot = _block_hadamard(cur_h.float(), max_block=int(dn_meta["hadamard_block"])).to(dt)
+                p_k_dn = [getattr(self, f"dn_p{pi}")[e_idx] for pi in range(num_p_dn)]
+                s_k_dn = [getattr(self, f"dn_s{pi}")[e_idx] for pi in range(num_p_dn)]
+                y_dn = y_dn + _run_base3_batched_gemv(
+                    x_dn_rot, p_k_dn, s_k_dn, m_dn, n_dn, int(dn_meta["group_size"]), shared_x=False, lut=self._lut
+                )
+            return (y_dn * w_k.unsqueeze(1)).sum(dim=0, keepdim=True).to(hidden_states.dtype)
+
         final_hidden_states = torch.zeros_like(hidden_states)
         with torch.no_grad():
             expert_mask = F.one_hot(top_k_index, num_classes=self.num_experts + 1).permute(2, 1, 0)
@@ -1247,7 +1347,10 @@ def run_quick_intelligence_suite(
     *,
     max_new_tokens: int = 160,
 ) -> list[dict[str, str]]:
-    """Run a 4-domain live intelligence sanity & reasoning test (Math, Logic, Coding, Indonesian)."""
+    """Run a 4-domain live streaming intelligence sanity & reasoning test (Math, Logic, Coding, Indonesian)."""
+    import time
+    from transformers import TextStreamer
+
     prompts = [
         ("Math Reasoning", "Sebuah toko menjual 3 buku dan 2 pulpen seharga Rp46.000. Jika harga 1 buku Rp12.000, berapa harga 1 pulpen? Jelaskan langkahnya singkat dan berikan angka akhirnya."),
         ("Logic Trap", "Jika 5 mesin membutuhkan waktu 5 menit untuk membuat 5 barang, berapa menit waktu yang dibutuhkan 100 mesin untuk membuat 100 barang? Jawab singkat dan jelas."),
@@ -1257,6 +1360,7 @@ def run_quick_intelligence_suite(
     results: list[dict[str, str]] = []
     cuda_dev = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
     dev = cuda_dev or next((p.device for p in model.parameters() if p.device.type != "meta"), torch.device("cpu"))
+    streamer = TextStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
     for title, prompt in prompts:
         if hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
             text = tokenizer.apply_chat_template(
@@ -1273,14 +1377,19 @@ def run_quick_intelligence_suite(
         if pad_id is None:
             eos = tokenizer.eos_token_id
             pad_id = eos[0] if isinstance(eos, list) else eos
+        print(f"\n--- [{title}] ---\nQ: {prompt}\nA: ", end="", flush=True)
+        t0 = time.perf_counter()
         with torch.no_grad():
             out_ids = model.generate(
                 **inputs,
                 max_new_tokens=max_new_tokens,
                 do_sample=False,
                 pad_token_id=pad_id,
+                streamer=streamer,
             )
-        gen = tokenizer.decode(out_ids[0][inputs["input_ids"].shape[1] :], skip_special_tokens=True).strip()
-        print(f"\n--- [{title}] ---\nQ: {prompt}\nA: {gen}", flush=True)
+        dt_s = max(time.perf_counter() - t0, 1e-4)
+        new_toks = out_ids[0][inputs["input_ids"].shape[1] :]
+        gen = tokenizer.decode(new_toks, skip_special_tokens=True).strip()
+        print(f"[{int(new_toks.numel())} tok in {dt_s:.1f}s -> {int(new_toks.numel())/dt_s:.2f} tok/s]", flush=True)
         results.append({"task": title, "prompt": prompt, "response": gen})
     return results
