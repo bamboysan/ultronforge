@@ -219,10 +219,22 @@ def build_torch_backend(
     hf_token: Optional[str] = None,
 ) -> InferenceBackend:
     """Load an ULTRON-X or standard Hugging Face checkpoint into an InferenceBackend."""
+    import gc
     import importlib
     import torch
     import transformers
     from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, TextIteratorStreamer
+
+    # Free any previously failed model held by Jupyter/Colab sys.last_traceback before allocating VRAM
+    for _attr in ("last_traceback", "last_value", "last_exc"):
+        if hasattr(sys, _attr):
+            try:
+                setattr(sys, _attr, None)
+            except Exception:
+                pass
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     target = _ensure_local_model_dir(model_path_or_repo, hf_token=hf_token)
 

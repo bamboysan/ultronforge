@@ -881,7 +881,19 @@ def load_ultron_x_model(
       - Replaces 3D Fused MoE, 2D Separated-Expert MoE, dense projections, and N-gram tables with On-the-Fly ULTRON-X modules
       - Optionally sets `expert_cache_fraction` (e.g. 0.30) to keep hot experts in GPU VRAM LRU cache while paging cold cores from pinned host RAM
     """
+    import sys
     from transformers import AutoConfig, AutoTokenizer
+
+    # Clear stale IPython/Jupyter exception tracebacks holding a previous model copy in GPU VRAM!
+    if hasattr(sys, "last_traceback"):
+        sys.last_traceback = None
+    if hasattr(sys, "last_value"):
+        sys.last_value = None
+    if hasattr(sys, "last_exc"):
+        sys.last_exc = None
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     ckpt_dir = Path(checkpoint_dir)
     cfg = AutoConfig.from_pretrained(str(ckpt_dir), trust_remote_code=trust_remote_code)
