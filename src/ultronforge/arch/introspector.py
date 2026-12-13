@@ -213,25 +213,34 @@ def analyze_config_and_index(
     if has_mtp and mtp_layers == 0:
         mtp_layers = 1
 
-    # Detect Source Precision & Pre-Quantized FP8 / AWQ / GPTQ (supports both `torch_dtype` and v5 `dtype`)
+    # Detect Source Precision & Pre-Quantized FP8 / MXFP4 / NVFP4 / AWQ / GPTQ
     qcfg = raw_config.get("quantization_config") or cfg.get("quantization_config") or {}
     prequant_method = str(qcfg.get("quant_method")).lower() if isinstance(qcfg, dict) and qcfg.get("quant_method") else None
     has_fp8_scales = any("weight_scale_inv" in k or "scale_inv" in k for k in keys)
+    has_mxfp4_blocks = any(k.endswith("_blocks") for k in keys) and any(k.endswith("_scales") for k in keys)
     is_fp8 = prequant_method == "fp8" or has_fp8_scales
+    is_mxfp4 = prequant_method in ("mxfp4", "nvfp4", "fp4") or has_mxfp4_blocks
     if is_fp8 and not prequant_method:
         prequant_method = "fp8"
+    elif is_mxfp4 and not prequant_method:
+        prequant_method = "mxfp4"
 
     src_dtype = str(
         cfg.get("torch_dtype")
         or cfg.get("dtype")
         or raw_config.get("torch_dtype")
         or raw_config.get("dtype")
-        or ("float8_e4m3fn" if is_fp8 else "bfloat16")
+        or (prequant_method if is_mxfp4 else ("float8_e4m3fn" if is_fp8 else "bfloat16"))
     )
     if is_fp8:
         warnings.append(
             "Source checkpoint uses native FP8 block-wise weights (weight_scale_inv). "
             "On-the-fly FP8 dequantization will be enabled automatically during streaming compression."
+        )
+    elif is_mxfp4:
+        warnings.append(
+            f"Source checkpoint uses native Microscaling 4-bit ({prequant_method.upper()}) weights. "
+            "On-the-fly OCP MXFP4/NVFP4 dequantization will be enabled automatically during streaming compression."
         )
     elif prequant_method in ("awq", "gptq", "bitsandbytes"):
         warnings.append(
@@ -247,7 +256,7 @@ def analyze_config_and_index(
 
     # Compute parameter count & disk size
     if total_size_bytes > 0:
-        bytes_per_param = 1.0 if is_fp8 else (2.0 if "16" in src_dtype else 4.0)
+        bytes_per_param = 0.53 if is_mxfp4 else (1.0 if is_fp8 else (2.0 if "16" in src_dtype else 4.0))
         est_params_b = max(0.05, (total_size_bytes / bytes_per_param) / 1e9)
         disk_gb = total_size_bytes / (1024**3)
     else:

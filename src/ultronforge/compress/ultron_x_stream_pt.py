@@ -536,12 +536,32 @@ def stream_compress_hf_to_ultron_x(
         out_tensors: dict[str, Any] = {}
         with safe_open(str(raw_path), framework="pt", device="cpu") as f:
             skeys = list(f.keys())
-            for k in skeys:
-                if k.endswith("_scale_inv"):
+            skey_set = set(skeys)
+            for raw_k in skeys:
+                if raw_k.endswith(("_scale_inv", "_scales", "_scale_2")) or (
+                    raw_k.endswith("_scale") and raw_k.removesuffix("_scale") in skey_set
+                ):
                     continue
-                t = f.get_tensor(k)
-                if f"{k}_scale_inv" in skeys and t.ndim in (2, 3):
-                    t = _dequant_fp8_pt(t, f.get_tensor(f"{k}_scale_inv"))
+
+                k = raw_k
+                t = f.get_tensor(raw_k)
+                # On-the-fly FP8 / OCP MXFP4 / NVFP4 dequantization!
+                if f"{raw_k}_scale_inv" in skey_set and t.ndim in (2, 3):
+                    t = _dequant_fp8_pt(t, f.get_tensor(f"{raw_k}_scale_inv"))
+                elif raw_k.endswith("_blocks") and f"{raw_k.removesuffix('_blocks')}_scales" in skey_set:
+                    from ultronforge.compress.mxfp4 import dequantize_mxfp4_pt
+
+                    k = raw_k.removesuffix("_blocks")
+                    t = dequantize_mxfp4_pt(t, f.get_tensor(f"{k}_scales"))
+                elif f"{raw_k}_scale" in skey_set and t.dtype == torch.uint8:
+                    from ultronforge.compress.mxfp4 import dequantize_mxfp4_pt, dequantize_nvfp4_pt
+
+                    sc_t = f.get_tensor(f"{raw_k}_scale")
+                    if sc_t.dtype == torch.uint8:
+                        t = dequantize_mxfp4_pt(t, sc_t)
+                    else:
+                        t_sc2 = f.get_tensor(f"{raw_k}_scale_2") if f"{raw_k}_scale_2" in skey_set else None
+                        t = dequantize_nvfp4_pt(t, sc_t, tensor_scale=t_sc2)
 
                 low = k.lower()
                 is_fused_moe_3d = (t.ndim == 3 and t.shape[0] >= 4 and "expert" in low)

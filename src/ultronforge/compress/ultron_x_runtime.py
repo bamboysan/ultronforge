@@ -433,6 +433,63 @@ class UltronXFusedMoEExperts(nn.Module):
             w_batch.reshape(k, -1).scatter_add_(1, oidx.to(torch.long), oval)
         return w_batch
 
+    def _sparse_outlier_gemv(
+        self,
+        x_e: torch.Tensor,
+        oidx: torch.Tensor,
+        oval: torch.Tensor,
+        out_features: int,
+        in_features: int,
+    ) -> torch.Tensor:
+        t_e = int(x_e.shape[0])
+        out = torch.zeros((t_e, out_features), dtype=x_e.dtype, device=x_e.device)
+        if oidx.numel() == 0:
+            return out
+        idx_l = oidx.to(torch.long)
+        rows = torch.div(idx_l, in_features, rounding_mode="floor")
+        cols = idx_l - rows * in_features
+        x_sel = x_e.index_select(1, cols)
+        prod = x_sel * oval.to(x_e.dtype).unsqueeze(0)
+        out.index_add_(1, rows, prod)
+        return out
+
+    def _factored_proj(
+        self,
+        pref: str,
+        ei: int,
+        x_e: torch.Tensor,
+        y_mean_e: torch.Tensor,
+        xv_e: torch.Tensor,
+        x_rot_e: Optional[torch.Tensor],
+    ) -> torch.Tensor:
+        """Zero-Materialization Factored GEMV: computes x @ W_e^T without ever materializing full (M, N) weight!"""
+        meta = self._meta[pref]
+        dt = x_e.dtype
+        m, n = int(meta["shape"][1]), int(meta["shape"][2])
+        u = getattr(self, f"{pref}_u").to(dt)
+        cq = getattr(self, f"{pref}_cores_q")[ei].to(dt)
+        csc = getattr(self, f"{pref}_cores_sc")[ei].to(dt).unsqueeze(1)
+        y = y_mean_e + F.linear(F.linear(xv_e, cq * csc), u)
+
+        oidx = getattr(self, f"{pref}_oidx")[ei]
+        if oidx.numel() > 0:
+            oval = getattr(self, f"{pref}_oval")[ei]
+            y = y + self._sparse_outlier_gemv(x_e, oidx, oval, m, n)
+
+        num_p = int(meta["num_planes"])
+        if num_p > 0 and x_rot_e is not None:
+            p_list = [getattr(self, f"{pref}_p{pi}")[ei] for pi in range(num_p)]
+            s_list = [getattr(self, f"{pref}_s{pi}")[ei] for pi in range(num_p)]
+            try:
+                from ultronforge.kernels.triton_base3 import base3_packed_gemv
+
+                y = y + base3_packed_gemv(x_rot_e, p_list, s_list, m, int(meta["group_size"]), lut=self._lut)
+            except Exception:
+                lut = self._lut if self._lut.device == x_e.device else self._lut.to(x_e.device)
+                t_mat = _unpack_ternary_planes(p_list, s_list, (m, n), int(meta["group_size"]), lut).to(dt)
+                y = y + F.linear(x_rot_e, t_mat)
+        return y
+
     def forward(
         self,
         hidden_states: torch.Tensor,
@@ -448,7 +505,37 @@ class UltronXFusedMoEExperts(nn.Module):
         if hit_ids.numel() == 0:
             return final_hidden_states
 
-        # Reconstruct active experts in batched chunks (max 16 experts/chunk -> <64 MB temp VRAM, ~3-5x faster!)
+        # FAST PATH (Decode & short prefill <= 64 tokens): Zero-Materialization Factored MoE GEMV!
+        # Computes shared W_mean, V, and Hadamard projections ONCE across all tokens & active experts!
+        if hidden_states.shape[0] <= 64:
+            dt = hidden_states.dtype
+            gu_has_p = int(self._meta["gu"]["num_planes"]) > 0
+            dn_has_p = int(self._meta["dn"]["num_planes"]) > 0
+            y_gu_mean_all = F.linear(hidden_states, self.gu_mean.to(dt))
+            xv_gu_all = F.linear(hidden_states, self.gu_v.to(dt))
+            x_gu_rot_all = _block_hadamard(hidden_states.float(), max_block=int(self._meta["gu"]["hadamard_block"])).to(dt) if gu_has_p else None
+            dn_mean_t = self.dn_mean.to(dt)
+            dn_v_t = self.dn_v.to(dt)
+
+            for ei_t in hit_ids:
+                ei = int(ei_t.item())
+                top_k_pos, token_idx = torch.where(expert_mask[ei])
+                x_e = hidden_states[token_idx]
+                gu_out = self._factored_proj(
+                    "gu", ei, x_e, y_gu_mean_all[token_idx], xv_gu_all[token_idx],
+                    x_gu_rot_all[token_idx] if x_gu_rot_all is not None else None,
+                )
+                gate, up = gu_out.chunk(2, dim=-1)
+                cur_h = self.act_fn(gate) * up
+                x_dn_rot_e = _block_hadamard(cur_h.float(), max_block=int(self._meta["dn"]["hadamard_block"])).to(dt) if dn_has_p else None
+                dn_out = self._factored_proj(
+                    "dn", ei, cur_h, F.linear(cur_h, dn_mean_t), F.linear(cur_h, dn_v_t), x_dn_rot_e,
+                )
+                dn_out = dn_out * top_k_weights[token_idx, top_k_pos, None]
+                final_hidden_states.index_add_(0, token_idx, dn_out.to(final_hidden_states.dtype))
+            return final_hidden_states
+
+        # LARGE-BATCH PREFILL PATH (> 64 tokens): Batched Tensor-Core reconstruction in bounded 16-expert chunks
         chunk_k = 16
         for s in range(0, int(hit_ids.numel()), chunk_k):
             sub_ids = hit_ids[s : s + chunk_k]
