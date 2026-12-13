@@ -240,7 +240,7 @@ def test_cross_shard_2d_deltamoE_streaming_verify_and_runtime_loader(tmp_path: P
     assert meta["shape"] == [num_experts, m, n]
 
     cfg_out = json.loads((stage_dir / "config.json").read_text(encoding="utf-8"))
-    assert cfg_out["ultron_x_codec"]["version"] == "3.1"
+    assert cfg_out["ultron_x_codec"]["version"] == "4.1"
     assert cfg_out["ultron_x_codec"]["salience"] == "activation_hessian"
 
     # 1. Verify via streaming real-checkpoint fidelity auditor

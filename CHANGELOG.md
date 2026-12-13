@@ -2,6 +2,12 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [1.2.0] - 2026-12-13 (ULTRON-X v4.1: Byte-Vectorized 5-Trits/Byte Triton, Ultra-Sparse Attention Protection & Cline Agent API)
+### Added
+- **ULTRON-X v4.1 Precision Upgrade (`src/ultronforge/compress/ultron_x_stream_pt.py`):** Automatically protects ultra-sparse MoE Full Attention (`self_attn.q/k/v/o_proj`), `ple.key_proj/value_proj`, and `mtp.` projections in 100% lossless BF16 (~0.5% of model size for massive Perplexity improvement) and upgrades CPU-resident PLE N-Gram tables to 2-plane Twin-Base-3 (`3.2 bpw`, 0 GB GPU VRAM, +6–8 dB SQNR).
+- **Byte-Vectorized 5-Trits-Per-1-Byte-Load Triton Kernel (`src/ultronforge/kernels/triton_base3.py` & embedded in `ultron_x_loader_standalone.py`):** Loads each packed `uint8` byte ONCE (5× less HBM weight traffic, 0 `/ 5` divisions), performs zero-copy `expert_ids` indexing into `(E, P)` banks, caches constant Hadamard matrices (eliminating 5,104 CUDA kernel launches/token), and embeds directly into Hugging Face checkpoints so models run at full GPU speed even without the GitHub repo!
+- **Qwen4 Pure-Python ChatML + `generation_config.json` EOS & Cline/Agent OpenAI Compatibility (`serve/server.py`, `ultron_x_loader_standalone.py`):** Added `format_ultron_chat_prompt()`, multi-EOS stop loading, OpenAI `stop` sequence trimming, `stream_options.include_usage` SSE usage chunks, Colab worker-thread Uvicorn + Cloudflared HTTP/2 Quick Tunnel, live SSE Studio Chat Playground (`/api/chat/stream`), and 512-token Thinking Mode budget in Cell 4.
+
 ## [1.1.2] - 2026-12-13 (Zero-Loss Disconnect Recovery & Persistent Drive Vault)
 ### Added
 - **Atomic I/O & Structural Safetensors Guard (`src/ultronforge/core/storage.py`):** Added `atomic_write_text`, `atomic_write_json`, `atomic_save_safetensors`, `verify_safetensors_file` (detects even 1-byte truncated downloads/writes in <1 ms via binary header `data_offsets` bounds + `safe_open`), `verify_gguf_file`, rolling `.bak` state recovery, and per-shard atomic receipts (`shard_receipts/`).

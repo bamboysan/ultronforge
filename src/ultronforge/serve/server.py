@@ -47,8 +47,12 @@ class ChatCompletionRequest(BaseModel):
     messages: list[ChatMessage]
     temperature: float = Field(0.7, ge=0.0, le=2.0)
     top_p: float = Field(0.95, ge=0.0, le=1.0)
-    max_tokens: int = Field(512, ge=1, le=32768)
+    max_tokens: int = Field(1024, ge=1, le=32768)
     stream: bool = False
+    stop: Optional[str | list[str]] = None
+    stream_options: Optional[dict[str, Any]] = None
+    tools: Optional[list[dict[str, Any]]] = None
+    tool_choice: Optional[Any] = None
 
 
 class CompletionRequest(BaseModel):
@@ -417,6 +421,10 @@ def create_openai_app(backend: InferenceBackend, *, api_key: Optional[str] = Non
         created = int(time.time())
         model_name = req.model or backend.model_id
 
+        stop_seqs = [req.stop] if isinstance(req.stop, str) else (list(req.stop) if req.stop else [])
+        stop_seqs = [s for s in stop_seqs if s]
+        include_usage = bool(isinstance(req.stream_options, dict) and req.stream_options.get("include_usage"))
+
         if req.stream:
             def _sse() -> Iterator[str]:
                 # Emit role chunk immediately so reverse proxies / Cloudflare tunnels never hit idle read timeout during prefill
@@ -428,15 +436,32 @@ def create_openai_app(backend: InferenceBackend, *, api_key: Optional[str] = Non
                     "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
                 }
                 yield f"data: {json.dumps(open_chunk)}\n\n"
+                accum = ""
+                c_toks_est = 0
                 for tok in backend.stream_tokens(msgs, temperature=req.temperature, top_p=req.top_p, max_tokens=req.max_tokens):
-                    chunk = {
-                        "id": cid,
-                        "object": "chat.completion.chunk",
-                        "created": created,
-                        "model": model_name,
-                        "choices": [{"index": 0, "delta": {"content": tok}, "finish_reason": None}],
-                    }
-                    yield f"data: {json.dumps(chunk)}\n\n"
+                    emit_tok = tok
+                    hit_stop = False
+                    if stop_seqs:
+                        cand_full = accum + tok
+                        for st in stop_seqs:
+                            pos = cand_full.find(st)
+                            if pos != -1:
+                                emit_tok = cand_full[len(accum) : pos]
+                                hit_stop = True
+                                break
+                    accum += emit_tok
+                    if emit_tok:
+                        c_toks_est += 1
+                        chunk = {
+                            "id": cid,
+                            "object": "chat.completion.chunk",
+                            "created": created,
+                            "model": model_name,
+                            "choices": [{"index": 0, "delta": {"content": emit_tok}, "finish_reason": None}],
+                        }
+                        yield f"data: {json.dumps(chunk)}\n\n"
+                    if hit_stop:
+                        break
                 end_chunk = {
                     "id": cid,
                     "object": "chat.completion.chunk",
@@ -445,6 +470,17 @@ def create_openai_app(backend: InferenceBackend, *, api_key: Optional[str] = Non
                     "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
                 }
                 yield f"data: {json.dumps(end_chunk)}\n\n"
+                if include_usage:
+                    p_est = max(1, sum(len(m["content"].split()) for m in msgs))
+                    usage_chunk = {
+                        "id": cid,
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": model_name,
+                        "choices": [],
+                        "usage": {"prompt_tokens": p_est, "completion_tokens": c_toks_est, "total_tokens": p_est + c_toks_est},
+                    }
+                    yield f"data: {json.dumps(usage_chunk)}\n\n"
                 yield "data: [DONE]\n\n"
 
             return StreamingResponse(
@@ -454,6 +490,11 @@ def create_openai_app(backend: InferenceBackend, *, api_key: Optional[str] = Non
             )
 
         text, p_toks, c_toks = backend.generate(msgs, temperature=req.temperature, top_p=req.top_p, max_tokens=req.max_tokens)
+        if stop_seqs:
+            for st in stop_seqs:
+                pos = text.find(st)
+                if pos != -1:
+                    text = text[:pos]
         return {
             "id": cid,
             "object": "chat.completion",

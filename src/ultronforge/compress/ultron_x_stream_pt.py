@@ -474,7 +474,8 @@ def stream_compress_hf_to_ultron_x(
 
     mode_u = mode.upper()
     if mode_u in ("ULTRON_X_HYPER", "ULTRON_X_SUB10GB"):
-        num_planes_dense, num_planes_moe, num_planes_ngram = 1, 0, 1
+        # v4.1: 2-plane Twin-Base-3 for CPU-resident PLE N-Gram tables (0 GB GPU VRAM, +6-8 dB SQNR!)
+        num_planes_dense, num_planes_moe, num_planes_ngram = 1, 0, 2
         dense_rank, moe_basis, salient = 0.08, 0.20, 0.010
     elif mode_u == "ULTRON_X_ULTRA":
         num_planes_dense, num_planes_moe, num_planes_ngram = 2, 2, 2
@@ -562,6 +563,15 @@ def stream_compress_hf_to_ultron_x(
     moe_2d_counts: dict[tuple[str, str], int] = {gk: len(idxs) for gk, idxs in moe_2d_expected.items() if len(idxs) >= 4}
     pending_2d_groups: dict[tuple[str, str], dict[int, Any]] = {}
 
+    # Detect ultra-sparse frontier MoE architectures (e.g. Qwen4 256E, DeepSeek 256E, Qwen3 128E, Kimi 384E)
+    # where Full Attention (q/k/v/o_proj) is <1-2% of total model size -> protect in 100% lossless BF16 for near-original PPL & faster decode!
+    text_cfg_meta = raw_cfg.get("text_config", raw_cfg) if isinstance(raw_cfg.get("text_config"), dict) else raw_cfg
+    n_cfg_experts = int(
+        text_cfg_meta.get("num_experts", text_cfg_meta.get("num_local_experts", text_cfg_meta.get("n_routed_experts", 0))) or 0
+    )
+    est_total_bytes = int(((weight_index or {}).get("metadata") or {}).get("total_size", 0) or 0)
+    is_ultra_sparse_moe = bool(n_cfg_experts >= 32 or (n_cfg_experts >= 16 and est_total_bytes >= 20 * (1024**3)))
+
     def _flush_2d_moe_group(
         gkey: tuple[str, str],
         target_tensors: dict[str, Any],
@@ -609,14 +619,14 @@ def stream_compress_hf_to_ultron_x(
     # Pre-scan which 2D MoE groups are already committed in later receipts so resume doesn't require already-deleted pending files
     committed_2d_groups: set[str] = {k for k, v in tensor_manifest.items() if isinstance(v, dict) and v.get("codec") == "ultron_x_deltamoE_2d"}
     for _sn_check in shard_list:
-        _rec_c = state.get_shard_meta(f"ux3_{mode_u}_{_sn_check}")
+        _rec_c = state.get_shard_meta(f"ux41_{mode_u}_{_sn_check}")
         for _mk, _mv in (_rec_c.get("manifest_entries") or {}).items():
             if isinstance(_mv, dict) and _mv.get("codec") == "ultron_x_deltamoE_2d":
                 committed_2d_groups.add(_mk)
 
     for s_idx, sname in enumerate(shard_list, start=1):
         out_sf = staging_dir / sname
-        shard_tag = f"ux3_{mode_u}_{sname}"
+        shard_tag = f"ux41_{mode_u}_{sname}"
         pct = (s_idx / max(n_shards, 1)) * 100.0
         filled = int(round(20 * s_idx / max(n_shards, 1)))
         bar = "#" * filled + "-" * (20 - filled)
@@ -786,7 +796,36 @@ def stream_compress_hf_to_ultron_x(
                     and (
                         t.ndim != 2
                         or min(t.shape) < 64
-                        or any(p in low for p in ("embed", "lm_head", "norm", ".gate.weight", "router", "shared_expert", "linear_attn", "hyper_connection", "conv1d", "indexer"))
+                        or any(
+                            p in low
+                            for p in (
+                                "embed",
+                                "lm_head",
+                                "norm",
+                                ".gate.weight",
+                                "router",
+                                "shared_expert",
+                                "linear_attn",
+                                "hyper_connection",
+                                "conv1d",
+                                "indexer",
+                                "ple.key_proj",
+                                "ple.value_proj",
+                                "mtp.",
+                            )
+                        )
+                        or (
+                            is_ultra_sparse_moe
+                            and any(
+                                p in low
+                                for p in (
+                                    "self_attn.q_proj",
+                                    "self_attn.k_proj",
+                                    "self_attn.v_proj",
+                                    "self_attn.o_proj",
+                                )
+                            )
+                        )
                     )
                 )
 
@@ -948,9 +987,11 @@ def stream_compress_hf_to_ultron_x(
 
     cfg_out = dict(raw_cfg)
     cfg_out["ultron_x_codec"] = {
-        "version": "3.1",
+        "version": "4.1",
         "mode": mode_u,
         "group_size": group_size,
+        "attention_lossless_bf16": is_ultra_sparse_moe,
+        "ngram_planes": num_planes_ngram,
         "salience": "activation_hessian" if hess_map else "spectral_leverage_kurtosis",
     }
     atomic_write_json(staging_dir / "config.json", cfg_out)

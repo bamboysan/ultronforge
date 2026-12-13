@@ -146,6 +146,90 @@ try:
 except Exception:
     _CACHED_BASE3_GEMV = None
     _CACHED_BASE3_BATCHED_GEMV = None
+    # Embedded zero-dependency Triton 5-trits/byte GPU kernel so Hugging Face repos run at FULL GPU speed
+    # even WITHOUT installing or cloning the UltronForge GitHub repository!
+    try:
+        import triton as _triton  # type: ignore[import-not-found]
+        import triton.language as _tl  # type: ignore[import-not-found]
+
+        @_triton.jit
+        def _standalone_base3_batched_kernel(
+            x_ptr, packed_ptr, scale_ptr, expert_ids_ptr, out_ptr,
+            K, PACKED_STRIDE, SCALE_STRIDE,
+            SHARED_X: _tl.constexpr, USE_EXPERT_IDS: _tl.constexpr,
+            M: _tl.constexpr, N: _tl.constexpr, GROUP_SIZE: _tl.constexpr,
+            MAX_BYTES: _tl.constexpr, BLOCK_B: _tl.constexpr,
+        ):
+            pid_m = _tl.program_id(0)
+            pid_k = _tl.program_id(1)
+            if pid_m >= M or pid_k >= K:
+                return
+            x_row = 0 if SHARED_X else pid_k
+            e_row = _tl.load(expert_ids_ptr + pid_k).to(_tl.int64) if USE_EXPERT_IDS else pid_k.to(_tl.int64)
+            p_row_ptr = packed_ptr + e_row * PACKED_STRIDE
+            s_row_ptr = scale_ptr + e_row * SCALE_STRIDE
+            x_row_ptr = x_ptr + x_row * N
+            row_start = pid_m * N
+            b_start = row_start // 5
+            b_end = (row_start + N + 4) // 5
+            acc = _tl.zeros((BLOCK_B,), dtype=_tl.float32)
+            for b_step in range(0, MAX_BYTES, BLOCK_B):
+                b_offs = b_start + b_step + _tl.arange(0, BLOCK_B)
+                v0 = _tl.load(p_row_ptr + b_offs, mask=b_offs < b_end, other=121).to(_tl.int32)
+                v1 = v0 // 3
+                t0 = (v0 - v1 * 3 - 1).to(_tl.float32)
+                v2 = v1 // 3
+                t1 = (v1 - v2 * 3 - 1).to(_tl.float32)
+                v3 = v2 // 3
+                t2 = (v2 - v3 * 3 - 1).to(_tl.float32)
+                v4 = v3 // 3
+                t3 = (v3 - v4 * 3 - 1).to(_tl.float32)
+                t4 = (v4 - (v4 // 3) * 3 - 1).to(_tl.float32)
+                el0 = b_offs * 5
+                c0 = el0 - row_start
+                m0 = (c0 >= 0) & (c0 < N)
+                acc += _tl.load(x_row_ptr + c0, mask=m0, other=0.0).to(_tl.float32) * (t0 * _tl.load(s_row_ptr + (el0 // GROUP_SIZE), mask=m0, other=0.0).to(_tl.float32))
+                c1 = c0 + 1
+                m1 = (c1 >= 0) & (c1 < N)
+                acc += _tl.load(x_row_ptr + c1, mask=m1, other=0.0).to(_tl.float32) * (t1 * _tl.load(s_row_ptr + ((el0 + 1) // GROUP_SIZE), mask=m1, other=0.0).to(_tl.float32))
+                c2 = c0 + 2
+                m2 = (c2 >= 0) & (c2 < N)
+                acc += _tl.load(x_row_ptr + c2, mask=m2, other=0.0).to(_tl.float32) * (t2 * _tl.load(s_row_ptr + ((el0 + 2) // GROUP_SIZE), mask=m2, other=0.0).to(_tl.float32))
+                c3 = c0 + 3
+                m3 = (c3 >= 0) & (c3 < N)
+                acc += _tl.load(x_row_ptr + c3, mask=m3, other=0.0).to(_tl.float32) * (t3 * _tl.load(s_row_ptr + ((el0 + 3) // GROUP_SIZE), mask=m3, other=0.0).to(_tl.float32))
+                c4 = c0 + 4
+                m4 = (c4 >= 0) & (c4 < N)
+                acc += _tl.load(x_row_ptr + c4, mask=m4, other=0.0).to(_tl.float32) * (t4 * _tl.load(s_row_ptr + ((el0 + 4) // GROUP_SIZE), mask=m4, other=0.0).to(_tl.float32))
+            _tl.store(out_ptr + pid_k * M + pid_m, _tl.sum(acc, axis=0))
+
+        def _standalone_triton_batched(x_rot, p_k_list, s_k_list, out_features, group_size, *, shared_x=False, expert_ids=None, lut=None):
+            if not x_rot.is_cuda or not p_k_list:
+                return None
+            use_eids = expert_ids is not None
+            k_cnt = int(expert_ids.shape[0]) if use_eids else int(p_k_list[0].shape[0])
+            n = int(x_rot.shape[1])
+            x_c = x_rot if x_rot.is_contiguous() else x_rot.contiguous()
+            e_c = expert_ids.to(torch.int64).contiguous() if use_eids else torch.empty(1, dtype=torch.int64, device=x_rot.device)
+            max_bytes = (n + 4) // 5 + 1
+            block_b = min(256, 1 << max(5, (max_bytes - 1).bit_length()))
+            g_c = min(group_size, max(1, out_features * n))
+            out_acc = None
+            for pk, sk in zip(p_k_list, s_k_list):
+                pc = pk if pk.is_contiguous() else pk.contiguous()
+                sc = sk if sk.is_contiguous() else sk.contiguous()
+                out_p = torch.empty((k_cnt, out_features), dtype=torch.float32, device=x_rot.device)
+                _standalone_base3_batched_kernel[(out_features, k_cnt)](
+                    x_c, pc, sc, e_c, out_p, k_cnt, int(pc.shape[1]), int(sc.shape[1]),
+                    SHARED_X=shared_x, USE_EXPERT_IDS=use_eids, M=out_features, N=n,
+                    GROUP_SIZE=g_c, MAX_BYTES=max_bytes, BLOCK_B=block_b,
+                )
+                out_acc = out_p if out_acc is None else (out_acc + out_p)
+            return out_acc.to(x_rot.dtype)
+
+        _CACHED_BASE3_BATCHED_GEMV = _standalone_triton_batched
+    except Exception:
+        pass
 
 
 def _run_base3_batched_gemv(
@@ -161,9 +245,11 @@ def _run_base3_batched_gemv(
     lut: torch.Tensor,
 ) -> torch.Tensor:
     if _CACHED_BASE3_BATCHED_GEMV is not None:
-        return _CACHED_BASE3_BATCHED_GEMV(
+        res_b = _CACHED_BASE3_BATCHED_GEMV(
             x_rot, p_k_list, s_k_list, out_features, group_size, shared_x=shared_x, expert_ids=expert_ids, lut=lut
         )
+        if res_b is not None:
+            return res_b
     use_eids = expert_ids is not None
     k_cnt = int(expert_ids.shape[0]) if use_eids else int(p_k_list[0].shape[0])
     dev = x_rot.device

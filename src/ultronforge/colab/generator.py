@@ -1340,13 +1340,13 @@ if RUN_LIVE_CHAT_TEST or RUN_QUANTITATIVE_BENCH or CUSTOM_PROMPT.strip():
     if RUN_LIVE_CHAT_TEST:
         print("\\n[2/3 Live 4-Domain Intelligence Suite] Running Math, Logic, Coding & Technical Explanation...", flush=True)
         if run_quick_intelligence_suite is not None:
-            run_quick_intelligence_suite(model, tokenizer, max_new_tokens=160)
+            run_quick_intelligence_suite(model, tokenizer, max_new_tokens=384)
         else:
             for ttl, pr in [
                 ("Math Reasoning", "Sebuah toko menjual 3 buku dan 2 pulpen seharga Rp46.000. Jika harga 1 buku Rp12.000, berapa harga 1 pulpen?"),
                 ("Logic Trap", "Jika 5 mesin butuh 5 menit untuk membuat 5 barang, berapa menit 100 mesin untuk membuat 100 barang?"),
             ]:
-                ans, _, _ = _ask(pr, 160)
+                ans, _, _ = _ask(pr, 384)
                 print(f"\\n--- [{ttl}] ---\\nQ: {pr}\\nA: {ans}", flush=True)
 
     if RUN_QUANTITATIVE_BENCH:
@@ -1367,7 +1367,7 @@ if RUN_LIVE_CHAT_TEST or RUN_QUANTITATIVE_BENCH or CUSTOM_PROMPT.strip():
         gsm_outs, total_gen_toks, total_gen_s = {}, 0, 0.0
         for g_idx, item in enumerate(GSM8K_EVAL_ITEMS, start=1):
             q_prompt = f"{item['question']} Show concise steps and end with `#### <number>`."
-            ans_txt, n_gen, dt_s = _ask(q_prompt, 192)
+            ans_txt, n_gen, dt_s = _ask(q_prompt, 512)
             gsm_outs[item["id"]] = ans_txt
             total_gen_toks += n_gen
             total_gen_s += dt_s
@@ -1386,7 +1386,7 @@ if RUN_LIVE_CHAT_TEST or RUN_QUANTITATIVE_BENCH or CUSTOM_PROMPT.strip():
         print("=" * 72, flush=True)
 
     if CUSTOM_PROMPT.strip():
-        ans_c, n_c, dt_c = _ask(CUSTOM_PROMPT.strip(), 256)
+        ans_c, n_c, dt_c = _ask(CUSTOM_PROMPT.strip(), 512)
         print(f"\\n--- [Custom Prompt ({n_c/dt_c:.1f} tok/s)] ---\\n{ans_c}", flush=True)
 '''
     c5 = '''# @title 5. Standalone: Download & Serve ANY Hugging Face / ULTRON-X / GGUF Model -> Public HTTPS Tunnel (Runs directly after Cell 1!)

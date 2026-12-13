@@ -262,3 +262,79 @@ def test_concrete_pretrained_model_without_from_config_loads_cleanly(tmp_path: P
     assert model.embed_tokens.weight.device.type == "cpu"
     assert model.rotary_emb.inv_freq.device.type == "cpu"
     assert model.lm_head.weight.data_ptr() == model.embed_tokens.weight.data_ptr()
+
+
+def test_ultron_x_v41_attention_protection_2plane_ngram_and_cline_stop_usage(tmp_path: Path) -> None:
+    """Verify ULTRON-X v4.1 protects ultra-sparse MoE Attention+PLE in BF16, uses 2-plane N-gram, and supports Cline OpenAI stop/usage."""
+    import json
+    import torch
+    from fastapi.testclient import TestClient
+    from safetensors.torch import save_file
+
+    from ultronforge.compress.ultron_x_stream_pt import stream_compress_hf_to_ultron_x
+    from ultronforge.core.storage import ResumeCheckpointState
+    from ultronforge.serve.server import InferenceBackend, create_openai_app
+
+    src = tmp_path / "src_ultra_moe"
+    src.mkdir()
+    save_file(
+        {
+            "model.language_model.layers.0.self_attn.q_proj.weight": torch.randn(128, 128, dtype=torch.bfloat16),
+            "model.language_model.layers.1.ple.key_proj.weight": torch.randn(128, 128, dtype=torch.bfloat16),
+            "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight": torch.randn(8000, 128, dtype=torch.bfloat16),
+        },
+        str(src / "model.safetensors"),
+    )
+    raw_cfg = {"model_type": "qwen4_moe", "text_config": {"num_experts": 256}}
+    (src / "config.json").write_text(json.dumps(raw_cfg), encoding="utf-8")
+
+    work = tmp_path / "work"
+    stage = work / "stage"
+    stream_compress_hf_to_ultron_x(
+        repo_id="local/qwen4_v41",
+        revision="main",
+        raw_cfg=raw_cfg,
+        weight_index=None,
+        source_dir=src,
+        active_root=work,
+        staging_dir=stage,
+        state=ResumeCheckpointState(work / "resume.json"),
+        mode="ULTRON_X_HYPER",
+        group_size=64,
+        token=None,
+        device="cpu",
+        download_retry_fn=lambda fn, *a, **k: fn(*a, **k),
+        purge_blob_fn=lambda p: None,
+    )
+    man = json.loads((stage / "ultron_x_manifest.json").read_text(encoding="utf-8"))
+    assert man["model.language_model.layers.0.self_attn.q_proj.weight"]["codec"] == "bf16_protected"
+    assert man["model.language_model.layers.1.ple.key_proj.weight"]["codec"] == "bf16_protected"
+    assert man["model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight"]["num_planes"] == 2
+
+    # Cline OpenAI stop sequence + stream_options include_usage test
+    backend = InferenceBackend(
+        "qwen4-ultron-x",
+        generate_fn=lambda msgs, t, p, m: ("<write_to_file>ok</write_to_file>TRAILING", 10, 8),
+        stream_fn=lambda msgs, t, p, m: iter(["<write_to_file>", "ok", "</write_to_file>", "TRAILING"]),
+    )
+    client = TestClient(create_openai_app(backend))
+    r_non = client.post(
+        "/v1/chat/completions",
+        json={"model": "qwen4-ultron-x", "messages": [{"role": "user", "content": "hi"}], "stop": ["</write_to_file>"]},
+    )
+    assert r_non.status_code == 200
+    assert r_non.json()["choices"][0]["message"]["content"] == "<write_to_file>ok"
+
+    r_str = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "qwen4-ultron-x",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+            "stop": ["</write_to_file>"],
+            "stream_options": {"include_usage": True},
+        },
+    )
+    assert r_str.status_code == 200
+    assert "TRAILING" not in r_str.text
+    assert '"usage"' in r_str.text and "[DONE]" in r_str.text
