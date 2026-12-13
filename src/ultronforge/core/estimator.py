@@ -14,10 +14,11 @@ QUANT_BITS_PER_PARAM: dict[str, float] = {
     "BF16": 16.0,
     "F16": 16.0,
     "FP16": 16.0,
-    # ULTRON-X HSR-Codec Breakthrough Formats (Shared-Basis DeltaMoE + Base-3 1.58-bit + Salient FP16)
-    "ULTRON_X_SUB10GB": 1.38,  # ~11.6x smaller than BF16 (114 GB -> ~9.8 GB!)
-    "ULTRON_X_EXTREME": 2.35,  # ~6.8x smaller than BF16 (1-Plane Base-3 HSR)
-    "ULTRON_X_ULTRA": 3.95,    # ~4.1x smaller than BF16 (Twin-Plane Base-3 HSR, beats INT4 by 14x KL!)
+    # ULTRON-X HSR-Codec v4.0 Formats (Shared-Basis DeltaMoE + Base-3 1.6bpw + Post-Residual FP16)
+    "ULTRON_X_HYPER": 1.38,    # Hyper-Density Adaptive (~8-11.5x smaller than BF16, Adaptive Fidelity Guard)
+    "ULTRON_X_SUB10GB": 1.38,  # Legacy alias for ULTRON_X_HYPER
+    "ULTRON_X_EXTREME": 2.35,  # ~5-6.8x smaller than BF16 (1-Plane Base-3 HSR)
+    "ULTRON_X_ULTRA": 3.95,    # ~3.5-4.1x smaller than BF16 (Twin-Plane Base-3 HSR)
     # GPU / HF Native Formats
     "FP8_E4M3": 8.2,
     "FP8_E5M2": 8.2,

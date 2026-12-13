@@ -1020,7 +1020,9 @@ Runs directly from GitHub (`{github_repo}`) with support for **ULTRON-X v4.0 HSR
 1. `HF_TOKEN`: Hugging Face Token (`Write` scope) for gated model access and publishing compressed models to Hugging Face Hub.
 2. `GITHUB_TOKEN` *(only required if cloning a private fork/repository; leave unset for public repositories)*.
 
-Select **Runtime → Change runtime type → GPU**, configure **Cell 2**, then run **Cells 1 → 3** (and optionally **Cell 4** to verify intelligence or **Cell 5** to launch an OpenAI/Ollama-compatible Tunnel API).
+Select **Runtime → Change runtime type → GPU**:
+- **Workflow A (Compress & Publish a Model):** Run **Cell 1 → Cell 2 → Cell 3** (and optionally **Cell 4** to verify intelligence or **Cell 5** to serve).
+- **Workflow B (Just Download & Run an Already-Compressed HF Model → Public Tunnel URL):** Run **Cell 1 → jump straight to Cell 5** (skip Cells 2–4!), paste any Hugging Face URL or Repo ID (`ULTRON-X`, `GGUF`, or standard HF) into `MODEL_TO_SERVE`, and get your instant **OpenAI & Ollama Public HTTPS Tunnel URL**!
 """
     c1 = f'''# @title 1. Clone / Update UltronForge from GitHub & Install GPU Dependencies
 import importlib, os, subprocess, sys
@@ -1071,7 +1073,7 @@ print(f"[UltronForge] Ready from github.com/{{GITHUB_REPO}} ({{GITHUB_BRANCH}})"
 import os, re
 
 MODEL_INPUT = ""  # @param {type:"string"}
-OUTPUT_FORMAT = "ULTRON_X_SUB10GB"  # @param ["ULTRON_X_SUB10GB", "ULTRON_X_EXTREME", "ULTRON_X_ULTRA", "Q4_K_M", "IQ4_XS", "IQ4_NL", "Q5_K_M", "Q6_K", "Q8_0", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "FULL_BF16", "AUTO"]
+OUTPUT_FORMAT = "ULTRON_X_HYPER"  # @param ["ULTRON_X_HYPER", "ULTRON_X_EXTREME", "ULTRON_X_ULTRA", "Q4_K_M", "IQ4_XS", "IQ4_NL", "Q5_K_M", "Q6_K", "Q8_0", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "FULL_BF16", "AUTO"]
 STORAGE_MODE = "auto"  # @param ["auto", "external_mount_spillover", "streaming_shard_by_shard", "local_workspace"]
 MOUNT_EXTERNAL_STORAGE = False  # @param {type:"boolean"}
 EXTERNAL_STORAGE_PATH = "/content/drive/MyDrive/UltronForge_Workspace"  # @param {type:"string"}
@@ -1236,15 +1238,150 @@ if RUN_LIVE_CHAT_TEST and (comp_dir / "ultron_x_manifest.json").exists():
             out = model.generate(**inp, max_new_tokens=256, do_sample=False)
         print("\\n--- [Custom Prompt] ---\\n" + tokenizer.decode(out[0][inp["input_ids"].shape[1]:], skip_special_tokens=True), flush=True)
 '''
-    c5 = '''# @title 5. (Optional) Serve Compressed Model as OpenAI & Ollama-Compatible API + Instant Public HTTPS Tunnel
-import importlib, sys
+    c5 = '''# @title 5. Standalone: Download & Serve ANY Hugging Face / ULTRON-X / GGUF Model -> Public HTTPS Tunnel (Runs directly after Cell 1!)
+import importlib, os, sys
 from pathlib import Path
 
-SERVE_TARGET = ""  # @param {type:"string"}
+MODEL_TO_SERVE = ""  # @param {type:"string"}
 PORT = 8000  # @param {type:"integer"}
 ENABLE_PUBLIC_TUNNEL = True  # @param {type:"boolean"}
 EXPERT_CACHE_FRACTION = 1.0  # @param {type:"number"}
 API_KEY = ""  # @param {type:"string"}
+TRUST_REMOTE_CODE_SERVE = False  # @param {type:"boolean"}
+
+# Auto-load HF_TOKEN from Colab Secrets so private/gated Hugging Face repos download seamlessly
+if not os.environ.get("HF_TOKEN"):
+    try:
+        from google.colab import userdata
+        _tok = userdata.get("HF_TOKEN")
+        if _tok:
+            os.environ["HF_TOKEN"] = _tok
+    except Exception:
+        pass
+
+REPO_DIR = Path("/content/ultronforge") if Path("/content").exists() else Path("./ultronforge_cloud")
+src_dir = str((REPO_DIR / "src").resolve())
+if src_dir not in sys.path:
+    sys.path.insert(0, src_dir)
+for _mod in list(sys.modules):
+    if _mod == "ultronforge" or _mod.startswith("ultronforge."):
+        del sys.modules[_mod]
+importlib.invalidate_caches()
+
+from ultronforge.serve.server import serve_model
+
+target = MODEL_TO_SERVE.strip()
+if not target:
+    if "LAST_ARTIFACT_PATH" in globals() and LAST_ARTIFACT_PATH and Path(LAST_ARTIFACT_PATH).exists():
+        target = LAST_ARTIFACT_PATH
+    elif "HF_REPO_ID" in globals() and HF_REPO_ID.strip():
+        target = HF_REPO_ID.strip()
+    else:
+        raise ValueError(
+            "Paste ANY Hugging Face URL (https://huggingface.co/user/model), Repo ID (user/model), "
+            "local ULTRON-X folder, or .gguf file into MODEL_TO_SERVE!"
+        )
+
+print(f"[UltronForge Serve] Downloading (if remote) & launching OpenAI + Ollama API for: {target}", flush=True)
+serve_model(
+    target,
+    host="0.0.0.0",
+    port=int(PORT),
+    tunnel=bool(ENABLE_PUBLIC_TUNNEL),
+    api_key=API_KEY.strip() or None,
+    expert_cache_fraction=float(EXPERT_CACHE_FRACTION),
+    trust_remote_code=bool(TRUST_REMOTE_CODE_SERVE or globals().get("TRUST_REMOTE_CODE", False)),
+    low_vram=True,
+    hf_token=os.environ.get("HF_TOKEN"),
+)
+'''
+    nb = new_notebook(
+        cells=[new_markdown_cell(md), new_code_cell(c1), new_code_cell(c2), new_code_cell(c3), new_code_cell(c4), new_code_cell(c5)],
+        metadata={"kernelspec": {"name": "python3", "display_name": "Python 3"}, "accelerator": "GPU"},
+    )
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    nbformat.write(nb, str(out))
+    return nb
+
+
+def generate_hf_serve_colab_notebook(
+    output_path: str | Path,
+    *,
+    github_repo: str = "bamboysan/ultronforge",
+    github_branch: str = "main",
+) -> nbformat.NotebookNode:
+    """Create a dedicated 2-Cell Colab Runner purely for downloading ANY HF / ULTRON-X / GGUF model -> Public Tunnel URL."""
+    md = f"""# UltronForge Quick Serve — Run Any Hugging Face / ULTRON-X / GGUF Model in Colab → Public OpenAI & Ollama Tunnel
+
+**Zero compression required!** Use this 2-cell notebook whenever you want to download an already-compressed **ULTRON-X** (`ULTRON_X_HYPER` / `EXTREME` / `ULTRA`), **GGUF**, or standard **Hugging Face** model directly from Hugging Face Hub and expose it as an instant **OpenAI (`/v1/chat/completions`) & Ollama (`/api/chat`) API** with a free public **Cloudflare HTTPS Tunnel URL**.
+
+### Quick Steps
+1. Select **Runtime → Change runtime type → GPU**.
+2. *(Optional for private/gated HF repos)* Add `HF_TOKEN` in Colab Secrets (Key icon on the left).
+3. Run **Cell 1** (setup), paste any Hugging Face URL or Repo ID into **Cell 2**, and run to get your live HTTPS Tunnel URL!
+"""
+    c1 = f'''# @title 1. Setup UltronForge Runtime (Zero-Materialization Low-VRAM Engine)
+import importlib, os, subprocess, sys
+from pathlib import Path
+
+GITHUB_REPO = "{github_repo}"  # @param {{type:"string"}}
+GITHUB_BRANCH = "{github_branch}"  # @param {{type:"string"}}
+
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN")
+if not GITHUB_TOKEN:
+    try:
+        from google.colab import userdata
+        GITHUB_TOKEN = userdata.get("GITHUB_TOKEN")
+    except Exception:
+        GITHUB_TOKEN = None
+
+REPO_DIR = Path("/content/ultronforge") if Path("/content").exists() else Path("./ultronforge_cloud")
+auth = f"{{GITHUB_TOKEN}}@" if GITHUB_TOKEN else ""
+url = f"https://{{auth}}github.com/{{GITHUB_REPO}}.git"
+
+def _run(cmd):
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        print(line.replace(GITHUB_TOKEN, "***") if GITHUB_TOKEN else line, end="", flush=True)
+    if proc.wait() != 0:
+        raise RuntimeError(f"Command failed (exit {{proc.returncode}})")
+
+if REPO_DIR.exists():
+    _run(["git", "-C", str(REPO_DIR), "pull", "--ff-only"])
+else:
+    _run(["git", "clone", "--depth", "1", "-b", GITHUB_BRANCH, url, str(REPO_DIR)])
+
+_run([sys.executable, "-m", "pip", "install", "-q", "-e", f"{{REPO_DIR}}[gpu]"])
+src_dir = str((REPO_DIR / "src").resolve())
+if src_dir not in sys.path:
+    sys.path.insert(0, src_dir)
+importlib.invalidate_caches()
+print("[UltronForge Quick Serve] Ready! Paste your Hugging Face model link in Cell 2.", flush=True)
+'''
+    c2 = '''# @title 2. Download Model from Hugging Face & Launch Public OpenAI / Ollama HTTPS Tunnel
+import importlib, os, sys
+from pathlib import Path
+
+MODEL_TO_SERVE = ""  # @param {type:"string"}
+PORT = 8000  # @param {type:"integer"}
+ENABLE_PUBLIC_TUNNEL = True  # @param {type:"boolean"}
+EXPERT_CACHE_FRACTION = 1.0  # @param {type:"number"}
+API_KEY = ""  # @param {type:"string"}
+TRUST_REMOTE_CODE = False  # @param {type:"boolean"}
+
+if not MODEL_TO_SERVE.strip():
+    raise ValueError("Paste any Hugging Face URL (https://huggingface.co/user/model) or Repo ID (user/model) into MODEL_TO_SERVE.")
+
+if not os.environ.get("HF_TOKEN"):
+    try:
+        from google.colab import userdata
+        _tok = userdata.get("HF_TOKEN")
+        if _tok:
+            os.environ["HF_TOKEN"] = _tok
+    except Exception:
+        pass
 
 REPO_DIR = Path("/content/ultronforge") if Path("/content").exists() else Path("./ultronforge_cloud")
 src_dir = str((REPO_DIR / "src").resolve())
@@ -1254,29 +1391,20 @@ importlib.invalidate_caches()
 
 from ultronforge.serve.server import serve_model
 
-target = SERVE_TARGET.strip()
-if not target:
-    if "LAST_ARTIFACT_PATH" in globals() and LAST_ARTIFACT_PATH and Path(LAST_ARTIFACT_PATH).exists():
-        target = LAST_ARTIFACT_PATH
-    elif "HF_REPO_ID" in globals() and HF_REPO_ID.strip():
-        target = HF_REPO_ID.strip()
-    else:
-        raise ValueError("Set SERVE_TARGET to a local compressed folder, .gguf file, or Hugging Face repo ID.")
-
-print(f"[UltronForge Serve] Launching OpenAI & Ollama-Compatible API for: {target}", flush=True)
 serve_model(
-    target,
+    MODEL_TO_SERVE.strip(),
     host="0.0.0.0",
     port=int(PORT),
     tunnel=bool(ENABLE_PUBLIC_TUNNEL),
     api_key=API_KEY.strip() or None,
     expert_cache_fraction=float(EXPERT_CACHE_FRACTION),
-    trust_remote_code=bool(globals().get("TRUST_REMOTE_CODE", False)),
+    trust_remote_code=bool(TRUST_REMOTE_CODE),
     low_vram=True,
+    hf_token=os.environ.get("HF_TOKEN"),
 )
 '''
     nb = new_notebook(
-        cells=[new_markdown_cell(md), new_code_cell(c1), new_code_cell(c2), new_code_cell(c3), new_code_cell(c4), new_code_cell(c5)],
+        cells=[new_markdown_cell(md), new_code_cell(c1), new_code_cell(c2)],
         metadata={"kernelspec": {"name": "python3", "display_name": "Python 3"}, "accelerator": "GPU"},
     )
     out = Path(output_path)

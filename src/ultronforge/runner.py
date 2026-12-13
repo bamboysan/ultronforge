@@ -418,7 +418,7 @@ def run_compression_pipeline(
                 except ImportError as exc:
                     raise RuntimeError(
                         "AWQ_INT4 requires `autoawq` (`pip install autoawq`). "
-                        "Alternatively select `ULTRON_X_SUB10GB`, `ULTRON_X_EXTREME`, `FP8_E4M3`, `BNB_NF4`, or a GGUF format."
+                        "Alternatively select `ULTRON_X_HYPER`, `ULTRON_X_EXTREME`, `FP8_E4M3`, `BNB_NF4`, or a GGUF format."
                     ) from exc
                 awq_model = AutoAWQForCausalLM.from_pretrained(str(source_dir), trust_remote_code=trust_rc)
                 awq_model.quantize(tok, quant_config={"zero_point": True, "q_group_size": qcfg.group_size, "w_bit": 4, "version": "GEMM"})

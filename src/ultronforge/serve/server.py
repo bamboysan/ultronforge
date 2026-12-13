@@ -134,6 +134,43 @@ class InferenceBackend:
                 yield tok
 
 
+def normalize_hf_target(model_path_or_repo: str | Path) -> str:
+    """Normalize a Hugging Face URL (e.g. https://huggingface.co/user/repo/tree/main) into clean `user/repo`."""
+    raw = str(model_path_or_repo).strip()
+    if Path(raw).exists():
+        return raw
+    m = re.match(r"^https?://(?:www\.)?huggingface\.co/([^/?#]+/[^/?#]+)", raw, flags=re.IGNORECASE)
+    if m:
+        return m.group(1).rstrip("/")
+    return raw.rstrip("/")
+
+
+def _ensure_local_model_dir(model_path_or_repo: str | Path, *, hf_token: Optional[str] = None) -> Path:
+    """Resolve a local path or download a Hugging Face URL / Repo ID into a local cache folder."""
+    norm = normalize_hf_target(model_path_or_repo)
+    local_p = Path(norm)
+    if local_p.exists():
+        return local_p
+
+    from huggingface_hub import snapshot_download
+
+    token = hf_token or os.environ.get("HF_TOKEN")
+    cache_dir = Path("/content/ultron_serve_cache") if Path("/content").exists() else Path("./runs/serve_cache")
+    slug = norm.replace("/", "__")
+    dest = cache_dir / slug
+    dest.mkdir(parents=True, exist_ok=True)
+    print(f"[UltronForge Download] Fetching '{norm}' from Hugging Face Hub -> {dest}...", flush=True)
+    os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "0")
+    os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
+    snapshot_download(
+        repo_id=norm,
+        local_dir=str(dest),
+        token=token,
+        max_workers=2,
+    )
+    return dest
+
+
 def build_torch_backend(
     model_path_or_repo: str | Path,
     *,
@@ -141,19 +178,32 @@ def build_torch_backend(
     trust_remote_code: bool = False,
     low_vram: bool = True,
     expert_cache_fraction: float = 1.0,
+    hf_token: Optional[str] = None,
 ) -> InferenceBackend:
     """Load an ULTRON-X or standard Hugging Face checkpoint into an InferenceBackend."""
+    import importlib
     import torch
+    import transformers
     from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, TextIteratorStreamer
 
-    target = Path(str(model_path_or_repo))
-    if not target.exists():
-        # Download from Hugging Face Hub cleanly
-        from huggingface_hub import snapshot_download
+    target = _ensure_local_model_dir(model_path_or_repo, hf_token=hf_token)
 
-        cache_dir = Path("/content/ultron_serve_cache") if Path("/content").exists() else Path("./runs/serve_cache")
-        slug = str(model_path_or_repo).replace("/", "__")
-        target = Path(snapshot_download(repo_id=str(model_path_or_repo), local_dir=str(cache_dir / slug), max_workers=2))
+    # Auto-upgrade transformers from GitHub if checkpoint uses a bleeding-edge architecture (e.g. Qwen4)
+    cfg_json = target / "config.json"
+    if cfg_json.exists():
+        try:
+            archs = json.loads(cfg_json.read_text(encoding="utf-8")).get("architectures") or []
+            if archs and not hasattr(transformers, archs[0]) and Path("/content").exists():
+                print(f"[Setup] Installing latest transformers from GitHub for {archs[0]}...", flush=True)
+                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "git+https://github.com/huggingface/transformers.git"], check=True)
+                for _tm in list(sys.modules):
+                    if _tm == "transformers" or _tm.startswith("transformers."):
+                        del sys.modules[_tm]
+                importlib.invalidate_caches()
+                import transformers
+                from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, TextIteratorStreamer
+        except Exception:
+            pass
 
     model_name = model_alias or target.name
     if (target / "ultron_x_manifest.json").exists():
@@ -485,9 +535,11 @@ def serve_model(
     low_vram: bool = True,
     expert_cache_fraction: float = 1.0,
     ctx_size: int = 4096,
+    hf_token: Optional[str] = None,
 ) -> None:
-    """Serve any ULTRON-X, GGUF, or Hugging Face model via OpenAI/Ollama-compatible API (+ optional public Tunnel)."""
-    gguf_file = _find_gguf_file(model_path_or_repo)
+    """Serve any ULTRON-X, GGUF, or Hugging Face URL/Repo ID via OpenAI/Ollama-compatible API (+ optional public Tunnel)."""
+    resolved_local = _ensure_local_model_dir(model_path_or_repo, hf_token=hf_token)
+    gguf_file = _find_gguf_file(resolved_local)
     tunnel_proc: Optional[subprocess.Popen[str]] = None
 
     try:
@@ -525,10 +577,11 @@ def serve_model(
             import uvicorn
 
             backend = build_torch_backend(
-                model_path_or_repo,
+                resolved_local,
                 trust_remote_code=trust_remote_code,
                 low_vram=low_vram,
                 expert_cache_fraction=expert_cache_fraction,
+                hf_token=hf_token,
             )
             api_app = create_openai_app(backend, api_key=api_key)
             if tunnel:

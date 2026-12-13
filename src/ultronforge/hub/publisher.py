@@ -135,10 +135,14 @@ out = model.generate(**inputs, max_new_tokens=128)
 print(tokenizer.decode(out[0], skip_special_tokens=True))
 ```
 
-### 3. OpenAI & Ollama-Compatible API Server + Tunnel
+### 3. One-Command OpenAI & Ollama-Compatible API Server + Public HTTPS Tunnel
 ```bash
-ultronforge serve ./{recipe.name} --port 8000 --tunnel
-```"""
+pip install git+https://github.com/bamboysan/ultronforge.git
+ultronforge serve {hub_repo} --port 8000 --tunnel
+```
+
+### 4. Run Directly on Google Colab (Zero Compression Needed -> Instant Tunnel URL)
+Open `notebooks/serve_ultronforge_colab.ipynb` in Google Colab (GPU runtime), paste `{hub_repo}` into `MODEL_TO_SERVE`, and run to download this model and get an instant OpenAI & Ollama-compatible public HTTPS Tunnel URL."""
     elif qcfg.gguf_quants:
         gg_tag = qcfg.gguf_quants[0]
         usage_block = f"""## Download & Usage (GGUF)

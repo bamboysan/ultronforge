@@ -179,3 +179,25 @@ def test_overhaul_4_modular_studio_assets_websocket_jobs_and_chat_proxy() -> Non
         json={"base_url": "file:///etc/passwd", "messages": [{"role": "user", "content": "hi"}]},
     )
     assert r_bad.status_code == 400
+
+
+def test_ultron_x_hyper_naming_hf_url_normalize_and_serve_notebook() -> None:
+    import json
+
+    from ultronforge.core.estimator import QUANT_BITS_PER_PARAM
+    from ultronforge.serve.server import normalize_hf_target
+
+    assert "ULTRON_X_HYPER" in QUANT_BITS_PER_PARAM
+    assert QUANT_BITS_PER_PARAM["ULTRON_X_HYPER"] == QUANT_BITS_PER_PARAM["ULTRON_X_SUB10GB"]
+
+    assert normalize_hf_target("https://huggingface.co/org/my-ultron-x-model") == "org/my-ultron-x-model"
+    assert normalize_hf_target("https://huggingface.co/org/my-model/tree/main") == "org/my-model"
+    assert normalize_hf_target("org/my-model/") == "org/my-model"
+
+    root = Path(__file__).resolve().parents[1]
+    serve_nb = root / "notebooks" / "serve_ultronforge_colab.ipynb"
+    assert serve_nb.exists()
+    nb_data = json.loads(serve_nb.read_text(encoding="utf-8"))
+    assert len(nb_data["cells"]) == 3
+    joined = "\n".join("".join(c.get("source", [])) for c in nb_data["cells"])
+    assert "MODEL_TO_SERVE" in joined and "serve_model(" in joined and "HF_TOKEN" in joined

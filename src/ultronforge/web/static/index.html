@@ -117,7 +117,7 @@
             <div class="card">
               <div class="card-head">
                 <div class="card-title"><span class="step-num">2</span> Target Output Format (Strict 1-to-1)</div>
-                <span class="tag tag-cyan" id="selectedFmtBadge">ULTRON_X_SUB10GB</span>
+                <span class="tag tag-cyan" id="selectedFmtBadge">ULTRON_X_HYPER</span>
               </div>
               <div class="seg-tabs">
                 <button class="seg-tab active" onclick="switchFmtGroup('ultronx', this)">ULTRON-X v4.0 (Extreme)</button>
@@ -189,7 +189,7 @@
                 <div class="ratio-caption" id="estRatioSub">Select or inspect a model to estimate exact footprint</div>
               </div>
               <div class="kv-list">
-                <div class="kv"><span class="k">Target Format</span><span class="v" id="kvFormat">ULTRON_X_SUB10GB</span></div>
+                <div class="kv"><span class="k">Target Format</span><span class="v" id="kvFormat">ULTRON_X_HYPER</span></div>
                 <div class="kv"><span class="k">Output Parameters</span><span class="v" id="kvParams">8.00B</span></div>
                 <div class="kv"><span class="k">Streaming Peak RAM</span><span class="v" id="kvRam">2.60 GB</span></div>
                 <div class="kv"><span class="k">Recommended Storage</span><span class="v" id="kvStorage">auto</span></div>
@@ -201,7 +201,7 @@
               </div>
               <div class="field">
                 <label>Direct CLI Execution Command</label>
-                <div class="code-box" id="cliPreview">python -m ultronforge.runner --input "..." --format ULTRON_X_SUB10GB</div>
+                <div class="code-box" id="cliPreview">python -m ultronforge.runner --input "..." --format ULTRON_X_HYPER</div>
               </div>
             </div>
           </div>
@@ -308,7 +308,7 @@
             </div>
             <div class="field">
               <label>Model Path, `.gguf` File, or Hugging Face Repo ID</label>
-              <input type="text" id="srvModel" class="mono" value="./publish_staging_ultron_x_sub10gb" oninput="updateServeSnippets()" />
+              <input type="text" id="srvModel" class="mono" value="./publish_staging_ultron_x_hyper" oninput="updateServeSnippets()" />
             </div>
             <div class="grid-3">
               <div class="field">

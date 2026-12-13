@@ -2,7 +2,7 @@
 
 const FORMAT_CATALOG = {
   ultronx: [
-    { id: 'ULTRON_X_SUB10GB', badge: 'Adaptive', cls: 'tag-emerald', desc: 'Adaptive Fidelity Guard (>=0.90 cos) · 8-11x compact' },
+    { id: 'ULTRON_X_HYPER', badge: 'Hyper-Dense', cls: 'tag-emerald', desc: 'Adaptive Fidelity Guard (>=0.90 cos) · 8-11x compact' },
     { id: 'ULTRON_X_EXTREME', badge: '1-Plane', cls: 'tag-cyan', desc: 'Shared DeltaMoE + Base-3 1.6bpw + Post-Residual FP16' },
     { id: 'ULTRON_X_ULTRA', badge: 'Twin-Plane', cls: 'tag-indigo', desc: 'Highest ULTRON-X fidelity · 3.2bpw Twin Base-3' },
   ],
@@ -28,7 +28,7 @@ const FORMAT_CATALOG = {
 };
 
 const state = {
-  format: 'ULTRON_X_SUB10GB',
+  format: 'ULTRON_X_HYPER',
   fmtGroup: 'ultronx',
   paramB: 8.0,
   previewTab: 'card',

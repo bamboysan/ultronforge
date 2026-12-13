@@ -31,7 +31,7 @@ class UltronXQuantConfig:
     """vLLM-compatible QuantizationConfig descriptor for ULTRON-X checkpoints."""
 
     version: str = "4.0"
-    mode: str = "ULTRON_X_SUB10GB"
+    mode: str = "ULTRON_X_HYPER"
     group_size: int = 128
     salience: str = "activation_hessian"
     expert_cache_fraction: float = 1.0
@@ -57,7 +57,7 @@ class UltronXQuantConfig:
         sub = config.get("ultron_x_codec", config)
         return cls(
             version=str(sub.get("version", "4.0")),
-            mode=str(sub.get("mode", "ULTRON_X_SUB10GB")),
+            mode=str(sub.get("mode", "ULTRON_X_HYPER")),
             group_size=int(sub.get("group_size", 128)),
             salience=str(sub.get("salience", "spectral_leverage_kurtosis")),
             expert_cache_fraction=float(sub.get("expert_cache_fraction", 1.0)),

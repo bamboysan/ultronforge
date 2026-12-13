@@ -9,14 +9,14 @@ UltronForge v1.0.0 provides three seamless paths for serving compressed **ULTRON
 Works out-of-the-box for any **ULTRON-X** checkpoint folder, **`.gguf`** file (via `llama-server`), or **Hugging Face Repo ID**:
 
 ```bash
-# Local OpenAI & Ollama-compatible API on port 8000
-ultronforge serve ./publish_staging_ultron_x_sub10gb --port 8000
+# Local OpenAI & Ollama-compatible API on port 8000 (local folder, HF Repo ID, or full HF URL)
+ultronforge serve ./publish_staging_ultron_x_hyper --port 8000
 
-# Expose an instant public HTTPS URL via Cloudflare Quick Tunnel (zero signup)
-ultronforge serve ./publish_staging_ultron_x_sub10gb --port 8000 --tunnel
+# Download & serve ANY Hugging Face model (ULTRON-X, GGUF, or standard HF) -> instant public HTTPS URL
+ultronforge serve https://huggingface.co/username/my-ultron-x-model --port 8000 --tunnel
 
 # Protect public endpoints with a Bearer API key
-ultronforge serve ./publish_staging_ultron_x_sub10gb --port 8000 --tunnel --api-key "sk-your-secret-key"
+ultronforge serve ./publish_staging_ultron_x_hyper --port 8000 --tunnel --api-key "sk-your-secret-key"
 ```
 
 ### Supported Endpoints
@@ -67,11 +67,11 @@ status = register_ultron_x_vllm_plugin()
 print(status)
 
 # Inspect checkpoint codec metadata
-qcfg = UltronXQuantConfig.from_checkpoint("./publish_staging_ultron_x_sub10gb")
+qcfg = UltronXQuantConfig.from_checkpoint("./publish_staging_ultron_x_hyper")
 print(qcfg.to_dict())
 
 # Print ready-to-run vLLM OpenAI API launch command
-print(get_vllm_launch_command("./publish_staging_ultron_x_sub10gb", port=8000))
+print(get_vllm_launch_command("./publish_staging_ultron_x_hyper", port=8000))
 ```
 
 ---
@@ -82,17 +82,17 @@ Every ULTRON-X checkpoint bundles a self-contained `ultron_x_loader.py` (v3.1) s
 
 ```python
 import sys
-sys.path.insert(0, "./publish_staging_ultron_x_sub10gb")
+sys.path.insert(0, "./publish_staging_ultron_x_hyper")
 
 from ultron_x_loader import load_ultron_x_model
 
 # Full VRAM-resident mode (fastest when compressed model fits in VRAM)
-model, tokenizer = load_ultron_x_model("./publish_staging_ultron_x_sub10gb")
+model, tokenizer = load_ultron_x_model("./publish_staging_ultron_x_hyper")
 
 # Zipfian Hot-Expert LRU Cache mode (for 200B-600B+ MoE models exceeding single-GPU VRAM):
 # Keeps Shared (W_mean, U, V) pinned in GPU VRAM + hot 30% of expert cores in LRU VRAM cache!
 model, tokenizer = load_ultron_x_model(
-    "./publish_staging_ultron_x_sub10gb",
+    "./publish_staging_ultron_x_hyper",
     expert_cache_fraction=0.30,
 )
 ```
@@ -105,7 +105,7 @@ Verify real latency, Perplexity, Logit KL-Divergence vs BF16, and GSM8K accuracy
 
 ```bash
 # Benchmark a local ULTRON-X checkpoint directly against its BF16 original
-ultronforge bench --model ./publish_staging_ultron_x_sub10gb --reference ./source_checkpoint
+ultronforge bench --model ./publish_staging_ultron_x_hyper --reference ./source_checkpoint
 
 # Benchmark any live OpenAI-compatible endpoint (ultronforge serve, vLLM, or llama-server)
 ultronforge bench --model http://127.0.0.1:8000

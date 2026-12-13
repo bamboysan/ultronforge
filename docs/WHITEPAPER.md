@@ -43,7 +43,7 @@ $$W_e \approx \underbrace{W_{\text{mean}}}_{\text{Shared FP16}} + \underbrace{U 
    $$G_L = \sum_{e=0}^{E-1} \Delta_e \Delta_e^T, \quad G_R = \sum_{e=0}^{E-1} \Delta_e^T \Delta_e, \quad \Delta_e = W_e - W_{\text{mean}}$$
    Top-$r_u$ eigenvectors of $G_L$ form $U \in \mathbb{R}^{M \times r_u}$ and top-$r_v$ eigenvectors of $G_R$ form $V \in \mathbb{R}^{r_v \times N}$ (quantized row-wise to INT8).
 3. **Tiny Per-Expert Tucker Core:** $C_e = U^T \Delta_e V^T \in \mathbb{R}^{r_u \times r_v}$ quantized to INT8 (~36 KB per expert — small enough to fit cleanly in GPU L1/SRAM).
-4. **Adaptive Energy-Guarded Fidelity Floor:** For ultra-compact 0-plane MoE presets (`ULTRON_X_SUB10GB`), ULTRON-X probes 4 evenly spaced experts in ~5 ms prior to packing. If estimated 0-plane cosine similarity falls below $\tau_{\text{floor}} = 0.90$ (indicating a high-rank, highly specialized layer), the layer automatically escalates to 1-plane Block-Hadamard Base-3 (`1.600 bpw`).
+4. **Adaptive Energy-Guarded Fidelity Floor:** For ultra-compact 0-plane MoE presets (`ULTRON_X_HYPER`, legacy alias `ULTRON_X_SUB10GB`), ULTRON-X probes 4 evenly spaced experts in ~5 ms prior to packing. If estimated 0-plane cosine similarity falls below $\tau_{\text{floor}} = 0.90$ (indicating a high-rank, highly specialized layer), the layer automatically escalates to 1-plane Block-Hadamard Base-3 (`1.600 bpw`).
 
 ### 2.2 Post-Residual Exact Error Cancellation + 1-Pass Activation Hessian
 
@@ -102,19 +102,19 @@ All numbers below are reproducible on any machine via `ultronforge bench --arena
 | **Dense SwiGLU** | `INT2_RTN` | `2.50` | `6.40x` | `160.40` | `0.34914` | `41.9%` | YES |
 | **Dense SwiGLU** | **`ULTRON_X_ULTRA`** | **`5.76`** | **`2.78x`** | **`105.72`** | **`0.00064`** | **`100.0%`** | **YES** |
 | **Dense SwiGLU** | **`ULTRON_X_EXTREME`** | **`3.44`** | **`4.66x`** | **`105.69`** | **`0.00358`** | **`89.8%`** | **YES** |
-| **Dense SwiGLU** | **`ULTRON_X_SUB10GB`** | **`3.31`** | **`4.83x`** | **`105.88`** | **`0.00845`** | **`91.9%`** | **YES** |
+| **Dense SwiGLU** | **`ULTRON_X_HYPER`** | **`3.31`** | **`4.83x`** | **`105.88`** | **`0.00845`** | **`91.9%`** | **YES** |
 | **2D MoE (16E top-2)** | `BF16` *(Reference)* | `16.00` | `1.00x` | `97.66` | `0.00000` | `100.0%` | YES |
 | **2D MoE (16E top-2)** | `FP8_E4M3` | `8.25` | `1.94x` | `97.48` | `0.00100` | `99.3%` | - |
 | **2D MoE (16E top-2)** | `INT4_RTN` | `4.50` | `3.56x` | `98.19` | `0.01288` | `89.9%` | - |
 | **2D MoE (16E top-2)** | `INT2_RTN` | `2.50` | `6.40x` | `120.89` | `0.26767` | `36.2%` | - |
 | **2D MoE (16E top-2)** | **`ULTRON_X_ULTRA`** | **`6.23`** | **`2.57x`** | **`97.84`** | **`0.00044`** | **`94.9%`** | **YES** |
 | **2D MoE (16E top-2)** | **`ULTRON_X_EXTREME`** | **`3.99`** | **`4.01x`** | **`98.25`** | **`0.00213`** | **`96.4%`** | **YES** |
-| **2D MoE (16E top-2)** | **`ULTRON_X_SUB10GB`** | **`2.05`** | **`7.82x`** | **`99.28`** | **`0.01106`** | **`90.6%`** | **YES** |
+| **2D MoE (16E top-2)** | **`ULTRON_X_HYPER`** | **`2.05`** | **`7.82x`** | **`99.28`** | **`0.01106`** | **`90.6%`** | **YES** |
 | **3D MoE + PLE N-Gram** | `BF16` *(Reference)* | `16.00` | `1.00x` | `104.23` | `0.00000` | `100.0%` | YES |
 | **3D MoE + PLE N-Gram** | `INT4_RTN` | `4.50` | `3.56x` | `101.81` | `0.01648` | `81.9%` | YES |
 | **3D MoE + PLE N-Gram** | `INT2_RTN` | `2.50` | `6.40x` | `170.24` | `0.31641` | `54.4%` | - |
 | **3D MoE + PLE N-Gram** | **`ULTRON_X_EXTREME`** | **`3.41`** | **`4.69x`** | **`105.78`** | **`0.02517`** | **`78.3%`** | **YES** |
-| **3D MoE + PLE N-Gram** | **`ULTRON_X_SUB10GB`** | **`1.50`** | **`10.67x`** | **`123.88`** | **`0.11597`** | **`57.2%`** | **YES** |
+| **3D MoE + PLE N-Gram** | **`ULTRON_X_HYPER`** | **`1.50`** | **`10.67x`** | **`123.88`** | **`0.11597`** | **`57.2%`** | **YES** |
 
 ### Live Cloud Checkpoint Proof
 On a full 105.84 GB BF16 3D Fused MoE + PLE N-Gram checkpoint (256 experts/layer, 40 layers, 128 N-gram shards), UltronForge's Zero-Blob Streaming Engine compressed the entire checkpoint to **11.837 GB (`8.94x` compression)** in **4.39 minutes on a single GPU**, preserving all 1,099 critical router, norm, shared-expert, embedding, and LM-head tensors in lossless BF16 while achieving `23x` compression on fused MoE experts and `9.3x` on PLE N-gram tables.

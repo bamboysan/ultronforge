@@ -580,7 +580,7 @@ def compress_checkpoint_ultron_x(
     input_dir: str | Path,
     output_dir: str | Path,
     *,
-    mode: str = "ULTRON_X_EXTREME",  # "ULTRON_X_SUB10GB" | "ULTRON_X_EXTREME" | "ULTRON_X_ULTRA"
+    mode: str = "ULTRON_X_EXTREME",  # "ULTRON_X_HYPER" (alias "ULTRON_X_SUB10GB") | "ULTRON_X_EXTREME" | "ULTRON_X_ULTRA"
     consolidate_moe_ratio: float = 1.0,
     group_size: int = 128,
 ) -> dict[str, Any]:
@@ -590,7 +590,7 @@ def compress_checkpoint_ultron_x(
     out_path.mkdir(parents=True, exist_ok=True)
 
     mode_u = mode.upper()
-    if mode_u == "ULTRON_X_SUB10GB":
+    if mode_u in ("ULTRON_X_HYPER", "ULTRON_X_SUB10GB"):
         num_planes_dense, num_planes_moe = 1, 0
         core_ratio, moe_basis_ratio, salient_frac = 0.08, 0.25, 0.015
     elif mode_u == "ULTRON_X_ULTRA":

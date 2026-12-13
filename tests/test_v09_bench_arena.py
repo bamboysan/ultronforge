@@ -42,7 +42,7 @@ def test_three_architecture_frontier_arena_and_artifacts(tmp_path: Path) -> None
 
     for arch_key, rows in report["architectures"].items():
         by_meth = {r["method"]: r for r in rows}
-        assert {"BF16", "FP8_E4M3", "INT4_RTN", "INT2_RTN", "ULTRON_X_ULTRA", "ULTRON_X_EXTREME", "ULTRON_X_SUB10GB"} <= set(by_meth)
+        assert {"BF16", "FP8_E4M3", "INT4_RTN", "INT2_RTN", "ULTRON_X_ULTRA", "ULTRON_X_EXTREME", "ULTRON_X_HYPER"} <= set(by_meth)
 
         # Reference BF16 must have exact 0.0 KL & 100% Top-1 agreement
         assert by_meth["BF16"]["kl_div"] == 0.0
@@ -53,11 +53,11 @@ def test_three_architecture_frontier_arena_and_artifacts(tmp_path: Path) -> None
         assert by_meth["ULTRON_X_ULTRA"]["kl_div"] < by_meth["INT2_RTN"]["kl_div"], f"{arch_key}: ULTRA vs INT2"
         assert by_meth["ULTRON_X_EXTREME"]["kl_div"] < by_meth["INT2_RTN"]["kl_div"], f"{arch_key}: EXTREME vs INT2"
 
-        # On both MoE architectures, ULTRON_X_SUB10GB must achieve strong compression (> 4.5x) & beat INT2 on KL!
+        # On both MoE architectures, ULTRON_X_HYPER must achieve strong compression (> 4.5x) & beat INT2 on KL!
         if "moe" in arch_key:
-            assert by_meth["ULTRON_X_SUB10GB"]["ratio_vs_bf16"] >= 4.5
-            assert by_meth["ULTRON_X_SUB10GB"]["kl_div"] < by_meth["INT2_RTN"]["kl_div"]
-            assert by_meth["ULTRON_X_SUB10GB"]["top1_agree_pct"] >= by_meth["INT2_RTN"]["top1_agree_pct"]
+            assert by_meth["ULTRON_X_HYPER"]["ratio_vs_bf16"] >= 4.5
+            assert by_meth["ULTRON_X_HYPER"]["kl_div"] < by_meth["INT2_RTN"]["kl_div"]
+            assert by_meth["ULTRON_X_HYPER"]["top1_agree_pct"] >= by_meth["INT2_RTN"]["top1_agree_pct"]
 
     # Validate exported JSON, Markdown, and well-formed SVG Pareto chart
     json_p = out_dir / "arena_report.json"
@@ -68,7 +68,7 @@ def test_three_architecture_frontier_arena_and_artifacts(tmp_path: Path) -> None
     parsed_json = json.loads(json_p.read_text(encoding="utf-8"))
     assert parsed_json["seed"] == 42
     md_text = md_p.read_text(encoding="utf-8")
-    assert "ULTRON_X_SUB10GB" in md_text and "Logit KL" in md_text
+    assert "ULTRON_X_HYPER" in md_text and "Logit KL" in md_text
     svg_root = ET.fromstring(svg_p.read_text(encoding="utf-8"))
     assert svg_root.tag.endswith("svg")
 

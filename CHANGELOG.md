@@ -2,6 +2,12 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [1.1.1] - 2026-12-13 (ULTRON_X_HYPER Flagship Tier & Standalone HF-to-Tunnel Colab Serving)
+### Added
+- **Flagship Tier Renamed to `ULTRON_X_HYPER`:** Hardware-agnostic flagship sub-2-bit adaptive tier replacing `ULTRON_X_SUB10GB` across codec, estimator, Studio UI, Benchmark Arena (`UX-Hyper`), vLLM plugin, HF Model Card, and docs while keeping `ULTRON_X_SUB10GB` as a 100% backwards-compatible legacy alias.
+- **Standalone HF-to-Tunnel Colab Launcher (`notebooks/serve_ultronforge_colab.ipynb`) & Upgraded Cell 5:** Dedicated 2-cell Colab notebook + standalone Cell 5 in `notebooks/run_ultronforge_colab.ipynb` so anyone can download and serve ANY compressed Hugging Face repo (`ULTRON-X`, `GGUF`, or standard HF — full URL or `user/repo`) and immediately obtain a public HTTPS Tunnel URL (OpenAI & Ollama API) without needing to run compression first.
+- **Smart HF URL Normalization & Auto-GGUF Repo Serving (`serve/server.py`):** Accepts full `https://huggingface.co/user/repo` links directly, forwards `HF_TOKEN` for private/gated checkpoints, detects `.gguf` inside downloaded HF repos, and auto-upgrades `transformers` in Colab for bleeding-edge architectures (e.g. Qwen4).
+
 ## [1.1.0] - 2026-12-13 (Architectural Overhaul #1–#4 & Editorial Monochrome UI)
 ### Added
 - **Overhaul #1 — Real Standalone Loader Module (`src/ultronforge/compress/ultron_x_loader_standalone.py`):** Eliminated the 1,170-line giant string literal in `ultron_x_runtime.py`; the zero-dependency runtime is now a real, linted, directly-tested Python module copied verbatim into checkpoints via `shutil.copy2`.

@@ -4,7 +4,7 @@ Provides two reproducible, zero-marketing, scientifically rigorous evaluation mo
   1. `run_three_architecture_arena(...)`: Live PyTorch head-to-head benchmark across 3 frontier
      architectures — (A) Dense Transformer, (B) 2D Separated-Expert MoE (Mixtral / DeepSeek /
      Qwen3-MoE), and (C) 3D Fused MoE + Giant PLE N-Gram Hybrid — comparing BF16, FP8_E4M3,
-     INT4_RTN, INT2_RTN, ULTRON_X_ULTRA, ULTRON_X_EXTREME, and ULTRON_X_SUB10GB on real:
+     INT4_RTN, INT2_RTN, ULTRON_X_ULTRA, ULTRON_X_EXTREME, and ULTRON_X_HYPER on real:
        - Measured Effective BPW & Compression Ratio
        - Real CausalLM Perplexity (PPL & Delta-PPL)
        - Real Next-Token Logit KL-Divergence vs BF16
@@ -439,7 +439,7 @@ def _run_dense_arch_arena(methods: list[str], seed: int, device: str) -> list[di
             cfg_map = {
                 "ULTRON_X_ULTRA": (0.12, 0.015, 2),
                 "ULTRON_X_EXTREME": (0.09, 0.012, 1),
-                "ULTRON_X_SUB10GB": (0.08, 0.012, 1),
+                "ULTRON_X_HYPER": (0.08, 0.012, 1),
             }
             rk, sal, pl = cfg_map[meth]
             pg, mg = _compress_2d_dense_pt(w_gate, core_rank_ratio=rk, salient_fraction=sal, num_planes=pl, group_size=64, device=device, hessian_diag=h_in_diag)
@@ -552,7 +552,7 @@ def _run_moe_2d_arch_arena(methods: list[str], seed: int, device: str) -> list[d
             cfg_map = {
                 "ULTRON_X_ULTRA": (0.25, 0.015, 2),
                 "ULTRON_X_EXTREME": (0.22, 0.010, 1),
-                "ULTRON_X_SUB10GB": (0.20, 0.010, 0),
+                "ULTRON_X_HYPER": (0.20, 0.010, 0),
             }
             br, sal, pl = cfg_map[meth]
             p_gu, m_gu = _compress_3d_fused_moe_pt(w_gu, basis_rank_ratio=br, salient_fraction=sal, num_planes=pl, group_size=64, device=device, hessian_diag=h_in_diag)
@@ -723,7 +723,7 @@ def _run_moe_3d_ple_arch_arena(methods: list[str], seed: int, device: str) -> li
             cfg_map = {
                 "ULTRON_X_ULTRA": (0.25, 0.012, 2, 2),
                 "ULTRON_X_EXTREME": (0.22, 0.010, 1, 2),
-                "ULTRON_X_SUB10GB": (0.20, 0.010, 0, 1),
+                "ULTRON_X_HYPER": (0.20, 0.010, 0, 1),
             }
             br, sal, pl_m, pl_n = cfg_map[meth]
             p_gu, m_gu = _compress_3d_fused_moe_pt(w_gu, basis_rank_ratio=br, salient_fraction=sal, num_planes=pl_m, group_size=64, device=device, hessian_diag=h_in_diag)
@@ -792,7 +792,7 @@ def run_three_architecture_arena(
         "INT2_RTN",
         "ULTRON_X_ULTRA",
         "ULTRON_X_EXTREME",
-        "ULTRON_X_SUB10GB",
+        "ULTRON_X_HYPER",
     ]
     t0 = time.perf_counter()
     dense_rows = _run_dense_arch_arena(methods, seed=seed, device=dev_str)
@@ -874,7 +874,7 @@ def render_arena_pareto_svg(report: dict[str, Any]) -> str:
         "INT2_RTN": "#B91C1C",
         "ULTRON_X_ULTRA": "#0A0A0A",
         "ULTRON_X_EXTREME": "#18181B",
-        "ULTRON_X_SUB10GB": "#0A0A0A",
+        "ULTRON_X_HYPER": "#0A0A0A",
     }
     short_lbl = {
         "BF16": "BF16",
@@ -883,7 +883,7 @@ def render_arena_pareto_svg(report: dict[str, Any]) -> str:
         "INT2_RTN": "INT2",
         "ULTRON_X_ULTRA": "UX-Ultra",
         "ULTRON_X_EXTREME": "UX-Ext",
-        "ULTRON_X_SUB10GB": "UX-Sub10",
+        "ULTRON_X_HYPER": "UX-Hyper",
     }
 
     svg: list[str] = [
@@ -943,7 +943,7 @@ def render_arena_pareto_svg(report: dict[str, Any]) -> str:
             "INT2_RTN": (7, 13, "start"),
             "ULTRON_X_ULTRA": (7, -8, "start"),
             "ULTRON_X_EXTREME": (7, 14, "start"),
-            "ULTRON_X_SUB10GB": (-8, -7, "end"),
+            "ULTRON_X_HYPER": (-8, -7, "end"),
         }
         for r in rows:
             cx = plot_x + (min(r["effective_bpw"], 16.5) / 16.5) * plot_w
@@ -963,7 +963,7 @@ def render_arena_pareto_svg(report: dict[str, Any]) -> str:
                 dy_off = 14
             if anchor == "end" and cx + dx_off < plot_x + 48:
                 dx_off, anchor = 8, "start"
-                if r["method"] == "ULTRON_X_SUB10GB":
+                if r["method"] == "ULTRON_X_HYPER":
                     dy_off = -8
             svg.append(
                 f'  <text x="{cx + dx_off:.1f}" y="{cy + dy_off:.1f}" text-anchor="{anchor}" '
@@ -974,7 +974,7 @@ def render_arena_pareto_svg(report: dict[str, Any]) -> str:
     # Bottom Monochrome Legend Bar
     ly = h - 30
     svg.append(f'  <circle cx="34" cy="{ly}" r="5" fill="#0A0A0A"/>')
-    svg.append(f'  <text x="45" y="{ly + 4}" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#0A0A0A">ULTRON-X v4.0 Frontier (Sub10 / Ext / Ultra)</text>')
+    svg.append(f'  <text x="45" y="{ly + 4}" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#0A0A0A">ULTRON-X v4.0 Frontier (Hyper / Ext / Ultra)</text>')
     svg.append(f'  <circle cx="388" cy="{ly}" r="4.2" fill="#FFFFFF" stroke="#52525B" stroke-width="1.8"/>')
     svg.append(f'  <text x="399" y="{ly + 4}" font-family="JetBrains Mono, monospace" font-size="11" fill="#52525B">Baselines (BF16 / FP8 / INT4_RTN)</text>')
     svg.append(f'  <path d="M674 {ly-4} L682 {ly+4} M682 {ly-4} L674 {ly+4}" stroke="#B91C1C" stroke-width="2" stroke-linecap="round"/>')

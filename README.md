@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
   <img src="https://img.shields.io/badge/OpenAI_%26_vLLM-Compatible-10A37F?style=for-the-badge" alt="OpenAI and vLLM Compatible" />
-  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-49%2F49_Passing-22C55E?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
+  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-50%2F50_Passing-22C55E?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
 </p>
 
 <p align="center">
@@ -62,16 +62,16 @@ Measured head-to-head in live PyTorch across three frontier topologies (`ultronf
 | **Dense SwiGLU** | `INT4_RTN` *(4-bit baseline)* | `4.50` | `3.56x` | `0.01888` | `89.2%` | - |
 | **Dense SwiGLU** | `INT2_RTN` *(2-bit baseline)* | `2.50` | `6.40x` | `0.34914` | `41.9%` | YES |
 | **Dense SwiGLU** | **`ULTRON_X_EXTREME`** | **`3.44`** | **`4.66x`** | **`0.00358`** | **`89.8%`** | **YES** |
-| **Dense SwiGLU** | **`ULTRON_X_SUB10GB`** | **`3.31`** | **`4.83x`** | **`0.00845`** | **`91.9%`** | **YES** |
+| **Dense SwiGLU** | **`ULTRON_X_HYPER`** | **`3.31`** | **`4.83x`** | **`0.00845`** | **`91.9%`** | **YES** |
 | **2D MoE (16E top-2)** | `INT4_RTN` *(4-bit baseline)* | `4.50` | `3.56x` | `0.01288` | `89.9%` | - |
 | **2D MoE (16E top-2)** | `INT2_RTN` *(2-bit baseline)* | `2.50` | `6.40x` | `0.26767` | `36.2%` | - |
 | **2D MoE (16E top-2)** | **`ULTRON_X_EXTREME`** | **`3.99`** | **`4.01x`** | **`0.00213`** | **`96.4%`** | **YES** |
-| **2D MoE (16E top-2)** | **`ULTRON_X_SUB10GB`** | **`2.05`** | **`7.82x`** | **`0.01106`** | **`90.6%`** | **YES** |
+| **2D MoE (16E top-2)** | **`ULTRON_X_HYPER`** | **`2.05`** | **`7.82x`** | **`0.01106`** | **`90.6%`** | **YES** |
 | **3D MoE + PLE N-Gram** | `INT2_RTN` *(2-bit baseline)* | `2.50` | `6.40x` | `0.31641` | `54.4%` | - |
 | **3D MoE + PLE N-Gram** | **`ULTRON_X_EXTREME`** | **`3.41`** | **`4.69x`** | **`0.02517`** | **`78.3%`** | **YES** |
-| **3D MoE + PLE N-Gram** | **`ULTRON_X_SUB10GB`** | **`1.50`** | **`10.67x`** | **`0.11597`** | **`57.2%`** | **YES** |
+| **3D MoE + PLE N-Gram** | **`ULTRON_X_HYPER`** | **`1.50`** | **`10.67x`** | **`0.11597`** | **`57.2%`** | **YES** |
 
-> On 2D Separated-Expert MoE, **`ULTRON_X_SUB10GB`** (`2.05 bpw`, **7.82×** smaller than BF16) beats uniform 4-bit `INT4_RTN` (`4.50 bpw`) in both Logit KL-Divergence and Top-1 Agreement at **less than half the size**—and delivers **24× lower KL** and **+54.4% higher Top-1** than `INT2_RTN`.
+> On 2D Separated-Expert MoE, **`ULTRON_X_HYPER`** (`2.05 bpw`, **7.82×** smaller than BF16) beats uniform 4-bit `INT4_RTN` (`4.50 bpw`) in both Logit KL-Divergence and Top-1 Agreement at **less than half the size**—and delivers **24× lower KL** and **+54.4% higher Top-1** than `INT2_RTN`.
 
 ### 3. Complete Format & Fidelity Matrix
 
@@ -80,7 +80,7 @@ Measured head-to-head in live PyTorch across three frontier topologies (`ultronf
 | **Lossless / Near-Lossless** | `FP8_E4M3` *(2D + 3D MoE)* | **~2.0x** | Virtually indistinguishable (~99.8% parity) | `vLLM`, `SGLang`, `Transformers` |
 | **ULTRON-X v3.0** | `ULTRON_X_ULTRA` | **~3.5x – 4.0x** | Twin-Plane Base-3 (`3.2 bpw`) + Shared Core + FP16 Outliers | `ultron_x_loader.py`, `ultronforge serve` |
 | **ULTRON-X v3.0** | `ULTRON_X_EXTREME` | **~5.0x – 6.5x** | Strong sweet spot: 1-Plane Base-3 + Shared Core + Lossless Critical Path | `ultron_x_loader.py`, `ultronforge serve` |
-| **ULTRON-X v3.0** | `ULTRON_X_SUB10GB` *(Adaptive)* | **~6.0x – 10x+** | Adaptive Fidelity Guard auto-protects high-rank MoE layers ($\ge 0.90$ cos) | `ultron_x_loader.py`, `ultronforge serve` |
+| **ULTRON-X v4.0** | `ULTRON_X_HYPER` *(Adaptive)* | **~6.0x – 10x+** | Hyper-Density Adaptive Fidelity Guard ($\ge 0.90$ cos) | `ultron_x_loader.py`, `ultronforge serve`, `vLLM` |
 | **GGUF Standard** | `Q4_K_M` / `IQ4_XS` | **~3.3x – 3.8x** | Industry-standard balanced 4-bit + Multi-Domain `imatrix` | Ollama, LM Studio, `llama.cpp` |
 | **GGUF Compact** | `IQ3_M` / `IQ2_M` | **~4.5x – 6.0x** | Ultra-compact GGUF with protected `Q6_K` output/embeddings | Ollama, LM Studio, `llama.cpp` |
 
@@ -125,7 +125,7 @@ ultronforge inspect "ollama run namespace/model:tag"
 ultronforge bench --arena --seed 42 -o runs/bench_arena
 
 # Benchmark any live ULTRON-X / HF checkpoint or OpenAI API endpoint (Perplexity, KL vs BF16, GSM8K, tok/s)
-ultronforge bench --model ./publish_staging_ultron_x_sub10gb --reference ./source_checkpoint
+ultronforge bench --model ./publish_staging_ultron_x_hyper --reference ./source_checkpoint
 
 # Run live head-to-head mathematical proof (ULTRON-X vs INT4, INT2, BitNet 1.58, ASVD)
 ultronforge prove
@@ -133,26 +133,27 @@ ultronforge prove
 # Compress 1-to-1 with optional 1-pass Auto-Hessian calibration and publish directly to Hugging Face Hub
 python -m ultronforge.runner \
   --input "https://huggingface.co/org/model-name" \
-  --format ULTRON_X_SUB10GB \
+  --format ULTRON_X_HYPER \
   --auto-hessian-calib \
   --storage auto \
   --push-to-hub "username/my-compressed-model"
 
 # Audit real numerical & activation-output fidelity (Original vs Compressed)
-ultronforge verify ./source_checkpoint ./publish_staging_ultron_x_sub10gb
+ultronforge verify ./source_checkpoint ./publish_staging_ultron_x_hyper
 
-# Serve any ULTRON-X, GGUF, or HF model as an OpenAI/Ollama API + Public HTTPS Tunnel
-ultronforge serve ./publish_staging_ultron_x_sub10gb --port 8000 --tunnel
+# Serve any ULTRON-X, GGUF, or HF model (URL or Repo ID) as an OpenAI/Ollama API + Public HTTPS Tunnel
+ultronforge serve "https://huggingface.co/username/my-compressed-model" --port 8000 --tunnel
 ```
 
-### 4. Cloud / Google Colab (5-Cell Runner)
+### 4. Cloud / Google Colab Notebooks
 
-Open [notebooks/run_ultronforge_colab.ipynb](notebooks/run_ultronforge_colab.ipynb) in Google Colab with a **GPU** runtime:
-- **Cell 1:** Clone / update UltronForge & install GPU dependencies.
-- **Cell 2:** Configure `MODEL_INPUT`, select 1 `OUTPUT_FORMAT` (`ULTRON_X_*`, `GGUF`, `FP8`, etc.), toggle optional External Volume Spillover (e.g., Google Drive), and set `HF_REPO_ID`.
-- **Cell 3:** Execute live-streaming compression with progress bars, ETA, and automatic Hugging Face Hub release.
-- **Cell 4:** Run real Original-vs-Compressed fidelity audit + live low-VRAM chat test.
-- **Cell 5:** Launch an **OpenAI & Ollama-Compatible API Server + Public HTTPS Tunnel**.
+1. **Compress, Verify & Publish (5-Cell Runner):** Open [notebooks/run_ultronforge_colab.ipynb](notebooks/run_ultronforge_colab.ipynb) in Google Colab (**GPU** runtime):
+   - **Cell 1:** Clone / update UltronForge & install GPU dependencies.
+   - **Cell 2:** Configure `MODEL_INPUT`, select 1 `OUTPUT_FORMAT` (`ULTRON_X_HYPER`, `ULTRON_X_EXTREME`, `GGUF`, `FP8`, etc.), toggle optional `AUTO_HESSIAN_CALIB` or External Volume Spillover (Google Drive), and set `HF_REPO_ID`.
+   - **Cell 3:** Execute live-streaming compression with progress bars, ETA, and automatic Hugging Face Hub release.
+   - **Cell 4:** Run real Original-vs-Compressed fidelity audit + live low-VRAM chat test.
+   - **Cell 5 (Standalone — can run directly after Cell 1!):** Download & serve **ANY** Hugging Face URL/Repo ID (`ULTRON-X`, `GGUF`, or HF) as an **OpenAI & Ollama-Compatible API Server + Public HTTPS Tunnel**.
+2. **1-Click Serve Any Model from Hugging Face → Tunnel (2-Cell Runner):** Open [notebooks/serve_ultronforge_colab.ipynb](notebooks/serve_ultronforge_colab.ipynb) when you only want to download an already-compressed model from Hugging Face and immediately get a public OpenAI/Ollama HTTPS Tunnel URL (zero compression needed!).
 
 ---
 

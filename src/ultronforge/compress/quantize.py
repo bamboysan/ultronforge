@@ -12,9 +12,9 @@ from ultronforge.compress.sensitivity import MixedPrecisionPlan
 from ultronforge.core.streaming import SafetensorsCheckpoint
 
 GPU_QUANT_CATALOG: tuple[dict[str, Any], ...] = (
-    {"id": "ULTRON_X_SUB10GB", "bits": 1.38, "tier": "max_compression", "desc": "ULTRON-X Breakthrough (Shared-Basis DeltaMoE + 1.5% Salient FP16: ~11.5x smaller, 114 GB -> <10 GB!)"},
-    {"id": "ULTRON_X_EXTREME", "bits": 2.35, "tier": "balanced_parity", "desc": "ULTRON-X 1-Plane HSR (Shared-Basis + Base-3 1.58-bit Hadamard + Salient FP16: ~6.8x smaller, beats INT4!)"},
-    {"id": "ULTRON_X_ULTRA", "bits": 3.95, "tier": "ultra_fidelity", "desc": "ULTRON-X Twin-Plane HSR (3.16-bit Dual-Ternary + Core + Salient FP16: 14x lower KL than standard INT4!)"},
+    {"id": "ULTRON_X_HYPER", "bits": 1.38, "tier": "max_compression", "desc": "ULTRON-X Hyper-Density Adaptive (Shared-Basis DeltaMoE + Adaptive Fidelity Guard >=0.90 cos: ~8–11.5x smaller!)"},
+    {"id": "ULTRON_X_EXTREME", "bits": 2.35, "tier": "balanced_parity", "desc": "ULTRON-X 1-Plane HSR (Shared-Basis + Base-3 1.6bpw Hadamard + Post-Residual FP16: ~5–6.8x smaller, beats INT4!)"},
+    {"id": "ULTRON_X_ULTRA", "bits": 3.95, "tier": "ultra_fidelity", "desc": "ULTRON-X Twin-Plane HSR (3.2bpw Dual-Ternary + Core + Post-Residual FP16: studio-grade fidelity!)"},
     {"id": "FP8_E4M3", "bits": 8.2, "tier": "ultra_fidelity", "desc": "Native FP8 E4M3 (~99.8% parity, 2x smaller, vLLM/SGLang/TensorRT-LLM)"},
     {"id": "FP8_E5M2", "bits": 8.2, "tier": "ultra_fidelity", "desc": "FP8 E5M2 wider dynamic range for high-outlier activations"},
     {"id": "BNB_INT8", "bits": 8.4, "tier": "ultra_fidelity", "desc": "LLM.int8() outlier-aware 8-bit Hugging Face checkpoint"},

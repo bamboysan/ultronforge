@@ -464,7 +464,7 @@ def stream_compress_hf_to_ultron_x(
         from huggingface_hub import hf_hub_download, snapshot_download
 
     mode_u = mode.upper()
-    if mode_u == "ULTRON_X_SUB10GB":
+    if mode_u in ("ULTRON_X_HYPER", "ULTRON_X_SUB10GB"):
         num_planes_dense, num_planes_moe, num_planes_ngram = 1, 0, 1
         dense_rank, moe_basis, salient = 0.08, 0.20, 0.010
     elif mode_u == "ULTRON_X_ULTRA":
@@ -581,7 +581,7 @@ def stream_compress_hf_to_ultron_x(
         filled = int(round(20 * s_idx / max(n_shards, 1)))
         bar = "#" * filled + "-" * (20 - filled)
         legacy_ok = (
-            mode_u == "ULTRON_X_SUB10GB"
+            mode_u in ("ULTRON_X_HYPER", "ULTRON_X_SUB10GB")
             and state.is_shard_done(f"ux_{sname}")
             and out_sf.exists()
             and not any(

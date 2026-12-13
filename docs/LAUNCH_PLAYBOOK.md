@@ -15,7 +15,7 @@ This playbook packages everything required to launch **UltronForge v1.0.0** glob
 
 ## 2. 20-Second Demo Video Storyboard
 
-- **0:00–0:04 (The Hook):** Split screen — Left shows a 105 GB BF16 frontier MoE repo (`OOM on single GPU`). Right runs `python -m ultronforge.runner --format ULTRON_X_SUB10GB`.
+- **0:00–0:04 (The Hook):** Split screen — Left shows a 105 GB BF16 frontier MoE repo (`OOM on single GPU`). Right runs `python -m ultronforge.runner --format ULTRON_X_HYPER`.
 - **0:04–0:10 (Zero-Blob Streaming):** Fast time-lapse of shard-by-shard compression (`105.8 GB -> 11.8 GB`, `8.94x` in `4.39 min`), showing real disk usage staying low and lossless critical BF16 tensors preserved.
 - **0:10–0:15 (Benchmark Arena Proof):** Run `ultronforge bench --arena --seed 42` highlighting `2.05 bpw (7.82x)` beating `INT4_RTN` (`4.50 bpw`) in KL-divergence & Top-1 agreement, plus `7.93x` Zero-Materialization decode speedup.
 - **0:15–0:20 (Live Chat + Public API):** Run `ultronforge serve ./model --tunnel`, stream a live coding/reasoning answer on a single GPU, end with `github.com/bamboysan/ultronforge` (`MIT License`).
@@ -45,7 +45,7 @@ This playbook packages everything required to launch **UltronForge v1.0.0** glob
 > **Title:** [Release] UltronForge v1.0 (MIT) – Compress 100GB+ Sparse MoE & N-Gram LLMs ~8–10x with Cross-Expert Factorization, Zero-Materialization GEMV, and OpenAI/Ollama Tunnel Serving
 >
 > Includes:
-> - Direct comparison table & SVG Pareto chart (`ULTRON_X_SUB10GB` at `2.05 bpw / 7.82x` beating uniform 4-bit `INT4_RTN` at `4.50 bpw` on 2D MoE KL-divergence and crushing `INT2_RTN` by 24× lower KL!)
+> - Direct comparison table & SVG Pareto chart (`ULTRON_X_HYPER` at `2.05 bpw / 7.82x` beating uniform 4-bit `INT4_RTN` at `4.50 bpw` on 2D MoE KL-divergence and crushing `INT2_RTN` by 24× lower KL!)
 > - 1-click Google Colab 5-cell notebook with external storage spillover
 > - Built-in `ultronforge serve --tunnel` (OpenAI + Ollama API) + `vLLM` quantization plugin
 > - Full reproducible benchmark CLI: `ultronforge bench --arena`
