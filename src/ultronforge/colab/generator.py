@@ -1022,7 +1022,8 @@ Runs directly from GitHub (`{github_repo}`) with support for **ULTRON-X v4.0 HSR
 
 Select **Runtime → Change runtime type → GPU**:
 - **Workflow A (Compress & Publish a Model):** Run **Cell 1 → Cell 2 → Cell 3** (and optionally **Cell 4** to verify intelligence or **Cell 5** to serve).
-- **Workflow B (Just Download & Run an Already-Compressed HF Model → Public Tunnel URL):** Run **Cell 1 → jump straight to Cell 5** (skip Cells 2–4!), paste any Hugging Face URL or Repo ID (`ULTRON-X`, `GGUF`, or standard HF) into `MODEL_TO_SERVE`, and get your instant **OpenAI & Ollama Public HTTPS Tunnel URL**!
+- **Workflow B (Standalone Intelligence Test on ANY HF Model):** Run **Cell 1 → jump straight to Cell 4** (skip Cells 2–3!), paste any Hugging Face URL or Repo ID (`ULTRON-X` or standard HF) into `MODEL_TO_VERIFY` to measure Perplexity, GSM8K Math Accuracy, 4-Domain Live Chat & Decode `tok/s`!
+- **Workflow C (Just Download & Run an Already-Compressed HF Model → Public Tunnel URL):** Run **Cell 1 → jump straight to Cell 5** (skip Cells 2–4!), paste any Hugging Face URL or Repo ID (`ULTRON-X`, `GGUF`, or standard HF) into `MODEL_TO_SERVE`, and get your instant **OpenAI & Ollama Public HTTPS Tunnel URL**!
 
 ### Zero-Loss Disconnect & Auto-Resume (Google Drive Vault)
 - Keep `MOUNT_EXTERNAL_STORAGE = True` in **Cell 2** so **every shard checkpoint, partial HTTP byte-range download, 2D MoE cross-shard buffer, and compressed output** is saved atomically to your mounted Google Drive.
@@ -1164,14 +1165,35 @@ if hub_target:
         print(f"  llama-cli -hf {hub_target}:{out_info.get('format')}", flush=True)
 print("=" * 72, flush=True)
 '''
-    c4 = '''# @title 4. Verify Intelligence: Real Fidelity Audit + Low-VRAM On-the-Fly Chat Test
-import importlib, json, subprocess, sys
+    c4 = '''# @title 4. Standalone Intelligence Test: Fidelity Audit + Perplexity + GSM8K Math + Live Chat (Runs directly after Cell 1!)
+import importlib, json, math, os, subprocess, sys, time
 from pathlib import Path
 
+MODEL_TO_VERIFY = ""  # @param {type:"string"}
+MOUNT_GOOGLE_DRIVE_VERIFY = False  # @param {type:"boolean"}
 RUN_FIDELITY_AUDIT = True  # @param {type:"boolean"}
 RUN_LIVE_CHAT_TEST = True  # @param {type:"boolean"}
+RUN_QUANTITATIVE_BENCH = True  # @param {type:"boolean"}
 SYNC_LOADER_TO_HF = True  # @param {type:"boolean"}
+TRUST_REMOTE_CODE_VERIFY = False  # @param {type:"boolean"}
 CUSTOM_PROMPT = ""  # @param {type:"string"}
+
+if MOUNT_GOOGLE_DRIVE_VERIFY:
+    try:
+        from google.colab import drive
+        drive.mount("/content/drive")
+        print("[Verify] Google Drive mounted.", flush=True)
+    except Exception as e:
+        print(f"[Verify] Google Drive mount skipped: {e}", flush=True)
+
+if not os.environ.get("HF_TOKEN"):
+    try:
+        from google.colab import userdata
+        _tok = userdata.get("HF_TOKEN")
+        if _tok:
+            os.environ["HF_TOKEN"] = _tok
+    except Exception:
+        pass
 
 REPO_DIR = Path("/content/ultronforge") if Path("/content").exists() else Path("./ultronforge_cloud")
 src_dir = str((REPO_DIR / "src").resolve())
@@ -1182,35 +1204,62 @@ for _m in list(sys.modules):
         del sys.modules[_m]
 importlib.invalidate_caches()
 
-slug = MODEL_INPUT.strip().rstrip("/\\\\").split("/")[-1].split(":")[0].replace(" ", "_").strip("_") or "ultron_model"
-ext_base = Path(EXTERNAL_STORAGE_PATH.strip() or "/content/drive/MyDrive/UltronForge_Workspace")
-local_base = Path("/content/ultron_work") if Path("/content").exists() else Path("./runs/workspace")
-comp_dir = Path(LAST_ARTIFACT_PATH) if ("LAST_ARTIFACT_PATH" in globals() and LAST_ARTIFACT_PATH and Path(LAST_ARTIFACT_PATH).is_dir()) else (local_base / slug / f"publish_staging_{OUTPUT_FORMAT.lower()}")
-if not comp_dir.exists() and (ext_base / slug / f"publish_staging_{OUTPUT_FORMAT.lower()}").exists():
-    comp_dir = ext_base / slug / f"publish_staging_{OUTPUT_FORMAT.lower()}"
-orig_dir = next((p / slug / "source_checkpoint" for p in (local_base, ext_base) if (p / slug / "source_checkpoint").exists()), None)
-
 from ultronforge.compress.ultron_x_runtime import write_ultron_x_hf_loader
-if (comp_dir / "ultron_x_manifest.json").exists():
-    loader_file = write_ultron_x_hf_loader(comp_dir)
-    if SYNC_LOADER_TO_HF and HF_REPO_ID.strip():
-        from huggingface_hub import HfApi
-        HfApi().upload_file(
-            path_or_fileobj=str(loader_file),
-            path_in_repo="ultron_x_loader.py",
-            repo_id=HF_REPO_ID.strip(),
-            repo_type="model",
-            commit_message="Update ultron_x_loader.py to v3.1 Zero-Materialization & Zipfian LRU Low-VRAM Inference",
-        )
-        print(f"[HF Hub] Updated ultron_x_loader.py -> https://huggingface.co/{HF_REPO_ID.strip()}", flush=True)
+from ultronforge.serve.server import _ensure_local_model_dir, normalize_hf_target
 
-if RUN_FIDELITY_AUDIT and orig_dir is not None and (comp_dir / "ultron_x_manifest.json").exists():
+trust_rc = bool(TRUST_REMOTE_CODE_VERIFY or globals().get("TRUST_REMOTE_CODE", False))
+sync_repo_id = ""
+orig_dir = None
+raw_target = MODEL_TO_VERIFY.strip()
+
+if raw_target:
+    if Path(raw_target).exists():
+        comp_dir = Path(raw_target)
+    else:
+        sync_repo_id = normalize_hf_target(raw_target)
+        print(f"[Verify] Downloading model from Hugging Face -> {sync_repo_id}...", flush=True)
+        comp_dir = _ensure_local_model_dir(sync_repo_id, hf_token=os.environ.get("HF_TOKEN"))
+else:
+    if "MODEL_INPUT" not in globals() and "LAST_ARTIFACT_PATH" not in globals():
+        raise ValueError(
+            "Paste ANY Hugging Face URL (https://huggingface.co/user/model), Repo ID (user/model), "
+            "or local/Drive checkpoint folder into MODEL_TO_VERIFY!"
+        )
+    slug = str(globals().get("MODEL_INPUT", "")).strip().rstrip("/\\\\").split("/")[-1].split(":")[0].replace(" ", "_").strip("_") or "ultron_model"
+    ext_base = Path(str(globals().get("EXTERNAL_STORAGE_PATH", "/content/drive/MyDrive/UltronForge_Workspace")).strip() or "/content/drive/MyDrive/UltronForge_Workspace")
+    local_base = Path("/content/ultron_work") if Path("/content").exists() else Path("./runs/workspace")
+    out_fmt = str(globals().get("OUTPUT_FORMAT", "ULTRON_X_HYPER")).lower()
+    comp_dir = Path(LAST_ARTIFACT_PATH) if ("LAST_ARTIFACT_PATH" in globals() and LAST_ARTIFACT_PATH and Path(LAST_ARTIFACT_PATH).is_dir()) else (local_base / slug / f"publish_staging_{out_fmt}")
+    if not comp_dir.exists() and (ext_base / slug / f"publish_staging_{out_fmt}").exists():
+        comp_dir = ext_base / slug / f"publish_staging_{out_fmt}"
+    orig_dir = next((p / slug / "source_checkpoint" for p in (local_base, ext_base) if (p / slug / "source_checkpoint").exists()), None)
+    sync_repo_id = str(globals().get("HF_REPO_ID", "")).strip()
+
+is_ultron_x = (comp_dir / "ultron_x_manifest.json").exists()
+if is_ultron_x:
+    loader_file = write_ultron_x_hf_loader(comp_dir)
+    if SYNC_LOADER_TO_HF and sync_repo_id and os.environ.get("HF_TOKEN"):
+        try:
+            from huggingface_hub import HfApi
+            HfApi(token=os.environ.get("HF_TOKEN")).upload_file(
+                path_or_fileobj=str(loader_file),
+                path_in_repo="ultron_x_loader.py",
+                repo_id=sync_repo_id,
+                repo_type="model",
+                commit_message="Sync latest ultron_x_loader.py (Zero-Materialization + Concrete PreTrainedModel support)",
+            )
+            print(f"[HF Hub] Synced ultron_x_loader.py -> https://huggingface.co/{sync_repo_id}", flush=True)
+        except Exception as _sync_err:
+            print(f"[HF Hub] Loader sync skipped ({_sync_err})", flush=True)
+
+if RUN_FIDELITY_AUDIT and orig_dir is not None and is_ultron_x:
     from ultronforge.compress.ultron_x_verify import verify_ultron_x_checkpoint
-    print("\\n[Audit] Measuring real activation-output Cosine Similarity & SQNR (Original vs Compressed)...", flush=True)
+    print("\\n[1/3 Weight Audit] Measuring activation-output Cosine Similarity & SQNR (Original vs Compressed)...", flush=True)
     report = verify_ultron_x_checkpoint(orig_dir, comp_dir, max_tensors_per_codec=12)
     print(json.dumps(report, indent=2), flush=True)
 
-if RUN_LIVE_CHAT_TEST and (comp_dir / "ultron_x_manifest.json").exists():
+if RUN_LIVE_CHAT_TEST or RUN_QUANTITATIVE_BENCH or CUSTOM_PROMPT.strip():
+    import torch
     cfg_raw = json.loads((comp_dir / "config.json").read_text(encoding="utf-8"))
     archs = cfg_raw.get("architectures") or []
     import transformers
@@ -1221,26 +1270,91 @@ if RUN_LIVE_CHAT_TEST and (comp_dir / "ultron_x_manifest.json").exists():
             if _tm == "transformers" or _tm.startswith("transformers."):
                 del sys.modules[_tm]
         importlib.invalidate_caches()
+        import transformers
 
-    if str(comp_dir) not in sys.path:
-        sys.path.insert(0, str(comp_dir))
-    if "ultron_x_loader" in sys.modules:
-        del sys.modules["ultron_x_loader"]
-    from ultron_x_loader import load_ultron_x_model, run_quick_intelligence_suite
+    if is_ultron_x:
+        if str(comp_dir) not in sys.path:
+            sys.path.insert(0, str(comp_dir))
+        if "ultron_x_loader" in sys.modules:
+            del sys.modules["ultron_x_loader"]
+        from ultron_x_loader import load_ultron_x_model, run_quick_intelligence_suite
+        model, tokenizer = load_ultron_x_model(comp_dir, low_vram=True, trust_remote_code=trust_rc)
+    else:
+        from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
+        _cfg = AutoConfig.from_pretrained(str(comp_dir), trust_remote_code=trust_rc)
+        tokenizer = AutoTokenizer.from_pretrained(str(comp_dir), trust_remote_code=trust_rc)
+        _mcls = getattr(transformers, archs[0], AutoModelForCausalLM) if archs else AutoModelForCausalLM
+        model = _mcls.from_pretrained(str(comp_dir), torch_dtype="auto", device_map="auto", trust_remote_code=trust_rc)
+        model.eval()
+        run_quick_intelligence_suite = None
 
-    model, tokenizer = load_ultron_x_model(comp_dir, low_vram=True, trust_remote_code=TRUST_REMOTE_CODE)
-    run_quick_intelligence_suite(model, tokenizer, max_new_tokens=160)
+    cuda_dev = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
+    dev = cuda_dev or next((p.device for p in model.parameters() if p.device.type != "meta"), torch.device("cpu"))
+    eos = tokenizer.eos_token_id
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else (eos[0] if isinstance(eos, list) else eos)
 
-    if CUSTOM_PROMPT.strip():
-        import torch
-        dev = next(p.device for p in model.parameters() if p.device.type != "meta")
-        txt = tokenizer.apply_chat_template([{"role": "user", "content": CUSTOM_PROMPT.strip()}], tokenize=False, add_generation_prompt=True) if getattr(tokenizer, "chat_template", None) else CUSTOM_PROMPT.strip()
+    def _ask(prompt_txt: str, max_new: int = 180) -> tuple[str, int, float]:
+        txt = tokenizer.apply_chat_template([{"role": "user", "content": prompt_txt}], tokenize=False, add_generation_prompt=True) if getattr(tokenizer, "chat_template", None) else f"User: {prompt_txt}\\nAssistant:"
         inp = tokenizer(txt, return_tensors="pt")
         inp.pop("token_type_ids", None)
         inp = {k: v.to(dev) for k, v in inp.items()}
+        t0 = time.perf_counter()
         with torch.no_grad():
-            out = model.generate(**inp, max_new_tokens=256, do_sample=False)
-        print("\\n--- [Custom Prompt] ---\\n" + tokenizer.decode(out[0][inp["input_ids"].shape[1]:], skip_special_tokens=True), flush=True)
+            out = model.generate(**inp, max_new_tokens=max_new, do_sample=False, pad_token_id=pad_id)
+        dt_s = max(time.perf_counter() - t0, 1e-4)
+        new_toks = out[0][inp["input_ids"].shape[1]:]
+        return tokenizer.decode(new_toks, skip_special_tokens=True).strip(), int(new_toks.numel()), dt_s
+
+    if RUN_LIVE_CHAT_TEST:
+        print("\\n[2/3 Live 4-Domain Intelligence Suite] Running Math, Logic, Coding & Technical Explanation...", flush=True)
+        if run_quick_intelligence_suite is not None:
+            run_quick_intelligence_suite(model, tokenizer, max_new_tokens=160)
+        else:
+            for ttl, pr in [
+                ("Math Reasoning", "Sebuah toko menjual 3 buku dan 2 pulpen seharga Rp46.000. Jika harga 1 buku Rp12.000, berapa harga 1 pulpen?"),
+                ("Logic Trap", "Jika 5 mesin butuh 5 menit untuk membuat 5 barang, berapa menit 100 mesin untuk membuat 100 barang?"),
+            ]:
+                ans, _, _ = _ask(pr, 160)
+                print(f"\\n--- [{ttl}] ---\\nQ: {pr}\\nA: {ans}", flush=True)
+
+    if RUN_QUANTITATIVE_BENCH:
+        from ultronforge.eval.arena import GSM8K_EVAL_ITEMS, WIKITEXT_EVAL_PASSAGES, score_gsm8k_outputs
+        print("\\n[3/3 Quantitative Intelligence Benchmark] Measuring Perplexity (WikiText) & GSM8K Multi-Step Math...", flush=True)
+        nll_sum, tok_cnt = 0.0, 0
+        for passage in WIKITEXT_EVAL_PASSAGES:
+            enc = tokenizer(passage, return_tensors="pt")
+            enc.pop("token_type_ids", None)
+            enc = {k: v.to(dev) for k, v in enc.items()}
+            with torch.no_grad():
+                out_l = model(**enc, labels=enc["input_ids"])
+            n_t = max(int(enc["input_ids"].shape[1]) - 1, 1)
+            nll_sum += float(out_l.loss.item()) * n_t
+            tok_cnt += n_t
+        ppl = math.exp(min(nll_sum / max(tok_cnt, 1), 20.0))
+
+        gsm_outs, total_gen_toks, total_gen_s = {}, 0, 0.0
+        for item in GSM8K_EVAL_ITEMS:
+            q_prompt = f"{item['question']} Show concise steps and end with `#### <number>`."
+            ans_txt, n_gen, dt_s = _ask(q_prompt, 192)
+            gsm_outs[item["id"]] = ans_txt
+            total_gen_toks += n_gen
+            total_gen_s += dt_s
+        gsm_score = score_gsm8k_outputs(gsm_outs)
+        tok_s = total_gen_toks / max(total_gen_s, 1e-4)
+        vram_gb = (torch.cuda.memory_allocated(dev) / (1024**3)) if dev.type == "cuda" else 0.0
+        print("\\n" + "=" * 72, flush=True)
+        print("ULTRONFORGE INTELLIGENCE SCORECARD", flush=True)
+        print("=" * 72, flush=True)
+        print(f"Model             : {sync_repo_id or comp_dir.name}", flush=True)
+        print(f"Perplexity (PPL)  : {ppl:.3f} (lower is better)", flush=True)
+        print(f"GSM8K Math Score  : {gsm_score['correct']}/{gsm_score['total']} ({gsm_score['accuracy_pct']}%)", flush=True)
+        print(f"Decode Throughput : {tok_s:.2f} tok/s", flush=True)
+        print(f"Live GPU VRAM     : {vram_gb:.2f} GB", flush=True)
+        print("=" * 72, flush=True)
+
+    if CUSTOM_PROMPT.strip():
+        ans_c, n_c, dt_c = _ask(CUSTOM_PROMPT.strip(), 256)
+        print(f"\\n--- [Custom Prompt ({n_c/dt_c:.1f} tok/s)] ---\\n{ans_c}", flush=True)
 '''
     c5 = '''# @title 5. Standalone: Download & Serve ANY Hugging Face / ULTRON-X / GGUF Model -> Public HTTPS Tunnel (Runs directly after Cell 1!)
 import importlib, os, sys
