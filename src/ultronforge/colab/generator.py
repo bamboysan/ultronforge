@@ -1014,7 +1014,7 @@ def generate_universal_colab_launcher(
     """Create the interactive global open-source Google Colab notebook (Compress -> Publish -> Verify -> Serve+Tunnel)."""
     md = f"""# UltronForge — Universal 1-to-1 Open-Source LLM Compression, Verification & Serving Platform
 
-Runs directly from GitHub (`{github_repo}`) with support for **ULTRON-X v4.0 HSR-Codec** (2D/3D DeltaMoE, Zipfian LRU Cache, OCP MXFP4/NVFP4), **GGUF (`llama.cpp` + `imatrix`)**, **FP8**, **HQQ**, **BitsAndBytes**, optional **External Cloud Storage Spillover** (e.g. Google Drive), **Fidelity Verification**, and an **OpenAI & Ollama-Compatible API Server with Instant Public HTTPS Tunnel**.
+Runs directly from GitHub (`{github_repo}`) with support for **ULTRON-X v5.0 Adaptive SVQ HSR-Codec** (Byte-Aligned SVQ-2D/3D/4D, Boundary Layer Boost, Lossless Ultra-Sparse Attention, 2D/3D DeltaMoE, Zipfian LRU Cache, OCP MXFP4/NVFP4), **GGUF (`llama.cpp` + `imatrix`)**, **FP8**, **HQQ**, **BitsAndBytes**, optional **External Cloud Storage Spillover** (e.g. Google Drive), **Fidelity Verification**, and an **OpenAI & Ollama-Compatible API Server with Instant Public HTTPS Tunnel**.
 
 ### Setup Secrets in Google Colab (Left Sidebar Key Icon)
 1. `HF_TOKEN`: Hugging Face Token (`Write` scope) for gated model access and publishing compressed models to Hugging Face Hub.
@@ -1078,7 +1078,7 @@ print(f"[UltronForge] Ready from github.com/{{GITHUB_REPO}} ({{GITHUB_BRANCH}})"
 import os, re
 
 MODEL_INPUT = ""  # @param {type:"string"}
-OUTPUT_FORMAT = "ULTRON_X_HYPER"  # @param ["ULTRON_X_HYPER", "ULTRON_X_EXTREME", "ULTRON_X_ULTRA", "Q4_K_M", "IQ4_XS", "IQ4_NL", "Q5_K_M", "Q6_K", "Q8_0", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "FULL_BF16", "AUTO"]
+OUTPUT_FORMAT = "ULTRON_X_EXTREME"  # @param ["ULTRON_X_EXTREME", "ULTRON_X_HYPER", "ULTRON_X_ULTRA", "Q4_K_M", "IQ4_XS", "IQ4_NL", "Q5_K_M", "Q6_K", "Q8_0", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "FULL_BF16", "AUTO"]
 STORAGE_MODE = "auto"  # @param ["auto", "external_mount_spillover", "streaming_shard_by_shard", "local_workspace"]
 MOUNT_EXTERNAL_STORAGE = True  # @param {type:"boolean"}
 EXTERNAL_STORAGE_PATH = "/content/drive/MyDrive/UltronForge_Workspace"  # @param {type:"string"}
@@ -1242,7 +1242,7 @@ else:
     slug = str(globals().get("MODEL_INPUT", "")).strip().rstrip("/\\\\").split("/")[-1].split(":")[0].replace(" ", "_").strip("_") or "ultron_model"
     ext_base = Path(str(globals().get("EXTERNAL_STORAGE_PATH", "/content/drive/MyDrive/UltronForge_Workspace")).strip() or "/content/drive/MyDrive/UltronForge_Workspace")
     local_base = Path("/content/ultron_work") if Path("/content").exists() else Path("./runs/workspace")
-    out_fmt = str(globals().get("OUTPUT_FORMAT", "ULTRON_X_HYPER")).lower()
+    out_fmt = str(globals().get("OUTPUT_FORMAT", "ULTRON_X_EXTREME")).lower()
     comp_dir = Path(LAST_ARTIFACT_PATH) if ("LAST_ARTIFACT_PATH" in globals() and LAST_ARTIFACT_PATH and Path(LAST_ARTIFACT_PATH).is_dir()) else (local_base / slug / f"publish_staging_{out_fmt}")
     if not comp_dir.exists() and (ext_base / slug / f"publish_staging_{out_fmt}").exists():
         comp_dir = ext_base / slug / f"publish_staging_{out_fmt}"
@@ -1260,7 +1260,7 @@ if is_ultron_x:
                 path_in_repo="ultron_x_loader.py",
                 repo_id=sync_repo_id,
                 repo_type="model",
-                commit_message="Sync latest ultron_x_loader.py (Zero-Materialization + Concrete PreTrainedModel support)",
+                commit_message="Sync latest ultron_x_loader.py (ULTRON-X v5.0 Byte-Aligned SVQ + Embedded Triton Kernels)",
             )
             print(f"[HF Hub] Synced ultron_x_loader.py -> https://huggingface.co/{sync_repo_id}", flush=True)
         except Exception as _sync_err:

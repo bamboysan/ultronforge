@@ -72,6 +72,7 @@ def verify_ultron_x_checkpoint(
     """
     import torch
     from safetensors import safe_open
+    from ultronforge.compress.svq import dequantize_svq_pt
     from ultronforge.compress.ultron_x_runtime import (
         _block_hadamard_runtime,
         _build_base3_lut_runtime,
@@ -141,8 +142,12 @@ def verify_ultron_x_checkpoint(
                 cores_sc = get_comp(f"{key}.ux_cores_scale", torch.device("cpu"))
                 oidx_all = get_comp(f"{key}.ux_outlier_idx", torch.device("cpu"))
                 oval_all = get_comp(f"{key}.ux_outlier_val", torch.device("cpu"))
-                p_all = [get_comp(f"{key}.ux_plane{pi}_packed", torch.device("cpu")) for pi in range(meta["num_planes"])]
-                s_all = [get_comp(f"{key}.ux_plane{pi}_scale", torch.device("cpu")) for pi in range(meta["num_planes"])]
+                svq_dim = int(meta.get("svq_dim", 0))
+                svq_idx_all = get_comp(f"{key}.ux_svq_idx", torch.device("cpu")) if svq_dim > 0 else None
+                svq_sc_all = get_comp(f"{key}.ux_svq_scale", torch.device("cpu")) if svq_dim > 0 else None
+                svq_cb = get_comp(f"{key}.ux_svq_codebook", dev) if svq_dim > 0 else None
+                p_all = [get_comp(f"{key}.ux_plane{pi}_packed", torch.device("cpu")) for pi in range(meta.get("num_planes", 0))]
+                s_all = [get_comp(f"{key}.ux_plane{pi}_scale", torch.device("cpu")) for pi in range(meta.get("num_planes", 0))]
 
                 # Realistic heavy-tailed LLM activation batch X (16 tokens x n)
                 x = torch.randn((16, n), device=dev, generator=gen, dtype=torch.float32)
@@ -154,7 +159,10 @@ def verify_ultron_x_checkpoint(
                     w_ref = ref_3d[ei].to(device=dev, dtype=torch.float32)
                     c = cores_q[ei].to(dev).float() * cores_sc[ei].to(dev).float().unsqueeze(1)
                     w_est = mean_w + ((u @ c) @ v)
-                    if meta["num_planes"] > 0:
+                    if svq_dim > 0 and svq_idx_all is not None and svq_sc_all is not None and svq_cb is not None:
+                        rot_r = dequantize_svq_pt(svq_idx_all[ei].to(dev), svq_sc_all[ei].to(dev), svq_cb, (m, n), meta["group_size"])
+                        w_est = w_est + _block_hadamard_runtime(rot_r, max_block=meta["hadamard_block"])
+                    elif meta.get("num_planes", 0) > 0:
                         rot_r = _unpack_ternary_planes_runtime(
                             [p[ei].to(dev) for p in p_all],
                             [s[ei].to(dev) for s in s_all],
@@ -171,7 +179,7 @@ def verify_ultron_x_checkpoint(
                     y_est = x @ w_est.T
                     cos_list.append(_cosine_sim(y_ref, y_est))
                     sqnr_list.append(_sqnr_db(y_ref, y_est))
-                del ref_3d, mean_w, u, v, cores_q, cores_sc, oidx_all, oval_all, p_all, s_all
+                del ref_3d, mean_w, u, v, cores_q, cores_sc, oidx_all, oval_all, p_all, s_all, svq_idx_all, svq_sc_all, svq_cb
 
             elif codec == "ultron_x_deltamoE_2d":
                 stor_pref = meta["storage_prefix"]
@@ -186,8 +194,12 @@ def verify_ultron_x_checkpoint(
                 cores_sc = get_comp(f"{stor_pref}.ux_cores_scale", torch.device("cpu"))
                 oidx_all = get_comp(f"{stor_pref}.ux_outlier_idx", torch.device("cpu"))
                 oval_all = get_comp(f"{stor_pref}.ux_outlier_val", torch.device("cpu"))
-                p_all = [get_comp(f"{stor_pref}.ux_plane{pi}_packed", torch.device("cpu")) for pi in range(meta["num_planes"])]
-                s_all = [get_comp(f"{stor_pref}.ux_plane{pi}_scale", torch.device("cpu")) for pi in range(meta["num_planes"])]
+                svq_dim = int(meta.get("svq_dim", 0))
+                svq_idx_all = get_comp(f"{stor_pref}.ux_svq_idx", torch.device("cpu")) if svq_dim > 0 else None
+                svq_sc_all = get_comp(f"{stor_pref}.ux_svq_scale", torch.device("cpu")) if svq_dim > 0 else None
+                svq_cb = get_comp(f"{stor_pref}.ux_svq_codebook", dev) if svq_dim > 0 else None
+                p_all = [get_comp(f"{stor_pref}.ux_plane{pi}_packed", torch.device("cpu")) for pi in range(meta.get("num_planes", 0))]
+                s_all = [get_comp(f"{stor_pref}.ux_plane{pi}_scale", torch.device("cpu")) for pi in range(meta.get("num_planes", 0))]
 
                 x = torch.randn((16, n), device=dev, generator=gen, dtype=torch.float32)
                 x[:, 0] *= 6.0
@@ -201,7 +213,10 @@ def verify_ultron_x_checkpoint(
                     w_ref = get_orig(orig_k).to(device=dev, dtype=torch.float32)
                     c = cores_q[slot_idx].to(dev).float() * cores_sc[slot_idx].to(dev).float().unsqueeze(1)
                     w_est = mean_w + ((u @ c) @ v)
-                    if meta["num_planes"] > 0:
+                    if svq_dim > 0 and svq_idx_all is not None and svq_sc_all is not None and svq_cb is not None:
+                        rot_r = dequantize_svq_pt(svq_idx_all[slot_idx].to(dev), svq_sc_all[slot_idx].to(dev), svq_cb, (m, n), meta["group_size"])
+                        w_est = w_est + _block_hadamard_runtime(rot_r, max_block=meta["hadamard_block"])
+                    elif meta.get("num_planes", 0) > 0:
                         rot_r = _unpack_ternary_planes_runtime(
                             [p[slot_idx].to(dev) for p in p_all],
                             [s[slot_idx].to(dev) for s in s_all],
@@ -218,20 +233,28 @@ def verify_ultron_x_checkpoint(
                     y_est = x @ w_est.T
                     cos_list.append(_cosine_sim(y_ref, y_est))
                     sqnr_list.append(_sqnr_db(y_ref, y_est))
-                del mean_w, u, v, cores_q, cores_sc, oidx_all, oval_all, p_all, s_all
+                del mean_w, u, v, cores_q, cores_sc, oidx_all, oval_all, p_all, s_all, svq_idx_all, svq_sc_all, svq_cb
 
             elif codec == "ultron_x_ngram_table":
                 ref_2d = get_orig(key)
                 m, n = int(meta["shape"][0]), int(meta["shape"][1])
                 bk = key.removesuffix(".weight")
-                p_list = [get_comp(f"{bk}.ux_plane{pi}_packed", torch.device("cpu")) for pi in range(meta["num_planes"])]
-                s_list = [get_comp(f"{bk}.ux_plane{pi}_scale", torch.device("cpu")) for pi in range(meta["num_planes"])]
-
                 row_ids = torch.linspace(0, m - 1, steps=min(m, ngram_rows_per_shard)).long()
                 ref_rows = ref_2d[row_ids].float()
-                est_rows = _unpack_ngram_rows_runtime(
-                    p_list, s_list, row_ids, n, meta["group_size"], meta["hadamard_block"], lut_cpu
-                )
+                svq_dim = int(meta.get("svq_dim", 0))
+                if svq_dim > 0:
+                    s_idx = get_comp(f"{bk}.ux_svq_idx", torch.device("cpu"))[row_ids].to(torch.long)
+                    s_sc = get_comp(f"{bk}.ux_svq_scale", torch.device("cpu"))[row_ids].float()
+                    s_cb = get_comp(f"{bk}.ux_svq_codebook", torch.device("cpu")).float()
+                    g_ng = int(meta["group_size"])
+                    rot_rows = s_cb[s_idx].reshape(row_ids.numel(), -1)[:, :n] * s_sc.repeat_interleave(g_ng, dim=1)
+                    est_rows = _block_hadamard_runtime(rot_rows, max_block=meta["hadamard_block"])
+                else:
+                    p_list = [get_comp(f"{bk}.ux_plane{pi}_packed", torch.device("cpu")) for pi in range(meta.get("num_planes", 0))]
+                    s_list = [get_comp(f"{bk}.ux_plane{pi}_scale", torch.device("cpu")) for pi in range(meta.get("num_planes", 0))]
+                    est_rows = _unpack_ngram_rows_runtime(
+                        p_list, s_list, row_ids, n, meta["group_size"], meta["hadamard_block"], lut_cpu
+                    )
                 cos_list.append(_cosine_sim(ref_rows, est_rows))
                 sqnr_list.append(_sqnr_db(ref_rows, est_rows))
                 # 8-head N-gram sum cosine (how Qwen4 PLE actually consumes n-gram lookups)
@@ -240,7 +263,7 @@ def verify_ultron_x_checkpoint(
                     r8 = ref_rows[:n_grp].reshape(-1, 8, n).sum(dim=1)
                     e8 = est_rows[:n_grp].reshape(-1, 8, n).sum(dim=1)
                     extra_metric.append(_cosine_sim(r8, e8))
-                del ref_2d, p_list, s_list
+                del ref_2d
 
             elif codec == "ultron_x_dense":
                 w_ref = get_orig(key).to(device=dev, dtype=torch.float32)
@@ -251,7 +274,14 @@ def verify_ultron_x_checkpoint(
                     u = get_comp(f"{bk}.ux_core_u_q", dev).float() * get_comp(f"{bk}.ux_core_u_scale", dev).float().unsqueeze(1)
                     v = get_comp(f"{bk}.ux_core_v_q", dev).float() * get_comp(f"{bk}.ux_core_v_scale", dev).float().unsqueeze(1)
                     w_est = w_est + (u @ v)
-                if meta["num_planes"] > 0:
+                svq_dim = int(meta.get("svq_dim", 0))
+                if svq_dim > 0:
+                    s_idx = get_comp(f"{bk}.ux_svq_idx", dev)
+                    s_sc = get_comp(f"{bk}.ux_svq_scale", dev)
+                    s_cb = get_comp(f"{bk}.ux_svq_codebook", dev)
+                    rot_r = dequantize_svq_pt(s_idx, s_sc, s_cb, (m, n), meta["group_size"])
+                    w_est = w_est + _block_hadamard_runtime(rot_r, max_block=meta["hadamard_block"])
+                elif meta.get("num_planes", 0) > 0:
                     p_list = [get_comp(f"{bk}.ux_plane{pi}_packed", dev) for pi in range(meta["num_planes"])]
                     s_list = [get_comp(f"{bk}.ux_plane{pi}_scale", dev) for pi in range(meta["num_planes"])]
                     rot_r = _unpack_ternary_planes_runtime(p_list, s_list, (m, n), meta["group_size"], lut_dev)

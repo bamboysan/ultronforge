@@ -309,7 +309,8 @@ def test_ultron_x_v41_attention_protection_2plane_ngram_and_cline_stop_usage(tmp
     man = json.loads((stage / "ultron_x_manifest.json").read_text(encoding="utf-8"))
     assert man["model.language_model.layers.0.self_attn.q_proj.weight"]["codec"] == "bf16_protected"
     assert man["model.language_model.layers.1.ple.key_proj.weight"]["codec"] == "bf16_protected"
-    assert man["model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight"]["num_planes"] == 2
+    assert man["model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight"]["svq_dim"] == 3
+    assert man["model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight"]["num_planes"] == 0
 
     # Cline OpenAI stop sequence + stream_options include_usage test
     backend = InferenceBackend(

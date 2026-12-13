@@ -240,7 +240,7 @@ def test_cross_shard_2d_deltamoE_streaming_verify_and_runtime_loader(tmp_path: P
     assert meta["shape"] == [num_experts, m, n]
 
     cfg_out = json.loads((stage_dir / "config.json").read_text(encoding="utf-8"))
-    assert cfg_out["ultron_x_codec"]["version"] == "4.1"
+    assert cfg_out["ultron_x_codec"]["version"] == "5.0"
     assert cfg_out["ultron_x_codec"]["salience"] == "activation_hessian"
 
     # 1. Verify via streaming real-checkpoint fidelity auditor
@@ -269,6 +269,7 @@ def test_cross_shard_2d_deltamoE_streaming_verify_and_runtime_loader(tmp_path: P
 
     u_full = (_get_comp(f"{stor_pref}.ux_shared_u_q").float() * _get_comp(f"{stor_pref}.ux_shared_u_scale").float().unsqueeze(1)).to(torch.float16)
     v_full = (_get_comp(f"{stor_pref}.ux_shared_v_q").float() * _get_comp(f"{stor_pref}.ux_shared_v_scale").float().unsqueeze(1)).to(torch.float16)
+    svq_dim = int(meta.get("svq_dim", 0))
     pack = {
         "meta": meta,
         "mean_fp16": _get_comp(f"{stor_pref}.ux_mean_fp16"),
@@ -278,8 +279,11 @@ def test_cross_shard_2d_deltamoE_streaming_verify_and_runtime_loader(tmp_path: P
         "cores_sc": _get_comp(f"{stor_pref}.ux_cores_scale"),
         "outlier_idx": _get_comp(f"{stor_pref}.ux_outlier_idx"),
         "outlier_val": _get_comp(f"{stor_pref}.ux_outlier_val"),
-        "planes_packed": [_get_comp(f"{stor_pref}.ux_plane{pi}_packed") for pi in range(meta["num_planes"])],
-        "planes_scale": [_get_comp(f"{stor_pref}.ux_plane{pi}_scale") for pi in range(meta["num_planes"])],
+        "planes_packed": [_get_comp(f"{stor_pref}.ux_plane{pi}_packed") for pi in range(meta.get("num_planes", 0))],
+        "planes_scale": [_get_comp(f"{stor_pref}.ux_plane{pi}_scale") for pi in range(meta.get("num_planes", 0))],
+        "svq_idx": _get_comp(f"{stor_pref}.ux_svq_idx") if svq_dim > 0 else None,
+        "svq_scale": _get_comp(f"{stor_pref}.ux_svq_scale") if svq_dim > 0 else None,
+        "svq_codebook": _get_comp(f"{stor_pref}.ux_svq_codebook") if svq_dim > 0 else None,
     }
     lut = loader._build_base3_lut(torch.device("cpu"))
     bank_full = loader.UltronXDeltaMoESharedBank(pack, lut, expert_cache_fraction=1.0)
