@@ -360,17 +360,23 @@ async function sendChatPrompt() {
   if (!text) return;
   inp.value = '';
   state.chatHistory.push({ role: 'user', content: text });
+  const assistantMsg = { role: 'assistant', content: '...', meta: 'Streaming live...' };
+  state.chatHistory.push(assistantMsg);
   renderChatHistory();
 
   const btn = document.getElementById('btnSendChat');
-  btn.disabled = true; btn.textContent = 'Thinking...';
+  btn.disabled = true; btn.textContent = 'Streaming...';
+  const t0 = performance.now();
+  let tokCount = 0;
   try {
     const sysPrompt = document.getElementById('chatSysPrompt').value.trim();
     const msgs = [];
     if (sysPrompt) msgs.push({ role: 'system', content: sysPrompt });
-    for (const m of state.chatHistory) msgs.push({ role: m.role, content: m.content });
+    for (let i = 0; i < state.chatHistory.length - 1; i++) {
+      msgs.push({ role: state.chatHistory[i].role, content: state.chatHistory[i].content });
+    }
 
-    const res = await fetch('/api/chat/proxy', {
+    const res = await fetch('/api/chat/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -382,16 +388,49 @@ async function sendChatPrompt() {
         messages: msgs,
       }),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Chat request failed');
-    state.chatHistory.push({
-      role: 'assistant',
-      content: data.content || '(empty response)',
-      meta: `${data.elapsed_ms} ms · ~${data.tok_s} tok/s`,
-    });
+    if (!res.ok || !res.body) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.detail || `HTTP ${res.status}`);
+    }
+
+    assistantMsg.content = '';
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const parts = buf.split('\n\n');
+      buf = parts.pop() || '';
+      for (const part of parts) {
+        const line = part.trim();
+        if (!line.startsWith('data:')) continue;
+        const payloadStr = line.slice(5).trim();
+        if (payloadStr === '[DONE]') continue;
+        try {
+          const obj = JSON.parse(payloadStr);
+          if (obj.error) throw new Error(obj.error);
+          const delta = obj.choices?.[0]?.delta?.content;
+          if (delta) {
+            assistantMsg.content += delta;
+            tokCount += 1;
+            const sec = Math.max((performance.now() - t0) / 1000, 0.001);
+            assistantMsg.meta = `Live · ${(sec * 1000).toFixed(0)} ms · ~${(tokCount / sec).toFixed(1)} tok/s`;
+            renderChatHistory();
+          }
+        } catch (parseErr) {
+          if (parseErr.message && payloadStr.includes('"error"')) throw parseErr;
+        }
+      }
+    }
+    const elapsedMs = Math.round(performance.now() - t0);
+    if (!assistantMsg.content) assistantMsg.content = '(empty response)';
+    assistantMsg.meta = `${elapsedMs} ms · ~${(Math.max(tokCount, 1) / Math.max(elapsedMs / 1000, 0.001)).toFixed(1)} tok/s`;
     renderChatHistory();
   } catch (err) {
-    state.chatHistory.push({ role: 'assistant', content: `[Connection Error] ${err.message}` });
+    assistantMsg.content = `[Connection Error] ${err.message}`;
+    assistantMsg.meta = '';
     renderChatHistory();
   } finally {
     btn.disabled = false; btn.textContent = 'Send';

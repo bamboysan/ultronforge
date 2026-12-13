@@ -282,7 +282,8 @@ def build_torch_backend(
         model = model_cls.from_pretrained(str(target), torch_dtype="auto", device_map="auto", trust_remote_code=trust_remote_code)
         model.eval()
 
-    dev = next((p.device for p in model.parameters() if p.device.type != "meta"), torch.device("cpu"))
+    cuda_dev = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
+    dev = cuda_dev or next((p.device for p in model.parameters() if p.device.type != "meta"), torch.device("cpu"))
     eos = tokenizer.eos_token_id
     pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else (eos[0] if isinstance(eos, list) else eos)
 
@@ -390,6 +391,15 @@ def create_openai_app(backend: InferenceBackend, *, api_key: Optional[str] = Non
 
         if req.stream:
             def _sse() -> Iterator[str]:
+                # Emit role chunk immediately so reverse proxies / Cloudflare tunnels never hit idle read timeout during prefill
+                open_chunk = {
+                    "id": cid,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model_name,
+                    "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+                }
+                yield f"data: {json.dumps(open_chunk)}\n\n"
                 for tok in backend.stream_tokens(msgs, temperature=req.temperature, top_p=req.top_p, max_tokens=req.max_tokens):
                     chunk = {
                         "id": cid,
@@ -409,7 +419,11 @@ def create_openai_app(backend: InferenceBackend, *, api_key: Optional[str] = Non
                 yield f"data: {json.dumps(end_chunk)}\n\n"
                 yield "data: [DONE]\n\n"
 
-            return StreamingResponse(_sse(), media_type="text/event-stream")
+            return StreamingResponse(
+                _sse(),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
 
         text, p_toks, c_toks = backend.generate(msgs, temperature=req.temperature, top_p=req.top_p, max_tokens=req.max_tokens)
         return {

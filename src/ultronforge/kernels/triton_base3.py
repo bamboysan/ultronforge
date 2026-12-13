@@ -28,7 +28,7 @@ if HAS_TRITON:
         packed_ptr,     # (packed_len,) uint8 (5 trits/byte)
         scale_ptr,      # (num_groups,) float16
         out_ptr,        # (T, M) float32
-        T: tl.constexpr,
+        T,
         M: tl.constexpr,
         N: tl.constexpr,
         GROUP_SIZE: tl.constexpr,
@@ -121,7 +121,7 @@ def base3_packed_gemv(
                 packed.contiguous(),
                 scales.contiguous(),
                 out_p,
-                T=t_cnt,
+                t_cnt,
                 M=out_features,
                 N=n,
                 GROUP_SIZE=min(group_size, max(1, out_features * n)),

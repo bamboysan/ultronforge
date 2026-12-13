@@ -592,7 +592,8 @@ def api_chat_proxy(req: ChatProxyRequest) -> dict[str, Any]:
 
     t0 = time.perf_counter()
     try:
-        with httpx.Client(timeout=120.0) as client:
+        timeout_cfg = httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)
+        with httpx.Client(timeout=timeout_cfg) as client:
             r = client.post(
                 url,
                 headers=headers,
@@ -615,3 +616,49 @@ def api_chat_proxy(req: ChatProxyRequest) -> dict[str, Any]:
     c_toks = int(usage.get("completion_tokens", max(1, len(content.split()))))
     tok_s = round(c_toks / max(elapsed_ms / 1000.0, 1e-4), 1)
     return {"content": content, "usage": usage, "elapsed_ms": elapsed_ms, "tok_s": tok_s}
+
+
+@app.post("/api/chat/stream")
+def api_chat_stream(req: ChatProxyRequest) -> Any:
+    """Real-time SSE streaming proxy for Studio Chat Playground (prevents tunnel idle timeouts!)."""
+    import httpx
+    from fastapi.responses import StreamingResponse
+
+    base = req.base_url.strip().rstrip("/")
+    if not (base.startswith("http://") or base.startswith("https://")):
+        raise HTTPException(status_code=400, detail="base_url must start with http:// or https://")
+    url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    if req.api_key.strip():
+        headers["Authorization"] = f"Bearer {req.api_key.strip()}"
+
+    payload = {
+        "model": req.model or "ultronforge-model",
+        "messages": req.messages,
+        "temperature": req.temperature,
+        "max_tokens": req.max_tokens,
+        "stream": True,
+    }
+
+    def _gen():
+        timeout_cfg = httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)
+        try:
+            with httpx.Client(timeout=timeout_cfg) as client:
+                with client.stream("POST", url, headers=headers, json=payload) as resp:
+                    if resp.status_code >= 400:
+                        err_txt = resp.read().decode("utf-8", errors="ignore")[:300]
+                        yield f"data: {json.dumps({'error': f'HTTP {resp.status_code}: {err_txt}'})}\n\n"
+                        return
+                    for line in resp.iter_lines():
+                        if not line:
+                            continue
+                        if line.startswith("data:"):
+                            yield f"{line}\n\n"
+        except Exception as exc:
+            yield f"data: {json.dumps({'error': f'Upstream inference server error: {exc}'})}\n\n"
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

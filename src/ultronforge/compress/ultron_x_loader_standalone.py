@@ -129,8 +129,30 @@ def _unpack_ngram_rows(
 # On-the-Fly Compressed PyTorch Modules (Zero Full-Model Decompression!)
 # ---------------------------------------------------------------------------
 
+try:
+    from ultronforge.kernels.triton_base3 import base3_packed_gemv as _CACHED_BASE3_GEMV
+except Exception:
+    _CACHED_BASE3_GEMV = None
+
+
+def _run_base3_gemv(
+    x_rot: torch.Tensor,
+    p_list: list[torch.Tensor],
+    s_list: list[torch.Tensor],
+    out_features: int,
+    in_features: int,
+    group_size: int,
+    lut: torch.Tensor,
+) -> torch.Tensor:
+    if _CACHED_BASE3_GEMV is not None:
+        return _CACHED_BASE3_GEMV(x_rot, p_list, s_list, out_features, group_size, lut=lut)
+    lut_d = lut if lut.device == x_rot.device else lut.to(x_rot.device)
+    t_mat = _unpack_ternary_planes(p_list, s_list, (out_features, in_features), group_size, lut_d).to(x_rot.dtype)
+    return F.linear(x_rot, t_mat)
+
+
 class UltronXLinear(nn.Module):
-    """On-the-fly ULTRON-X compressed nn.Linear (~4-6x lower VRAM than BF16)."""
+    """On-the-fly ULTRON-X compressed nn.Linear with Zero-Materialization Factored Decode GEMV."""
 
     def __init__(
         self,
@@ -176,8 +198,30 @@ class UltronXLinear(nn.Module):
         return out.to(dtype)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        w = self._reconstruct(x.dtype)
-        b = self.bias.to(x.dtype) if self.bias is not None else None
+        orig_shape = x.shape[:-1]
+        x2d = x.reshape(-1, self.in_features)
+        dt = x2d.dtype
+        # Zero-Materialization Factored Decode Path (<= 32 tokens): skips full (M, N) weight reconstruction!
+        if x2d.shape[0] <= 32:
+            if self.core_u is not None and self.core_v is not None and self.core_u.numel() > 0:
+                cu = self.core_u if self.core_u.dtype == dt else self.core_u.to(dt)
+                cv = self.core_v if self.core_v.dtype == dt else self.core_v.to(dt)
+                y = F.linear(F.linear(x2d, cv), cu)
+            else:
+                y = torch.zeros((x2d.shape[0], self.out_features), dtype=dt, device=x2d.device)
+            if self.outlier_idx.numel() > 0:
+                y = y + _sparse_outlier_gemv_fn(x2d, self.outlier_idx, self.outlier_val, self.out_features, self.in_features)
+            if self.num_planes > 0:
+                p_list = [getattr(self, f"plane{pi}_packed") for pi in range(self.num_planes)]
+                s_list = [getattr(self, f"plane{pi}_scale") for pi in range(self.num_planes)]
+                x_rot = _block_hadamard(x2d.float(), max_block=self.hadamard_block).to(dt)
+                y = y + _run_base3_gemv(x_rot, p_list, s_list, self.out_features, self.in_features, self.group_size, self._lut)
+            if self.bias is not None:
+                b = self.bias if self.bias.dtype == dt else self.bias.to(dt)
+                y = y + b
+            return y.reshape(*orig_shape, self.out_features)
+        w = self._reconstruct(dt)
+        b = (self.bias if self.bias.dtype == dt else self.bias.to(dt)) if self.bias is not None else None
         return F.linear(x, w, b)
 
 
@@ -479,14 +523,7 @@ class UltronXFusedMoEExperts(nn.Module):
             y = y + _sparse_outlier_gemv_fn(x_e, oidx, oval_r, m, n)
 
         if int(meta["num_planes"]) > 0 and x_rot_e is not None:
-            try:
-                from ultronforge.kernels.triton_base3 import base3_packed_gemv
-
-                y = y + base3_packed_gemv(x_rot_e, p_list, s_list, m, int(meta["group_size"]), lut=self._lut)
-            except Exception:
-                lut = self._lut if self._lut.device == x_e.device else self._lut.to(x_e.device)
-                t_mat = _unpack_ternary_planes(p_list, s_list, (m, n), int(meta["group_size"]), lut).to(dt)
-                y = y + F.linear(x_rot_e, t_mat)
+            y = y + _run_base3_gemv(x_rot_e, p_list, s_list, m, n, int(meta["group_size"]), self._lut)
         return y
 
     def forward(
@@ -643,14 +680,7 @@ class UltronXDeltaMoESharedBank(nn.Module):
                 y = y + _sparse_outlier_gemv_fn(x2d, oidx, oval_r, self.out_features, self.in_features)
             if self.num_planes > 0:
                 x_rot = _block_hadamard(x2d.float(), max_block=self.hadamard_block).to(dt)
-                try:
-                    from ultronforge.kernels.triton_base3 import base3_packed_gemv
-
-                    y = y + base3_packed_gemv(x_rot, p_list, s_list, self.out_features, self.group_size, lut=self._lut)
-                except Exception:
-                    lut = self._lut if self._lut.device == x2d.device else self._lut.to(x2d.device)
-                    t_mat = _unpack_ternary_planes(p_list, s_list, (self.out_features, self.in_features), self.group_size, lut).to(dt)
-                    y = y + F.linear(x_rot, t_mat)
+                y = y + _run_base3_gemv(x_rot, p_list, s_list, self.out_features, self.in_features, self.group_size, self._lut)
             if bias is not None:
                 y = y + bias.to(dt)
         else:
@@ -1028,9 +1058,9 @@ def load_ultron_x_model(
                 v_sc = load_tensor(f"{k}.ux_shared_v_scale", dev).float().unsqueeze(1)
                 packs[tag] = {
                     "meta": meta,
-                    "mean_fp16": load_tensor(f"{k}.ux_mean_fp16", dev),
-                    "shared_u": (u_q * u_sc).to(torch.float16).contiguous(),
-                    "shared_v": (v_q * v_sc).to(torch.float16).contiguous(),
+                    "mean_fp16": load_tensor(f"{k}.ux_mean_fp16", dev).to(torch_dtype),
+                    "shared_u": (u_q * u_sc).to(torch_dtype).contiguous(),
+                    "shared_v": (v_q * v_sc).to(torch_dtype).contiguous(),
                     "cores_q": load_tensor(f"{k}.ux_cores_q", expert_store_dev),
                     "cores_sc": load_tensor(f"{k}.ux_cores_scale", expert_store_dev),
                     "outlier_idx": load_tensor(f"{k}.ux_outlier_idx", expert_store_dev),
@@ -1072,9 +1102,9 @@ def load_ultron_x_model(
             v_sc = load_tensor(f"{stor_pref}.ux_shared_v_scale", dev).float().unsqueeze(1)
             bank_pack = {
                 "meta": meta,
-                "mean_fp16": load_tensor(f"{stor_pref}.ux_mean_fp16", dev),
-                "shared_u": (u_q * u_sc).to(torch.float16).contiguous(),
-                "shared_v": (v_q * v_sc).to(torch.float16).contiguous(),
+                "mean_fp16": load_tensor(f"{stor_pref}.ux_mean_fp16", dev).to(torch_dtype),
+                "shared_u": (u_q * u_sc).to(torch_dtype).contiguous(),
+                "shared_v": (v_q * v_sc).to(torch_dtype).contiguous(),
                 "cores_q": load_tensor(f"{stor_pref}.ux_cores_q", expert_store_dev),
                 "cores_sc": load_tensor(f"{stor_pref}.ux_cores_scale", expert_store_dev),
                 "outlier_idx": load_tensor(f"{stor_pref}.ux_outlier_idx", expert_store_dev),
@@ -1121,8 +1151,8 @@ def load_ultron_x_model(
                 usc = load_tensor(f"{mod_path}.ux_core_u_scale", dev).float().unsqueeze(1)
                 vq = load_tensor(f"{mod_path}.ux_core_v_q", dev).float()
                 vsc = load_tensor(f"{mod_path}.ux_core_v_scale", dev).float().unsqueeze(1)
-                core_u = (uq * usc).to(torch.float16).contiguous()
-                core_v = (vq * vsc).to(torch.float16).contiguous()
+                core_u = (uq * usc).to(torch_dtype).contiguous()
+                core_v = (vq * vsc).to(torch_dtype).contiguous()
             p_list = [load_tensor(f"{mod_path}.ux_plane{pi}_packed", dev) for pi in range(meta["num_planes"])]
             s_list = [load_tensor(f"{mod_path}.ux_plane{pi}_scale", dev) for pi in range(meta["num_planes"])]
             oidx = load_tensor(f"{mod_path}.ux_outlier_idx", dev)
