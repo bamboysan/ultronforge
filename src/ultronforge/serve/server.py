@@ -17,6 +17,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.request
@@ -139,6 +140,7 @@ def build_torch_backend(
     model_alias: Optional[str] = None,
     trust_remote_code: bool = False,
     low_vram: bool = True,
+    expert_cache_fraction: float = 1.0,
 ) -> InferenceBackend:
     """Load an ULTRON-X or standard Hugging Face checkpoint into an InferenceBackend."""
     import torch
@@ -164,7 +166,12 @@ def build_torch_backend(
             del sys.modules["ultron_x_loader"]
         from ultron_x_loader import load_ultron_x_model  # type: ignore[import-not-found]
 
-        model, tokenizer = load_ultron_x_model(target, low_vram=low_vram, trust_remote_code=trust_remote_code)
+        model, tokenizer = load_ultron_x_model(
+            target,
+            low_vram=low_vram,
+            expert_cache_fraction=expert_cache_fraction,
+            trust_remote_code=trust_remote_code,
+        )
     else:
         cfg = AutoConfig.from_pretrained(str(target), trust_remote_code=trust_remote_code)
         tokenizer = AutoTokenizer.from_pretrained(str(target), trust_remote_code=trust_remote_code)
@@ -329,8 +336,8 @@ def create_openai_app(backend: InferenceBackend, *, api_key: Optional[str] = Non
             "usage": {"prompt_tokens": p_toks, "completion_tokens": c_toks, "total_tokens": p_toks + c_toks},
         }
 
-    # --- Ollama-Compatible Endpoints (for OpenWebUI / Ollama clients) ---
-    @app.get("/api/tags")
+    # --- Ollama-Compatible Endpoints (protected by the same Bearer auth when --api-key is set!) ---
+    @app.get("/api/tags", dependencies=[Depends(_verify_auth)])
     def ollama_tags() -> dict[str, Any]:
         return {
             "models": [
@@ -342,7 +349,7 @@ def create_openai_app(backend: InferenceBackend, *, api_key: Optional[str] = Non
             ]
         }
 
-    @app.post("/api/chat")
+    @app.post("/api/chat", dependencies=[Depends(_verify_auth)])
     def ollama_chat(req: OllamaChatRequest) -> Any:
         msgs = [{"role": m.role, "content": _flatten_content(m.content)} for m in req.messages]
         temp = float(req.options.get("temperature", 0.7))
@@ -358,7 +365,7 @@ def create_openai_app(backend: InferenceBackend, *, api_key: Optional[str] = Non
         text, _, _ = backend.generate(msgs, temperature=temp, top_p=top_p, max_tokens=max_toks)
         return {"model": backend.model_id, "message": {"role": "assistant", "content": text}, "done": True}
 
-    @app.post("/api/generate")
+    @app.post("/api/generate", dependencies=[Depends(_verify_auth)])
     def ollama_generate(req: OllamaGenerateRequest) -> Any:
         msgs = [{"role": "user", "content": req.prompt}]
         temp = float(req.options.get("temperature", 0.7))
@@ -393,7 +400,19 @@ def _ensure_cloudflared() -> Path:
     target = bin_dir / fname
     if not target.exists():
         print(f"[Tunnel] Downloading cloudflared -> {target}...", flush=True)
-        urllib.request.urlretrieve(url, str(target))
+        if url.endswith(".tgz"):
+            tgz_path = bin_dir / "cloudflared.tgz"
+            urllib.request.urlretrieve(url, str(tgz_path))
+            with tarfile.open(str(tgz_path), "r:gz") as tf:
+                member = next((m for m in tf.getmembers() if m.name.endswith("cloudflared")), None)
+                if member is None:
+                    raise RuntimeError("cloudflared binary not found inside macOS archive.")
+                src_f = tf.extractfile(member)
+                assert src_f is not None
+                target.write_bytes(src_f.read())
+            tgz_path.unlink(missing_ok=True)
+        else:
+            urllib.request.urlretrieve(url, str(target))
         if sys_name != "windows":
             target.chmod(target.stat().st_mode | stat.S_IEXEC)
     return target
@@ -464,6 +483,7 @@ def serve_model(
     api_key: Optional[str] = None,
     trust_remote_code: bool = False,
     low_vram: bool = True,
+    expert_cache_fraction: float = 1.0,
     ctx_size: int = 4096,
 ) -> None:
     """Serve any ULTRON-X, GGUF, or Hugging Face model via OpenAI/Ollama-compatible API (+ optional public Tunnel)."""
@@ -473,19 +493,26 @@ def serve_model(
     try:
         if gguf_file is not None:
             # Native high-speed GGUF OpenAI-compatible serving via llama-server!
-            llama_srv = shutil.which("llama-server")
+            exe_suf = ".exe" if platform.system().lower() == "windows" else ""
+            llama_srv = shutil.which(f"llama-server{exe_suf}") or shutil.which("llama-server")
             if not llama_srv:
-                cand = Path("/content/llama.cpp/build/bin/llama-server")
+                llama_dir = Path("/content/llama.cpp") if Path("/content").exists() else (Path.home() / ".ultronforge" / "llama.cpp")
+                cand = llama_dir / "build" / "bin" / f"llama-server{exe_suf}"
+                if not cand.exists():
+                    cand_rel = llama_dir / "build" / "bin" / "Release" / f"llama-server{exe_suf}"
+                    if cand_rel.exists():
+                        cand = cand_rel
                 if cand.exists():
                     llama_srv = str(cand)
                 else:
-                    llama_dir = Path("/content/llama.cpp")
+                    llama_dir.parent.mkdir(parents=True, exist_ok=True)
                     if not llama_dir.exists():
                         subprocess.run(["git", "clone", "--depth", "1", "https://github.com/ggerganov/llama.cpp", str(llama_dir)], check=True)
                     cuda_on = "-DGGML_CUDA=ON" if shutil.which("nvidia-smi") else "-DGGML_CUDA=OFF"
                     subprocess.run(["cmake", "-S", str(llama_dir), "-B", f"{llama_dir}/build", cuda_on, "-DLLAMA_CURL=OFF"], check=True)
                     subprocess.run(["cmake", "--build", f"{llama_dir}/build", "--config", "Release", "-j", "4", "--target", "llama-server"], check=True)
-                    llama_srv = str(cand)
+                    cand_rel = llama_dir / "build" / "bin" / "Release" / f"llama-server{exe_suf}"
+                    llama_srv = str(cand_rel if cand_rel.exists() else cand)
 
             if tunnel:
                 tunnel_proc = _start_and_announce_tunnel(port, api_key)
@@ -501,6 +528,7 @@ def serve_model(
                 model_path_or_repo,
                 trust_remote_code=trust_remote_code,
                 low_vram=low_vram,
+                expert_cache_fraction=expert_cache_fraction,
             )
             api_app = create_openai_app(backend, api_key=api_key)
             if tunnel:

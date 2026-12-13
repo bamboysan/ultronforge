@@ -860,21 +860,21 @@ def render_arena_markdown(report: dict[str, Any]) -> str:
 
 
 def render_arena_pareto_svg(report: dict[str, Any]) -> str:
-    """Render a crisp 3-panel dark-mode publication SVG Pareto Frontier chart."""
-    w, h = 1140, 390
+    """Render a crisp 3-panel editorial monochrome (white + obsidian black) publication SVG Pareto chart."""
+    w, h = 1140, 396
     panels = [
         ("dense_swiglu", "Dense Transformer (SwiGLU)"),
         ("moe_2d_separated", "2D Separated-Expert MoE"),
         ("moe_3d_fused_ple", "3D Fused MoE + PLE N-Gram"),
     ]
     colors = {
-        "BF16": "#94A3B8",
-        "FP8_E4M3": "#60A5FA",
-        "INT4_RTN": "#FBBF24",
-        "INT2_RTN": "#F87171",
-        "ULTRON_X_ULTRA": "#34D399",
-        "ULTRON_X_EXTREME": "#2DD4BF",
-        "ULTRON_X_SUB10GB": "#38BDF8",
+        "BF16": "#71717A",
+        "FP8_E4M3": "#52525B",
+        "INT4_RTN": "#52525B",
+        "INT2_RTN": "#B91C1C",
+        "ULTRON_X_ULTRA": "#0A0A0A",
+        "ULTRON_X_EXTREME": "#18181B",
+        "ULTRON_X_SUB10GB": "#0A0A0A",
     }
     short_lbl = {
         "BF16": "BF16",
@@ -889,17 +889,17 @@ def render_arena_pareto_svg(report: dict[str, Any]) -> str:
     svg: list[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" fill="none">',
         "  <defs>",
-        '    <linearGradient id="bg" x1="0" y1="0" x2="1140" y2="390" gradientUnits="userSpaceOnUse">',
-        '      <stop offset="0%" stop-color="#050814"/>',
-        '      <stop offset="100%" stop-color="#0A1124"/>',
+        '    <linearGradient id="bg" x1="0" y1="0" x2="1140" y2="396" gradientUnits="userSpaceOnUse">',
+        '      <stop offset="0%" stop-color="#FFFFFF"/>',
+        '      <stop offset="100%" stop-color="#FAFAFA"/>',
         "    </linearGradient>",
         "  </defs>",
-        f'  <rect x="1" y="1" width="{w-2}" height="{h-2}" rx="18" fill="url(#bg)" stroke="#1E293B" stroke-width="1.5"/>',
-        f'  <text x="28" y="34" font-family="Inter, Segoe UI, sans-serif" font-size="18" font-weight="800" fill="#F8FAFC">ULTRONFORGE v{report["ultronforge_version"]} — 3-ARCHITECTURE PARETO BENCHMARK ARENA</text>',
-        '  <text x="28" y="54" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5" fill="#94A3B8">Measured PyTorch Next-Token Top-1 Agreement (% ↑) vs Effective Bits-Per-Weight (BPW ↓) · Smaller &amp; Higher = Better</text>',
+        f'  <rect x="1.5" y="1.5" width="{w-3}" height="{h-3}" rx="18" fill="url(#bg)" stroke="#0A0A0A" stroke-width="1.5"/>',
+        f'  <text x="28" y="34" font-family="Inter, Segoe UI, sans-serif" font-size="18" font-weight="900" letter-spacing="-0.4" fill="#0A0A0A">ULTRONFORGE v{report["ultronforge_version"]} — 3-ARCHITECTURE PARETO BENCHMARK ARENA</text>',
+        '  <text x="28" y="54" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5" fill="#52525B">Measured PyTorch Next-Token Top-1 Agreement (% ↑) vs Effective Bits-Per-Weight (BPW ↓) · Smaller &amp; Higher = Better</text>',
     ]
 
-    pw, ph = 344, 255
+    pw, ph = 344, 258
     gap = 24
     start_x, start_y = 28, 72
 
@@ -908,33 +908,34 @@ def render_arena_pareto_svg(report: dict[str, Any]) -> str:
         py = start_y
         rows = report["architectures"].get(key, [])
 
-        svg.append(f'  <rect x="{px}" y="{py}" width="{pw}" height="{ph}" rx="12" fill="#0B1325" stroke="#1E293B" stroke-width="1"/>')
-        svg.append(f'  <text x="{px + 14}" y="{py + 24}" font-family="Inter, Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#E2E8F0">{title}</text>')
+        svg.append(f'  <rect x="{px}" y="{py}" width="{pw}" height="{ph}" rx="12" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.2"/>')
+        svg.append(f'  <text x="{px + 14}" y="{py + 24}" font-family="Inter, Segoe UI, sans-serif" font-size="13" font-weight="800" fill="#0A0A0A">{title}</text>')
 
-        plot_x, plot_y, plot_w, plot_h = px + 44, py + 42, pw - 62, ph - 80
+        plot_x, plot_y, plot_w, plot_h = px + 44, py + 42, pw - 62, ph - 82
         # Gridlines (Y: 0..100%, X: 0..16 bpw)
         for gy_val in (0, 25, 50, 75, 100):
             gy = plot_y + plot_h - (gy_val / 100.0) * plot_h
-            svg.append(f'  <line x1="{plot_x}" y1="{gy:.1f}" x2="{plot_x + plot_w}" y2="{gy:.1f}" stroke="#1E293B" stroke-dasharray="3 3"/>')
-            svg.append(f'  <text x="{plot_x - 6}" y="{gy + 3.5:.1f}" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#64748B">{gy_val}%</text>')
+            svg.append(f'  <line x1="{plot_x}" y1="{gy:.1f}" x2="{plot_x + plot_w}" y2="{gy:.1f}" stroke="#E4E4E7" stroke-dasharray="3 3"/>')
+            svg.append(f'  <text x="{plot_x - 6}" y="{gy + 3.5:.1f}" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">{gy_val}%</text>')
 
         for gx_val in (0, 4, 8, 12, 16):
             gx = plot_x + (gx_val / 16.5) * plot_w
-            svg.append(f'  <line x1="{gx:.1f}" y1="{plot_y}" x2="{gx:.1f}" y2="{plot_y + plot_h}" stroke="#1E293B" stroke-opacity="0.55"/>')
-            svg.append(f'  <text x="{gx:.1f}" y="{plot_y + plot_h + 15}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#64748B">{gx_val}b</text>')
+            svg.append(f'  <line x1="{gx:.1f}" y1="{plot_y}" x2="{gx:.1f}" y2="{plot_y + plot_h}" stroke="#F4F4F5"/>')
+            svg.append(f'  <text x="{gx:.1f}" y="{plot_y + plot_h + 15}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">{gx_val}b</text>')
 
-        svg.append(f'  <text x="{plot_x + plot_w / 2:.1f}" y="{py + ph - 8}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#94A3B8">Effective BPW (lower = smaller)</text>')
+        svg.append(f'  <line x1="{plot_x}" y1="{plot_y + plot_h}" x2="{plot_x + plot_w}" y2="{plot_y + plot_h}" stroke="#0A0A0A" stroke-width="1"/>')
+        svg.append(f'  <line x1="{plot_x}" y1="{plot_y}" x2="{plot_x}" y2="{plot_y + plot_h}" stroke="#0A0A0A" stroke-width="1"/>')
+        svg.append(f'  <text x="{plot_x + plot_w / 2:.1f}" y="{py + ph - 8}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#52525B">Effective BPW (lower = smaller)</text>')
 
-        # Connect ULTRON-X points in order of BPW
+        # Connect ULTRON-X frontier in stark solid black
         ux_pts = sorted([r for r in rows if r["method"].startswith("ULTRON_X")], key=lambda r: r["effective_bpw"])
         if len(ux_pts) >= 2:
             poly = " ".join(
                 f"{plot_x + (min(r['effective_bpw'], 16.5) / 16.5) * plot_w:.1f},{plot_y + plot_h - (r['top1_agree_pct'] / 100.0) * plot_h:.1f}"
                 for r in ux_pts
             )
-            svg.append(f'  <polyline points="{poly}" fill="none" stroke="#38BDF8" stroke-width="2" stroke-opacity="0.75"/>')
+            svg.append(f'  <polyline points="{poly}" fill="none" stroke="#0A0A0A" stroke-width="2.2"/>')
 
-        # Plot each point with non-overlapping method-specific label offsets
         label_offsets = {
             "BF16": (-7, 13, "end"),
             "FP8_E4M3": (7, 13, "start"),
@@ -947,14 +948,17 @@ def render_arena_pareto_svg(report: dict[str, Any]) -> str:
         for r in rows:
             cx = plot_x + (min(r["effective_bpw"], 16.5) / 16.5) * plot_w
             cy = plot_y + plot_h - (r["top1_agree_pct"] / 100.0) * plot_h
-            col = colors.get(r["method"], "#CBD5E1")
+            col = colors.get(r["method"], "#3F3F46")
             is_ux = r["method"].startswith("ULTRON_X")
-            rad = 5.5 if is_ux else 4.2
             if is_ux:
-                svg.append(f'  <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{rad + 3.5:.1f}" fill="{col}" fill-opacity="0.18"/>')
-            svg.append(f'  <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{rad:.1f}" fill="{col}" stroke="#050814" stroke-width="1.2"/>')
+                svg.append(f'  <circle cx="{cx:.1f}" cy="{cy:.1f}" r="8.5" fill="#0A0A0A" fill-opacity="0.09"/>')
+                svg.append(f'  <circle cx="{cx:.1f}" cy="{cy:.1f}" r="5.2" fill="#0A0A0A" stroke="#FFFFFF" stroke-width="1.5"/>')
+            elif r["method"] == "INT2_RTN":
+                svg.append(f'  <path d="M{cx-4:.1f} {cy-4:.1f} L{cx+4:.1f} {cy+4:.1f} M{cx+4:.1f} {cy-4:.1f} L{cx-4:.1f} {cy+4:.1f}" stroke="#B91C1C" stroke-width="2" stroke-linecap="round"/>')
+            else:
+                svg.append(f'  <circle cx="{cx:.1f}" cy="{cy:.1f}" r="4.2" fill="#FFFFFF" stroke="{col}" stroke-width="1.8"/>')
+
             dx_off, dy_off, anchor = label_offsets.get(r["method"], (6, -8, "start"))
-            # Guard top/left bounds of the panel
             if cy + dy_off < plot_y + 6:
                 dy_off = 14
             if anchor == "end" and cx + dx_off < plot_x + 48:
@@ -963,18 +967,18 @@ def render_arena_pareto_svg(report: dict[str, Any]) -> str:
                     dy_off = -8
             svg.append(
                 f'  <text x="{cx + dx_off:.1f}" y="{cy + dy_off:.1f}" text-anchor="{anchor}" '
-                f'font-family="JetBrains Mono, monospace" font-size="9" font-weight="{"700" if is_ux else "500"}" fill="{col}">'
+                f'font-family="JetBrains Mono, monospace" font-size="9" font-weight="{"800" if is_ux else "600"}" fill="{col}">'
                 f'{short_lbl.get(r["method"], r["method"])}</text>'
             )
 
-    # Bottom Legend Bar
-    lx = 28.0
-    ly = h - 32
-    for meth in ("ULTRON_X_SUB10GB", "ULTRON_X_EXTREME", "ULTRON_X_ULTRA", "INT4_RTN", "INT2_RTN", "FP8_E4M3", "BF16"):
-        col = colors[meth]
-        svg.append(f'  <circle cx="{lx + 5:.1f}" cy="{ly}" r="4.5" fill="{col}"/>')
-        svg.append(f'  <text x="{lx + 15:.1f}" y="{ly + 4}" font-family="JetBrains Mono, monospace" font-size="11" fill="#CBD5E1">{meth}</text>')
-        lx += len(meth) * 7.6 + 34.0
+    # Bottom Monochrome Legend Bar
+    ly = h - 30
+    svg.append(f'  <circle cx="34" cy="{ly}" r="5" fill="#0A0A0A"/>')
+    svg.append(f'  <text x="45" y="{ly + 4}" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#0A0A0A">ULTRON-X v4.0 Frontier (Sub10 / Ext / Ultra)</text>')
+    svg.append(f'  <circle cx="388" cy="{ly}" r="4.2" fill="#FFFFFF" stroke="#52525B" stroke-width="1.8"/>')
+    svg.append(f'  <text x="399" y="{ly + 4}" font-family="JetBrains Mono, monospace" font-size="11" fill="#52525B">Baselines (BF16 / FP8 / INT4_RTN)</text>')
+    svg.append(f'  <path d="M674 {ly-4} L682 {ly+4} M682 {ly-4} L674 {ly+4}" stroke="#B91C1C" stroke-width="2" stroke-linecap="round"/>')
+    svg.append(f'  <text x="690" y="{ly + 4}" font-family="JetBrains Mono, monospace" font-size="11" fill="#B91C1C">INT2_RTN (2-bit Collapse)</text>')
 
     svg.append("</svg>")
     return "\n".join(svg)

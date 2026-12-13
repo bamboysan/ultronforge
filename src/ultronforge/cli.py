@@ -311,13 +311,28 @@ def serve(
     host: str = typer.Option("0.0.0.0", help="Server bind host."),
     port: int = typer.Option(8000, help="Server bind port."),
     tunnel: bool = typer.Option(False, "--tunnel", help="Expose an instant public HTTPS URL via Cloudflare Quick Tunnel."),
-    api_key: Optional[str] = typer.Option(None, "--api-key", help="Optional Bearer API key for endpoint authentication."),
+    api_key: Optional[str] = typer.Option(None, "--api-key", help="Optional Bearer API key protecting ALL OpenAI & Ollama endpoints."),
+    expert_cache_fraction: float = typer.Option(
+        1.0,
+        "--expert-cache-fraction",
+        min=0.05,
+        max=1.0,
+        help="Fraction of ULTRON-X MoE expert cores kept in GPU VRAM LRU cache (e.g. 0.30 for 200B-600B+ models).",
+    ),
     trust_remote_code: bool = typer.Option(False, "--trust-remote-code", help="Explicit opt-in for custom repo Python code."),
 ) -> None:
     """Serve any ULTRON-X, GGUF, or Hugging Face model via OpenAI & Ollama-compatible API (+ optional public HTTPS tunnel)."""
     from ultronforge.serve.server import serve_model
 
-    serve_model(model, host=host, port=port, tunnel=tunnel, api_key=api_key, trust_remote_code=trust_remote_code)
+    serve_model(
+        model,
+        host=host,
+        port=port,
+        tunnel=tunnel,
+        api_key=api_key,
+        expert_cache_fraction=expert_cache_fraction,
+        trust_remote_code=trust_remote_code,
+    )
 
 
 @app.command()

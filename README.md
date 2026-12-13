@@ -3,12 +3,12 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-34D399?style=for-the-badge" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Version-1.0.0-38BDF8?style=for-the-badge" alt="Version 1.0.0" />
-  <img src="https://img.shields.io/badge/Python-3.10%2B-818CF8?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
-  <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
-  <img src="https://img.shields.io/badge/OpenAI_%26_Ollama-Compatible-0EA5E9?style=for-the-badge" alt="OpenAI and Ollama Compatible" />
-  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-Automated_Pytest-22C55E?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0A0A0A?style=for-the-badge" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/Version-1.0.0-18181B?style=for-the-badge" alt="Version 1.0.0" />
+  <img src="https://img.shields.io/badge/Python-3.10%2B-27272A?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
+  <img src="https://img.shields.io/badge/PyTorch-2.2%2B-18181B?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
+  <img src="https://img.shields.io/badge/OpenAI_%26_vLLM-Compatible-0A0A0A?style=for-the-badge" alt="OpenAI and vLLM Compatible" />
+  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-45%2F45_Passing-18181B?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
 </p>
 
 <p align="center">

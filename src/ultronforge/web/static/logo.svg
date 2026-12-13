@@ -1,46 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
-  <defs>
-    <linearGradient id="bgGrad" x1="8" y1="8" x2="120" y2="120" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0F172A"/>
-      <stop offset="55%" stop-color="#0B1120"/>
-      <stop offset="100%" stop-color="#050814"/>
-    </linearGradient>
-    <linearGradient id="rimGrad" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.75"/>
-      <stop offset="50%" stop-color="#818CF8" stop-opacity="0.45"/>
-      <stop offset="100%" stop-color="#34D399" stop-opacity="0.75"/>
-    </linearGradient>
-    <linearGradient id="prismL" x1="26" y1="30" x2="64" y2="102" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="100%" stop-color="#6366F1"/>
-    </linearGradient>
-    <linearGradient id="prismR" x1="102" y1="30" x2="64" y2="102" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#34D399"/>
-      <stop offset="100%" stop-color="#0EA5E9"/>
-    </linearGradient>
-    <linearGradient id="coreGrad" x1="64" y1="34" x2="64" y2="92" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#E0F2FE"/>
-      <stop offset="50%" stop-color="#38BDF8"/>
-      <stop offset="100%" stop-color="#34D399"/>
-    </linearGradient>
-    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="4" result="blur"/>
-      <feMerge>
-        <feMergeNode in="blur"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
-  </defs>
-  <!-- Obsidian Rounded App Icon -->
-  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bgGrad)" stroke="url(#rimGrad)" stroke-width="2.5"/>
-  <!-- Outer Hexagonal Compression Field -->
-  <polygon points="64,20 102,42 102,86 64,108 26,86 26,42" stroke="#38BDF8" stroke-opacity="0.22" stroke-width="1.5" fill="none"/>
-  <!-- Converging Left Tensor Wing ("U" Forge Left) -->
-  <path d="M31 39 L47 30 L47 75 L64 85 L64 102 L31 83 Z" fill="url(#prismL)"/>
-  <!-- Converging Right Tensor Wing ("U" Forge Right) -->
-  <path d="M97 39 L81 30 L81 75 L64 85 L64 102 L97 83 Z" fill="url(#prismR)"/>
-  <!-- Luminous Compressed Core Crystal -->
-  <polygon points="64,34 76,47 64,74 52,47" fill="url(#coreGrad)" filter="url(#glow)"/>
-  <!-- Top Precision Compression Chevrons -->
-  <path d="M53 26 L64 33 L75 26" stroke="#E0F2FE" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- UltronForge Monolithic Compression Mark (Pure Architectural B&W) -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#0A0A0A"/>
+  <rect x="3" y="3" width="58" height="58" rx="13" stroke="#27272A" stroke-width="1"/>
+  <!-- Left Compression Jaw (High-Dimensional Tensor Input -> Pinch Bevel) -->
+  <path d="M14 14 H25 V37 L31 43 V50 H24 L14 40 Z" fill="#FFFFFF"/>
+  <!-- Right Architectural Cantilever Jaw (Asymmetric Forge Clamp) -->
+  <path d="M33 14 H50 V40 L40 50 H33 V43 L39 37 V22 H33 Z" fill="#FFFFFF"/>
+  <!-- Suspended Ultra-Dense Compressed Core Ingot -->
+  <path d="M28 26 H36 V32 L32 36 H28 Z" fill="#A1A1AA"/>
 </svg>

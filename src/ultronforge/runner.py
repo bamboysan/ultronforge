@@ -101,7 +101,12 @@ def _dequant_fp8_torch(w: Any, scale_inv: Any) -> Any:
     return wf * sf.repeat_interleave(bh, dim=0).repeat_interleave(bw, dim=1)[:r, :c]
 
 
-def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = None) -> dict[str, Any]:
+def run_compression_pipeline(
+    recipe: ForgeRecipe,
+    *,
+    hf_token: Optional[str] = None,
+    hessian_file: Optional[str | Path] = None,
+) -> dict[str, Any]:
     """Execute the strict 1-Input -> 1-Output high-fidelity compression & HF publishing pipeline."""
     os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
     os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
@@ -210,9 +215,16 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
                 print(f"[Cache] Reusing already-downloaded local checkpoint -> {source_dir} (0 GB re-download!)", flush=True)
                 break
 
-    # --- PATH A0: ULTRON-X Zero-Blob Shard-by-Shard GPU Streaming (supports 3D fused MoE like Qwen4 & 2D Dense!) ---
+    # --- PATH A0: ULTRON-X Zero-Blob Shard-by-Shard GPU Streaming (supports 3D fused MoE & 2D Separated-Expert MoE!) ---
     if target_fmt.startswith("ULTRON_X_"):
         from ultronforge.compress.ultron_x_stream_pt import stream_compress_hf_to_ultron_x
+
+        act_hessians = None
+        if hessian_file is not None and Path(hessian_file).exists():
+            from ultronforge.compress.hessian_calib import load_activation_hessian
+
+            act_hessians = load_activation_hessian(hessian_file)
+            print(f"[ULTRON-X] Loaded Activation Hessian calibration ({len(act_hessians)} layers) -> {hessian_file}", flush=True)
 
         print(f"[ULTRON-X] Starting Zero-Blob Shard-by-Shard {target_fmt} HSR-Codec on {device.upper()}...", flush=True)
         produced_artifact = stream_compress_hf_to_ultron_x(
@@ -230,6 +242,7 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
             device=device,
             download_retry_fn=_download_with_retry,
             purge_blob_fn=_purge_file_and_blob,
+            activation_hessians=act_hessians,
         )
 
     # --- PATH A: Direct Zero-Blob Shard-by-Shard Streaming for FP8 / FULL_BF16 / FULL_FP16 (Remote HF & Local/Cached!) ---
@@ -315,15 +328,16 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
                             p in low for p in ("embed", "lm_head", "norm", ".gate.weight", "router", "mtp")
                         )
                         if is_fp8_target and (t.ndim == 2 or is_fused_moe_3d) and not is_prot:
+                            fp8_max = 448.0 if target_fmt == "FP8_E4M3" else 57344.0
                             if is_fused_moe_3d:
                                 # Per-expert FP8 scaling for high fidelity on 3D fused MoE tensors
                                 tf = t.float()
-                                sc = tf.abs().amax(dim=(1, 2), keepdim=True).clamp(min=1e-6) / 448.0
-                                qt = (tf / sc).clamp(-448.0, 448.0).to(fp8_dt).contiguous()
+                                sc = tf.abs().amax(dim=(1, 2), keepdim=True).clamp(min=1e-6) / fp8_max
+                                qt = (tf / sc).clamp(-fp8_max, fp8_max).to(fp8_dt).contiguous()
                                 sc_out = sc.reshape(-1).to(torch.float32).contiguous()
                             else:
-                                sc = t.float().abs().max().clamp(min=1e-6) / 448.0
-                                qt = (t.float() / sc).clamp(-448.0, 448.0).to(fp8_dt).contiguous()
+                                sc = t.float().abs().max().clamp(min=1e-6) / fp8_max
+                                qt = (t.float() / sc).clamp(-fp8_max, fp8_max).to(fp8_dt).contiguous()
                                 sc_out = sc.to(torch.float32).contiguous()
                             out_t[k] = qt
                             out_t[f"{k}_scale_inv"] = sc_out
@@ -435,8 +449,12 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
         else:
             # Single GGUF Output with Live Streaming Logs + VRAM-Safe imatrix + Sensitivity Mixed-Precision
             llama_dir = Path("/content/llama.cpp") if Path("/content").exists() else (active_root / "llama.cpp")
-            quant_bin = llama_dir / "build" / "bin" / "llama-quantize"
-            imat_bin = llama_dir / "build" / "bin" / "llama-imatrix"
+            exe_suf = ".exe" if os.name == "nt" else ""
+            quant_bin = llama_dir / "build" / "bin" / f"llama-quantize{exe_suf}"
+            imat_bin = llama_dir / "build" / "bin" / f"llama-imatrix{exe_suf}"
+            if not quant_bin.exists() and (llama_dir / "build" / "bin" / "Release" / f"llama-quantize{exe_suf}").exists():
+                quant_bin = llama_dir / "build" / "bin" / "Release" / f"llama-quantize{exe_suf}"
+                imat_bin = llama_dir / "build" / "bin" / "Release" / f"llama-imatrix{exe_suf}"
             if not quant_bin.exists():
                 print("[GGUF] Cloning and building llama.cpp (live output)...", flush=True)
                 if not llama_dir.exists():
@@ -570,13 +588,16 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser.add_argument("--name", type=str, default=None, help="Output model run name.")
     parser.add_argument("--push-to-hub", type=str, default=None, help="Hugging Face target repo_id ('username/repo-name').")
     parser.add_argument("--private", action="store_true", help="Create private Hugging Face repository.")
+    parser.add_argument("--hessian-file", type=str, default=None, help="Optional pre-calibrated activation Hessian .safetensors file for ULTRON-X.")
     parser.add_argument("--trust-remote-code", action="store_true", help="Explicit opt-in for custom repo Python code.")
     args = parser.parse_args(argv)
 
     if args.recipe:
         recipe = ForgeRecipe.from_yaml(args.recipe)
     elif args.input:
-        slug = (args.name or args.input.split("/")[-1].split(":")[0]).replace(" ", "_")
+        cleaned_in = args.input.strip().rstrip("/\\")
+        raw_slug = args.name or cleaned_in.split("/")[-1].split("\\")[-1].split(":")[0]
+        slug = raw_slug.replace(" ", "_").strip("_") or "ultron_model"
         recipe = ForgeRecipe(
             name=slug,
             source=ModelSourceSpec(input=args.input, trust_remote_code=args.trust_remote_code),
@@ -587,7 +608,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     else:
         parser.error("Provide either --recipe <file.yaml> or --input <model_url_or_ollama>.")
 
-    run_compression_pipeline(recipe)
+    run_compression_pipeline(recipe, hessian_file=args.hessian_file)
 
 
 if __name__ == "__main__":

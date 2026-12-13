@@ -78,6 +78,17 @@ def test_openai_api_bearer_key_auth() -> None:
     assert client.get("/v1/models", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/v1/models", headers={"Authorization": "Bearer secret-test-key"}).status_code == 200
 
+    # Ollama endpoints must ALSO enforce Bearer auth when --api-key is configured!
+    assert client.get("/api/tags").status_code == 401
+    assert client.post("/api/chat", json={"messages": [{"role": "user", "content": "Hi"}]}).status_code == 401
+    assert client.post("/api/generate", json={"prompt": "Hi"}).status_code == 401
+    assert client.get("/api/tags", headers={"Authorization": "Bearer secret-test-key"}).status_code == 200
+    assert client.post(
+        "/api/chat",
+        json={"messages": [{"role": "user", "content": "Hi"}]},
+        headers={"Authorization": "Bearer secret-test-key"},
+    ).status_code == 200
+
 
 def test_hf_model_card_shows_measured_artifact_size_and_serve_cmd() -> None:
     rec = ForgeRecipe(

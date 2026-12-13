@@ -1014,7 +1014,7 @@ def generate_universal_colab_launcher(
     """Create the interactive global open-source Google Colab notebook (Compress -> Publish -> Verify -> Serve+Tunnel)."""
     md = f"""# UltronForge — Universal 1-to-1 Open-Source LLM Compression, Verification & Serving Platform
 
-Runs directly from GitHub (`{github_repo}`) with support for **ULTRON-X v3.0 HSR-Codec**, **GGUF (`llama.cpp` + `imatrix`)**, **FP8**, **HQQ**, **BitsAndBytes**, optional **External Cloud Storage Spillover** (e.g. Google Drive), **Fidelity Verification**, and an **OpenAI & Ollama-Compatible API Server with Instant Public HTTPS Tunnel**.
+Runs directly from GitHub (`{github_repo}`) with support for **ULTRON-X v4.0 HSR-Codec** (2D/3D DeltaMoE, Zipfian LRU Cache, OCP MXFP4/NVFP4), **GGUF (`llama.cpp` + `imatrix`)**, **FP8**, **HQQ**, **BitsAndBytes**, optional **External Cloud Storage Spillover** (e.g. Google Drive), **Fidelity Verification**, and an **OpenAI & Ollama-Compatible API Server with Instant Public HTTPS Tunnel**.
 
 ### Setup Secrets in Google Colab (Left Sidebar Key Icon)
 1. `HF_TOKEN`: Hugging Face Token (`Write` scope) for gated model access and publishing compressed models to Hugging Face Hub.
@@ -1122,7 +1122,7 @@ importlib.invalidate_caches()
 from ultronforge.config import ForgeRecipe, ModelSourceSpec, PublishConfig, QuantizationConfig, StorageConfig
 from ultronforge.runner import run_compression_pipeline
 
-slug = MODEL_INPUT.strip().split("/")[-1].split(":")[0].replace(" ", "_")
+slug = MODEL_INPUT.strip().rstrip("/\\\\").split("/")[-1].split(":")[0].replace(" ", "_").strip("_") or "ultron_model"
 hub_target = HF_REPO_ID.strip() or None
 
 recipe = ForgeRecipe(
@@ -1175,7 +1175,7 @@ for _m in list(sys.modules):
         del sys.modules[_m]
 importlib.invalidate_caches()
 
-slug = MODEL_INPUT.strip().split("/")[-1].split(":")[0].replace(" ", "_")
+slug = MODEL_INPUT.strip().rstrip("/\\\\").split("/")[-1].split(":")[0].replace(" ", "_").strip("_") or "ultron_model"
 ext_base = Path(EXTERNAL_STORAGE_PATH.strip() or "/content/drive/MyDrive/UltronForge_Workspace")
 local_base = Path("/content/ultron_work") if Path("/content").exists() else Path("./runs/workspace")
 comp_dir = Path(LAST_ARTIFACT_PATH) if ("LAST_ARTIFACT_PATH" in globals() and LAST_ARTIFACT_PATH and Path(LAST_ARTIFACT_PATH).is_dir()) else (local_base / slug / f"publish_staging_{OUTPUT_FORMAT.lower()}")
@@ -1193,7 +1193,7 @@ if (comp_dir / "ultron_x_manifest.json").exists():
             path_in_repo="ultron_x_loader.py",
             repo_id=HF_REPO_ID.strip(),
             repo_type="model",
-            commit_message="Update ultron_x_loader.py to v3.0 Batched On-the-Fly Low-VRAM Inference",
+            commit_message="Update ultron_x_loader.py to v3.1 Zero-Materialization & Zipfian LRU Low-VRAM Inference",
         )
         print(f"[HF Hub] Updated ultron_x_loader.py -> https://huggingface.co/{HF_REPO_ID.strip()}", flush=True)
 
@@ -1242,6 +1242,7 @@ from pathlib import Path
 SERVE_TARGET = ""  # @param {type:"string"}
 PORT = 8000  # @param {type:"integer"}
 ENABLE_PUBLIC_TUNNEL = True  # @param {type:"boolean"}
+EXPERT_CACHE_FRACTION = 1.0  # @param {type:"number"}
 API_KEY = ""  # @param {type:"string"}
 
 REPO_DIR = Path("/content/ultronforge") if Path("/content").exists() else Path("./ultronforge_cloud")
@@ -1268,6 +1269,7 @@ serve_model(
     port=int(PORT),
     tunnel=bool(ENABLE_PUBLIC_TUNNEL),
     api_key=API_KEY.strip() or None,
+    expert_cache_fraction=float(EXPERT_CACHE_FRACTION),
     trust_remote_code=bool(globals().get("TRUST_REMOTE_CODE", False)),
     low_vram=True,
 )
