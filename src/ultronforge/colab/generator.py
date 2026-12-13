@@ -1309,17 +1309,30 @@ if RUN_LIVE_CHAT_TEST or RUN_QUANTITATIVE_BENCH or CUSTOM_PROMPT.strip():
 
     cuda_dev = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
     dev = cuda_dev or next((p.device for p in model.parameters() if p.device.type != "meta"), torch.device("cpu"))
-    eos = tokenizer.eos_token_id
+    gen_eos = getattr(getattr(model, "generation_config", None), "eos_token_id", None)
+    eos = gen_eos if gen_eos is not None else tokenizer.eos_token_id
     pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else (eos[0] if isinstance(eos, list) else eos)
 
     def _ask(prompt_txt: str, max_new: int = 180) -> tuple[str, int, float]:
-        txt = tokenizer.apply_chat_template([{"role": "user", "content": prompt_txt}], tokenize=False, add_generation_prompt=True) if getattr(tokenizer, "chat_template", None) else f"User: {prompt_txt}\\nAssistant:"
+        if is_ultron_x:
+            from ultron_x_loader import format_ultron_chat_prompt
+            txt = format_ultron_chat_prompt(tokenizer, [{"role": "user", "content": prompt_txt}])
+        else:
+            txt = None
+            if hasattr(tokenizer, "apply_chat_template"):
+                try:
+                    txt = tokenizer.apply_chat_template([{"role": "user", "content": prompt_txt}], tokenize=False, add_generation_prompt=True)
+                except Exception:
+                    txt = None
+            if not txt:
+                eos_tok = str(getattr(tokenizer, "eos_token", "") or "")
+                txt = f"<|im_start|>system\\nYou are a helpful assistant.<|im_end|>\\n<|im_start|>user\\n{prompt_txt}<|im_end|>\\n<|im_start|>assistant\\n" if eos_tok == "<|im_end|>" else f"User: {prompt_txt}\\nAssistant:"
         inp = tokenizer(txt, return_tensors="pt")
         inp.pop("token_type_ids", None)
         inp = {k: v.to(dev) for k, v in inp.items()}
         t0 = time.perf_counter()
         with torch.no_grad():
-            out = model.generate(**inp, max_new_tokens=max_new, do_sample=False, pad_token_id=pad_id)
+            out = model.generate(**inp, max_new_tokens=max_new, do_sample=False, eos_token_id=eos, pad_token_id=pad_id)
         dt_s = max(time.perf_counter() - t0, 1e-4)
         new_toks = out[0][inp["input_ids"].shape[1]:]
         return tokenizer.decode(new_toks, skip_special_tokens=True).strip(), int(new_toks.numel()), dt_s

@@ -43,11 +43,20 @@ def _build_base3_lut(device: torch.device) -> torch.Tensor:
     return torch.tensor(rows, dtype=torch.float32, device=device)
 
 
-def _hadamard_matrix(n: int, device: torch.device) -> torch.Tensor:
+_HADAMARD_CACHE: dict[tuple[int, str, torch.dtype], torch.Tensor] = {}
+
+
+def _hadamard_matrix(n: int, device: torch.device, dtype: torch.dtype = torch.float32) -> torch.Tensor:
+    key = (int(n), str(device), dtype)
+    cached = _HADAMARD_CACHE.get(key)
+    if cached is not None:
+        return cached
     h = torch.tensor([[1.0]], dtype=torch.float32, device=device)
     while h.shape[0] < n:
         h = torch.cat([torch.cat([h, h], dim=1), torch.cat([h, -h], dim=1)], dim=0)
-    return h / math.sqrt(float(n))
+    res = (h / math.sqrt(float(n))).to(dtype).contiguous()
+    _HADAMARD_CACHE[key] = res
+    return res
 
 
 def _block_hadamard(x: torch.Tensor, max_block: int = 128) -> torch.Tensor:
@@ -58,12 +67,12 @@ def _block_hadamard(x: torch.Tensor, max_block: int = 128) -> torch.Tensor:
     if blk <= 1:
         pow2 = 1 << (dim.bit_length() - 1)
         bsz = min(pow2, max_block)
-        h = _hadamard_matrix(bsz, x.device)
+        h = _hadamard_matrix(bsz, x.device, x.dtype)
         usable = (dim // bsz) * bsz
         out = x.clone()
         out[..., :usable] = (x[..., :usable].reshape(*x.shape[:-1], usable // bsz, bsz) @ h).reshape(*x.shape[:-1], usable)
         return out
-    h = _hadamard_matrix(blk, x.device)
+    h = _hadamard_matrix(blk, x.device, x.dtype)
     return (x.reshape(*x.shape[:-1], dim // blk, blk) @ h).reshape_as(x)
 
 
@@ -148,13 +157,15 @@ def _run_base3_batched_gemv(
     group_size: int,
     *,
     shared_x: bool,
+    expert_ids: Optional[torch.Tensor] = None,
     lut: torch.Tensor,
 ) -> torch.Tensor:
     if _CACHED_BASE3_BATCHED_GEMV is not None:
         return _CACHED_BASE3_BATCHED_GEMV(
-            x_rot, p_k_list, s_k_list, out_features, group_size, shared_x=shared_x, lut=lut
+            x_rot, p_k_list, s_k_list, out_features, group_size, shared_x=shared_x, expert_ids=expert_ids, lut=lut
         )
-    k_cnt = int(p_k_list[0].shape[0])
+    use_eids = expert_ids is not None
+    k_cnt = int(expert_ids.shape[0]) if use_eids else int(p_k_list[0].shape[0])
     dev = x_rot.device
     lut_d = lut if lut.device == dev else lut.to(dev)
     orig_len = out_features * in_features
@@ -163,10 +174,12 @@ def _run_base3_batched_gemv(
     num_g = (orig_len + pad) // g
     acc_w = torch.zeros((k_cnt, num_g, g), dtype=torch.float32, device=dev)
     for pk, sk in zip(p_k_list, s_k_list):
-        trits = lut_d[pk.to(torch.long)].reshape(k_cnt, -1)[:, :orig_len]
+        pk_s = pk[expert_ids] if use_eids else pk
+        sk_s = sk[expert_ids] if use_eids else sk
+        trits = lut_d[pk_s.to(torch.long)].reshape(k_cnt, -1)[:, :orig_len]
         if pad:
             trits = F.pad(trits, (0, pad))
-        acc_w = acc_w + trits.reshape(k_cnt, num_g, g) * sk.float().unsqueeze(2)
+        acc_w = acc_w + trits.reshape(k_cnt, num_g, g) * sk_s.float().unsqueeze(2)
     w_k = acc_w.reshape(k_cnt, -1)[:, :orig_len].reshape(k_cnt, out_features, in_features)
     if shared_x:
         return torch.einsum("n,kmn->km", x_rot[0].float(), w_k).to(x_rot.dtype)
@@ -252,7 +265,7 @@ class UltronXLinear(nn.Module):
             if self.num_planes > 0:
                 p_list = [getattr(self, f"plane{pi}_packed") for pi in range(self.num_planes)]
                 s_list = [getattr(self, f"plane{pi}_scale") for pi in range(self.num_planes)]
-                x_rot = _block_hadamard(x2d.float(), max_block=self.hadamard_block).to(dt)
+                x_rot = _block_hadamard(x2d, max_block=self.hadamard_block)
                 y = y + _run_base3_gemv(x_rot, p_list, s_list, self.out_features, self.in_features, self.group_size, self._lut)
             if self.bias is not None:
                 b = self.bias if self.bias.dtype == dt else self.bias.to(dt)
@@ -600,11 +613,11 @@ class UltronXFusedMoEExperts(nn.Module):
                 cols_gu = oidx_gu - rows_gu * n_gu
                 y_gu.scatter_add_(1, rows_gu, hidden_states[0][cols_gu] * oval_gu)
             if num_p_gu > 0:
-                x_gu_rot = _block_hadamard(hidden_states.float(), max_block=int(gu_meta["hadamard_block"])).to(dt)
-                p_k_gu = [getattr(self, f"gu_p{pi}")[e_idx] for pi in range(num_p_gu)]
-                s_k_gu = [getattr(self, f"gu_s{pi}")[e_idx] for pi in range(num_p_gu)]
+                x_gu_rot = _block_hadamard(hidden_states, max_block=int(gu_meta["hadamard_block"]))
+                p_all_gu = [getattr(self, f"gu_p{pi}") for pi in range(num_p_gu)]
+                s_all_gu = [getattr(self, f"gu_s{pi}") for pi in range(num_p_gu)]
                 y_gu = y_gu + _run_base3_batched_gemv(
-                    x_gu_rot, p_k_gu, s_k_gu, m_gu, n_gu, int(gu_meta["group_size"]), shared_x=True, lut=self._lut
+                    x_gu_rot, p_all_gu, s_all_gu, m_gu, n_gu, int(gu_meta["group_size"]), shared_x=True, expert_ids=e_idx, lut=self._lut
                 )
 
             gate, up = y_gu.chunk(2, dim=-1)
@@ -624,11 +637,11 @@ class UltronXFusedMoEExperts(nn.Module):
                 cols_dn = oidx_dn - rows_dn * n_dn
                 y_dn.scatter_add_(1, rows_dn, cur_h.gather(1, cols_dn) * oval_dn)
             if num_p_dn > 0:
-                x_dn_rot = _block_hadamard(cur_h.float(), max_block=int(dn_meta["hadamard_block"])).to(dt)
-                p_k_dn = [getattr(self, f"dn_p{pi}")[e_idx] for pi in range(num_p_dn)]
-                s_k_dn = [getattr(self, f"dn_s{pi}")[e_idx] for pi in range(num_p_dn)]
+                x_dn_rot = _block_hadamard(cur_h, max_block=int(dn_meta["hadamard_block"]))
+                p_all_dn = [getattr(self, f"dn_p{pi}") for pi in range(num_p_dn)]
+                s_all_dn = [getattr(self, f"dn_s{pi}") for pi in range(num_p_dn)]
                 y_dn = y_dn + _run_base3_batched_gemv(
-                    x_dn_rot, p_k_dn, s_k_dn, m_dn, n_dn, int(dn_meta["group_size"]), shared_x=False, lut=self._lut
+                    x_dn_rot, p_all_dn, s_all_dn, m_dn, n_dn, int(dn_meta["group_size"]), shared_x=False, expert_ids=e_idx, lut=self._lut
                 )
             return (y_dn * w_k.unsqueeze(1)).sum(dim=0, keepdim=True).to(hidden_states.dtype)
 
@@ -1332,6 +1345,14 @@ def load_ultron_x_model(
     if (tie_emb or lm_head_meta) and hasattr(model, "tie_weights"):
         model.tie_weights()
 
+    if (ckpt_dir / "generation_config.json").exists():
+        try:
+            from transformers import GenerationConfig
+
+            model.generation_config = GenerationConfig.from_pretrained(str(ckpt_dir))
+        except Exception:
+            pass
+
     model.eval()
     gc.collect()
     if dev.type == "cuda":
@@ -1339,6 +1360,32 @@ def load_ultron_x_model(
         alloc_gb = torch.cuda.memory_allocated(dev) / (1024**3)
         print(f"[ULTRON-X v4.0 Ready] Live GPU VRAM Used: {alloc_gb:.2f} GB!", flush=True)
     return model, tok
+
+
+def format_ultron_chat_prompt(tokenizer: Any, messages: list[dict[str, str]]) -> str:
+    """Format chat messages cleanly across Jinja tokenizers, pure-Python tokenizers (Qwen4), and ChatML fallbacks."""
+    if hasattr(tokenizer, "apply_chat_template"):
+        try:
+            rendered = tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+            if isinstance(rendered, str) and rendered.strip():
+                return rendered
+        except Exception:
+            pass
+    eos_tok = str(getattr(tokenizer, "eos_token", "") or "")
+    added = getattr(tokenizer, "added_tokens_encoder", None) or {}
+    if eos_tok == "<|im_end|>" or "<|im_start|>" in added:
+        parts = []
+        if not messages or messages[0].get("role") != "system":
+            parts.append("<|im_start|>system\nYou are a helpful assistant.<|im_end|>")
+        for m in messages:
+            parts.append(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>")
+        parts.append("<|im_start|>assistant\n")
+        return "\n".join(parts)
+    return "\n".join(f"{m['role'].capitalize()}: {m['content']}" for m in messages) + "\nAssistant:"
 
 
 def run_quick_intelligence_suite(
@@ -1361,22 +1408,16 @@ def run_quick_intelligence_suite(
     cuda_dev = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
     dev = cuda_dev or next((p.device for p in model.parameters() if p.device.type != "meta"), torch.device("cpu"))
     streamer = TextStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
+    gen_eos = getattr(getattr(model, "generation_config", None), "eos_token_id", None)
+    eos_id = gen_eos if gen_eos is not None else tokenizer.eos_token_id
+    pad_id = tokenizer.pad_token_id
+    if pad_id is None:
+        pad_id = eos_id[0] if isinstance(eos_id, list) else eos_id
     for title, prompt in prompts:
-        if hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
-            text = tokenizer.apply_chat_template(
-                [{"role": "user", "content": prompt}],
-                tokenize=False,
-                add_generation_prompt=True,
-            )
-        else:
-            text = f"User: {prompt}\nAssistant:"
+        text = format_ultron_chat_prompt(tokenizer, [{"role": "user", "content": prompt}])
         inputs = tokenizer(text, return_tensors="pt")
         inputs.pop("token_type_ids", None)
         inputs = {k: v.to(dev) for k, v in inputs.items()}
-        pad_id = tokenizer.pad_token_id
-        if pad_id is None:
-            eos = tokenizer.eos_token_id
-            pad_id = eos[0] if isinstance(eos, list) else eos
         print(f"\n--- [{title}] ---\nQ: {prompt}\nA: ", end="", flush=True)
         t0 = time.perf_counter()
         with torch.no_grad():
@@ -1384,6 +1425,7 @@ def run_quick_intelligence_suite(
                 **inputs,
                 max_new_tokens=max_new_tokens,
                 do_sample=False,
+                eos_token_id=eos_id,
                 pad_token_id=pad_id,
                 streamer=streamer,
             )

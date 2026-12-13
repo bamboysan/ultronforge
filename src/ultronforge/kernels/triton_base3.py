@@ -69,27 +69,30 @@ if HAS_TRITON:
     @triton.jit
     def _base3_batched_experts_triton_kernel(
         x_ptr,          # (1, N) if SHARED_X else (K, N)
-        packed_ptr,     # (K, PACKED_STRIDE) uint8
-        scale_ptr,      # (K, SCALE_STRIDE) float16
+        packed_ptr,     # (E, PACKED_STRIDE) uint8 (or (K, PACKED_STRIDE) if USE_EXPERT_IDS=False)
+        scale_ptr,      # (E, SCALE_STRIDE) float16
+        expert_ids_ptr, # (K,) int64 expert indices into dim-0 of packed_ptr/scale_ptr
         out_ptr,        # (K, M) float32
         K,
         PACKED_STRIDE,
         SCALE_STRIDE,
         SHARED_X: tl.constexpr,
+        USE_EXPERT_IDS: tl.constexpr,
         M: tl.constexpr,
         N: tl.constexpr,
         GROUP_SIZE: tl.constexpr,
         BLOCK_N: tl.constexpr,
     ):
-        """Fused K-expert Base-3 GEMV: computes all K active experts in ONE single GPU grid (M, K)!"""
+        """Zero-copy Fused K-expert Base-3 GEMV: indexes directly into full (E, P) banks in 1 GPU grid (M, K)!"""
         pid_m = tl.program_id(0)
         pid_k = tl.program_id(1)
         if pid_m >= M or pid_k >= K:
             return
 
         x_row = 0 if SHARED_X else pid_k
-        p_base = pid_k * PACKED_STRIDE
-        s_base = pid_k * SCALE_STRIDE
+        e_row = tl.load(expert_ids_ptr + pid_k).to(tl.int64) if USE_EXPERT_IDS else pid_k.to(tl.int64)
+        p_base = e_row * PACKED_STRIDE
+        s_base = e_row * SCALE_STRIDE
         acc = tl.zeros((BLOCK_N,), dtype=tl.float32)
         base_el = pid_m * N
         for n_start in range(0, N, BLOCK_N):
@@ -194,42 +197,45 @@ def base3_batched_experts_gemv(
     group_size: int,
     *,
     shared_x: bool = False,
+    expert_ids: Optional[Any] = None,
     lut: Optional[Any] = None,
 ) -> Any:
-    """Compute all K active experts' Base-3 GEMV `(K, M)` in a single GPU Triton kernel launch!
+    """Zero-copy K-expert Base-3 GEMV `(K, M)` in a single GPU Triton kernel launch!
 
-    Args:
-        x_rot: `(1, N)` when `shared_x=True` (e.g. gate_up_proj), or `(K, N)` when `shared_x=False` (down_proj).
-        planes_packed_k: list of `(K, packed_len)` uint8 tensors (one per plane).
-        planes_scale_k: list of `(K, num_groups)` fp16 tensors (one per plane).
+    When `expert_ids` `(K,)` is supplied, `planes_packed_k` / `planes_scale_k` may be the full `(E, P)` bank tensors
+    directly — eliminating 250+ MB/token of intermediate expert-slice HBM copies!
     """
     import torch
     import torch.nn.functional as F
 
-    k_cnt = int(planes_packed_k[0].shape[0]) if planes_packed_k else int(x_rot.shape[0])
+    use_eids = expert_ids is not None
+    k_cnt = int(expert_ids.shape[0]) if use_eids else (int(planes_packed_k[0].shape[0]) if planes_packed_k else int(x_rot.shape[0]))
     if not planes_packed_k:
         return torch.zeros((k_cnt, out_features), dtype=x_rot.dtype, device=x_rot.device)
 
     n = int(x_rot.shape[1])
     if HAS_TRITON and x_rot.is_cuda:
         x_c = x_rot.contiguous()
+        e_c = expert_ids.to(torch.int64).contiguous() if use_eids else torch.empty(1, dtype=torch.int64, device=x_rot.device)
         out_acc = torch.zeros((k_cnt, out_features), dtype=torch.float32, device=x_rot.device)
         block_n = min(1024, 1 << max(6, (n - 1).bit_length()))
         grid = (out_features, k_cnt)
         g_clamped = min(group_size, max(1, out_features * n))
         for packed_k, scales_k in zip(planes_packed_k, planes_scale_k):
-            p_c = packed_k.contiguous()
-            s_c = scales_k.contiguous()
+            p_c = packed_k if packed_k.is_contiguous() else packed_k.contiguous()
+            s_c = scales_k if scales_k.is_contiguous() else scales_k.contiguous()
             out_p = torch.empty((k_cnt, out_features), dtype=torch.float32, device=x_rot.device)
             _base3_batched_experts_triton_kernel[grid](
                 x_c,
                 p_c,
                 s_c,
+                e_c,
                 out_p,
                 k_cnt,
                 int(p_c.shape[1]),
                 int(s_c.shape[1]),
                 SHARED_X=shared_x,
+                USE_EXPERT_IDS=use_eids,
                 M=out_features,
                 N=n,
                 GROUP_SIZE=g_clamped,
@@ -249,10 +255,12 @@ def base3_batched_experts_gemv(
     num_g = (orig_len + pad) // g
     acc_w = torch.zeros((k_cnt, num_g, g), dtype=torch.float32, device=dev)
     for packed_k, scales_k in zip(planes_packed_k, planes_scale_k):
-        trits = lut[packed_k.to(torch.long)].reshape(k_cnt, -1)[:, :orig_len]
+        pk_sel = packed_k[expert_ids] if use_eids else packed_k
+        sk_sel = scales_k[expert_ids] if use_eids else scales_k
+        trits = lut[pk_sel.to(torch.long)].reshape(k_cnt, -1)[:, :orig_len]
         if pad:
             trits = F.pad(trits, (0, pad))
-        acc_w = acc_w + trits.reshape(k_cnt, num_g, g) * scales_k.float().unsqueeze(2)
+        acc_w = acc_w + trits.reshape(k_cnt, num_g, g) * sk_sel.float().unsqueeze(2)
     w_k = acc_w.reshape(k_cnt, -1)[:, :orig_len].reshape(k_cnt, out_features, n)
     if shared_x:
         return torch.einsum("n,kmn->km", x_rot[0].float(), w_k).to(x_rot.dtype)

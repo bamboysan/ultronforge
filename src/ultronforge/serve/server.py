@@ -292,14 +292,32 @@ def build_torch_backend(
 
     cuda_dev = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
     dev = cuda_dev or next((p.device for p in model.parameters() if p.device.type != "meta"), torch.device("cpu"))
-    eos = tokenizer.eos_token_id
+    gen_eos = getattr(getattr(model, "generation_config", None), "eos_token_id", None)
+    eos = gen_eos if gen_eos is not None else tokenizer.eos_token_id
     pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else (eos[0] if isinstance(eos, list) else eos)
 
     def _prepare_inputs(messages: list[dict[str, str]]) -> tuple[dict[str, Any], int]:
-        if hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
-            prompt_text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        else:
-            prompt_text = "\n".join(f"{m['role'].capitalize()}: {m['content']}" for m in messages) + "\nAssistant:"
+        prompt_text = None
+        if hasattr(tokenizer, "apply_chat_template"):
+            try:
+                cand = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+                if isinstance(cand, str) and cand.strip():
+                    prompt_text = cand
+            except Exception:
+                pass
+        if not prompt_text:
+            eos_tok = str(getattr(tokenizer, "eos_token", "") or "")
+            added = getattr(tokenizer, "added_tokens_encoder", None) or {}
+            if eos_tok == "<|im_end|>" or "<|im_start|>" in added:
+                parts = []
+                if not messages or messages[0].get("role") != "system":
+                    parts.append("<|im_start|>system\nYou are a helpful assistant.<|im_end|>")
+                for m in messages:
+                    parts.append(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>")
+                parts.append("<|im_start|>assistant\n")
+                prompt_text = "\n".join(parts)
+            else:
+                prompt_text = "\n".join(f"{m['role'].capitalize()}: {m['content']}" for m in messages) + "\nAssistant:"
         inp = tokenizer(prompt_text, return_tensors="pt")
         inp.pop("token_type_ids", None)
         prompt_len = int(inp["input_ids"].shape[1])
@@ -311,6 +329,7 @@ def build_torch_backend(
         gen_kwargs: dict[str, Any] = {
             "max_new_tokens": max_tokens,
             "do_sample": do_sample,
+            "eos_token_id": eos,
             "pad_token_id": pad_id,
         }
         if do_sample:
@@ -330,6 +349,7 @@ def build_torch_backend(
             **inp,
             "max_new_tokens": max_tokens,
             "do_sample": do_sample,
+            "eos_token_id": eos,
             "pad_token_id": pad_id,
             "streamer": streamer,
         }
