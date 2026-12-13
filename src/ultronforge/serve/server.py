@@ -486,8 +486,9 @@ def _ensure_cloudflared() -> Path:
         fname = "cloudflared"
         url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64" if ("aarch64" in arch or "arm64" in arch) else "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
     target = bin_dir / fname
-    if not target.exists():
+    if not target.exists() or target.stat().st_size < 1_000_000:
         print(f"[Tunnel] Downloading cloudflared -> {target}...", flush=True)
+        tmp_dl = bin_dir / f".{fname}.ultron.tmp"
         if url.endswith(".tgz"):
             tgz_path = bin_dir / "cloudflared.tgz"
             urllib.request.urlretrieve(url, str(tgz_path))
@@ -497,41 +498,73 @@ def _ensure_cloudflared() -> Path:
                     raise RuntimeError("cloudflared binary not found inside macOS archive.")
                 src_f = tf.extractfile(member)
                 assert src_f is not None
-                target.write_bytes(src_f.read())
+                tmp_dl.write_bytes(src_f.read())
             tgz_path.unlink(missing_ok=True)
         else:
-            urllib.request.urlretrieve(url, str(target))
+            urllib.request.urlretrieve(url, str(tmp_dl))
         if sys_name != "windows":
-            target.chmod(target.stat().st_mode | stat.S_IEXEC)
+            tmp_dl.chmod(tmp_dl.stat().st_mode | stat.S_IEXEC)
+        os.replace(str(tmp_dl), str(target))
     return target
 
 
-def launch_tunnel_subprocess(port: int, *, timeout_sec: float = 25.0) -> tuple[subprocess.Popen[str], Optional[str]]:
-    """Launch a free zero-signup Cloudflare Quick Tunnel pointing to http://127.0.0.1:<port>."""
+def launch_tunnel_subprocess(port: int, *, timeout_sec: float = 35.0) -> tuple[subprocess.Popen[str], Optional[str]]:
+    """Launch a free zero-signup Cloudflare Quick Tunnel pointing to http://127.0.0.1:<port>.
+
+    Uses `--protocol http2` first (avoids Cloud/Colab UDP/QUIC firewalls), drains stdout on a daemon thread
+    so the pipe never deadlocks, and falls back to default auto-protocol if needed.
+    """
     cf_bin = _ensure_cloudflared()
-    proc = subprocess.Popen(
-        [str(cf_bin), "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
     url_re = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
-    public_url: Optional[str] = None
-    deadline = time.time() + timeout_sec
-    assert proc.stdout is not None
-    while time.time() < deadline:
-        line = proc.stdout.readline()
-        if not line:
+
+    def _spawn(extra_args: list[str], wait_s: float) -> tuple[subprocess.Popen[str], Optional[str], list[str]]:
+        cmd = [str(cf_bin), "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate", *extra_args]
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        found: dict[str, Optional[str]] = {"url": None}
+        found_ev = threading.Event()
+        tail_logs: list[str] = []
+
+        def _drain() -> None:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                s = line.strip()
+                if s:
+                    tail_logs.append(s)
+                    if len(tail_logs) > 12:
+                        tail_logs.pop(0)
+                if found["url"] is None:
+                    m = url_re.search(line)
+                    if m:
+                        found["url"] = m.group(0)
+                        found_ev.set()
+
+        t = threading.Thread(target=_drain, daemon=True)
+        t.start()
+        deadline = time.time() + wait_s
+        while time.time() < deadline:
+            if found_ev.wait(timeout=0.25):
+                break
             if proc.poll() is not None:
                 break
-            time.sleep(0.1)
-            continue
-        m = url_re.search(line)
-        if m:
-            public_url = m.group(0)
-            break
-    return proc, public_url
+        return proc, found["url"], tail_logs
+
+    proc, pub_url, logs = _spawn(["--protocol", "http2"], min(timeout_sec, 25.0))
+    if pub_url:
+        return proc, pub_url
+
+    # Retry once with default protocol if http2 exited or timed out
+    if proc.poll() is None:
+        proc.terminate()
+    proc2, pub_url2, logs2 = _spawn([], max(15.0, timeout_sec - 15.0))
+    if not pub_url2 and (logs2 or logs):
+        print(f"[Tunnel] Last cloudflared output: {' | '.join((logs2 or logs)[-3:])}", flush=True)
+    return proc2, pub_url2
 
 
 def _find_gguf_file(model_path_or_repo: str | Path) -> Optional[Path]:
@@ -622,10 +655,43 @@ def serve_model(
                 hf_token=hf_token,
             )
             api_app = create_openai_app(backend, api_key=api_key)
+            print(f"[Serve] Starting OpenAI & Ollama-Compatible API on http://{host}:{port} (model={backend.model_id})", flush=True)
+
+            # Run uvicorn inside a dedicated worker thread with its own event loop so it works
+            # seamlessly inside Google Colab / Jupyter notebooks (where an asyncio loop is already running!)
+            uv_cfg = uvicorn.Config(api_app, host=host, port=port, log_level="info")
+            uv_srv = uvicorn.Server(uv_cfg)
+            uv_srv.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+            srv_err: list[BaseException] = []
+
+            def _run_uvicorn() -> None:
+                try:
+                    uv_srv.run()
+                except BaseException as exc:
+                    srv_err.append(exc)
+
+            srv_thread = threading.Thread(target=_run_uvicorn, daemon=True)
+            srv_thread.start()
+
+            # Wait until HTTP port is bound & listening BEFORE opening Cloudflare tunnel!
+            wait_deadline = time.time() + 15.0
+            while not uv_srv.started and srv_thread.is_alive() and time.time() < wait_deadline:
+                time.sleep(0.1)
+            if srv_err:
+                raise srv_err[0]
+
             if tunnel:
                 tunnel_proc = _start_and_announce_tunnel(port, api_key)
-            print(f"[Serve] Starting OpenAI & Ollama-Compatible API on http://{host}:{port} (model={backend.model_id})", flush=True)
-            uvicorn.run(api_app, host=host, port=port, log_level="info")
+
+            print("[Serve] Server is LIVE! Press Stop (or Ctrl+C) to shut down cleanly.", flush=True)
+            try:
+                while srv_thread.is_alive():
+                    srv_thread.join(timeout=0.5)
+            except KeyboardInterrupt:
+                print("\n[Serve] Shutting down server & tunnel...", flush=True)
+            finally:
+                uv_srv.should_exit = True
+                srv_thread.join(timeout=5.0)
     finally:
         if tunnel_proc is not None and tunnel_proc.poll() is None:
             tunnel_proc.terminate()
