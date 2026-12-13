@@ -119,4 +119,28 @@ def test_global_open_source_cleanliness_and_runner_v05_guards() -> None:
     stream_src = (root / "src" / "ultronforge" / "compress" / "ultron_x_stream_pt.py").read_text(encoding="utf-8")
     ast.parse(stream_src)
     assert "_spectral_leverage_salience_pt" in stream_src
+    assert "adaptive_fidelity_floor" in stream_src
     assert "math.gcd(" in stream_src
+
+
+def test_commercial_studio_ui_and_svg_brand_assets() -> None:
+    from ultronforge.web.app import app as studio_app
+
+    client = TestClient(studio_app)
+    r_idx = client.get("/")
+    assert r_idx.status_code == 200
+    assert "UltronForge Studio" in r_idx.text
+    assert "/static/logo.svg" in r_idx.text
+    assert "/static/favicon.svg" in r_idx.text
+
+    r_logo = client.get("/static/logo.svg")
+    assert r_logo.status_code == 200 and "<svg" in r_logo.text
+
+    r_fav = client.get("/static/favicon.svg")
+    assert r_fav.status_code == 200 and "<svg" in r_fav.text
+
+    root = Path(__file__).resolve().parents[1]
+    assert (root / "docs" / "assets" / "banner.svg").exists()
+    assert (root / "docs" / "assets" / "logo.svg").exists()
+    assert (root / ".github" / "workflows" / "ci.yml").exists()
+

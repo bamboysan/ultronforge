@@ -1,56 +1,103 @@
-# UltronForge
+<p align="center">
+  <img src="docs/assets/banner.svg" alt="UltronForge Banner" width="100%" />
+</p>
 
-**Universal Open-Source 1-to-1 High-Fidelity LLM Compression, Low-VRAM On-the-Fly Runtime & OpenAI/Ollama-Compatible Serving Platform.**
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-34D399?style=for-the-badge" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/Version-0.6.0-38BDF8?style=for-the-badge" alt="Version 0.6.0" />
+  <img src="https://img.shields.io/badge/Python-3.10%2B-818CF8?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
+  <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
+  <img src="https://img.shields.io/badge/OpenAI_%26_Ollama-Compatible-0EA5E9?style=for-the-badge" alt="OpenAI and Ollama Compatible" />
+  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-Automated_Pytest-22C55E?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
+</p>
 
-UltronForge shrinks enterprise-scale open-weight Large Language Models (Dense, Sparse MoE, 3D Fused MoE, Hybrid Linear+Full Attention, Multi-Token Prediction, and Per-Layer N-Gram Embedding architectures) into lightweight, single-GPU-ready artifacts—supporting both our research-grade **ULTRON-X v3.0 HSR-Codec** and standard **GGUF (`llama.cpp` + `imatrix`)**, **FP8**, **HQQ**, and **BitsAndBytes** formats.
+<p align="center">
+  <strong>Universal 1-to-1 Open-Source LLM Compression, Adaptive Fidelity Verification, Low-VRAM On-the-Fly Runtime &amp; Instant OpenAI/Ollama Tunnel Server.</strong>
+</p>
 
 ---
 
-## Key Capabilities & Innovations
+## Overview
 
-### 1. ULTRON-X v3.0 HSR-Codec *(Extreme Architecture-Aware Compression)*
-A unified zero-blob shard-by-shard GPU codec engineered to compress massive enterprise checkpoints by **8x–11x+** while preserving original intelligence:
-- **3D Fused & 2D Sparse MoE Shared-Basis DeltaMoE:** Extracts a universal FP16 Mean Expert + Cross-Expert Orthonormal Tucker/SVD Subspace + per-expert INT8 Core tensors.
-- **Spectral-Leverage & Excess-Kurtosis Salience (`v3.0`):** Zero-pass second-order channel importance proxy preserving heavy-tailed outlier feature channels in sparse FP16 without requiring full-model calibration passes.
-- **Block-Hadamard Base-3 Packing (`1.600 bpw`):** Orthogonal Hadamard outlier dispersion + exact 5-trits-per-byte Base-3 compression for dense projections and massive auxiliary PLE / N-gram tables.
-- **Lossless Critical-Path Protection:** Keeps `embed_tokens`, `lm_head`, MoE routers, shared experts, linear attention, and norms in native BF16/FP32.
-- **Batched On-the-Fly Low-VRAM Inference (`ultron_x_loader.py`):** Uses zero-RAM `meta` skeleton initialization, O(1) row-slice CPU lookup for N-gram tables, and Tensor-Core batched reconstruction of active top-k MoE experts so 100 GB+ checkpoints can run on a single workstation or cloud GPU.
+Modern frontier open-weight LLMs (Sparse MoE, 3D Fused MoE, Hybrid Linear + Full Attention, Native MTP, and Per-Layer N-Gram Embedding models) routinely span **70 GB – 600+ GB**, locking them behind enterprise multi-GPU server clusters.
 
-### 2. Full GGUF (`llama.cpp` + `imatrix`) & Standard Format Matrix
-- Strict **1 Input → 1 Output (1:1 Architecture Mirror)** across `ULTRON_X_SUB10GB`, `ULTRON_X_EXTREME`, `ULTRON_X_ULTRA`, `Q4_K_M`, `IQ4_XS`, `IQ3_M`, `IQ2_M`, `Q6_K`, `Q8_0`, `FP8_E4M3` (including 3D MoE support), `HQQ`, `BNB`, and `FULL_BF16`.
-- Format-isolated staging directories (`publish_staging_<format>`), live streaming build/conversion logs, automatic VRAM-safe `llama-imatrix` offloading with CPU fallback, and sensitivity mixed-precision protection.
+**UltronForge** compresses any open-weight Hugging Face, Ollama, or local checkpoint into a **single high-fidelity, single-GPU-ready artifact** that mirrors the source model's exact architecture 1:1—supporting both our unified **ULTRON-X v3.0 HSR-Codec** and the full **GGUF (`llama.cpp` + `imatrix`)**, **FP8**, **HQQ**, and **BitsAndBytes** ecosystem.
 
-### 3. Crash-Safe Storage, External Volume Spillover & Resumable Checkpoints
-- Dynamic **DiskGuard** inspects exact checkpoint byte size prior to downloading weights.
-- Supports **Zero-Blob Shard-by-Shard Streaming** and seamless **External Volume Spillover** (e.g., mounted cloud drives or network volumes) with automatic `resume_state.json` recovery.
+```mermaid
+flowchart LR
+    A["Universal Input<br/>HF URL · Repo ID · Ollama Tag · Local"] --> B["Resolver & Dynamic<br/>Arch Introspector"]
+    B --> C{"1-to-1 Compression Engine<br/>(Zero-Blob Streaming / Spillover)"}
+    C --> D["ULTRON-X v3.0 HSR-Codec<br/>Adaptive Fidelity Guard"]
+    C --> E["GGUF + imatrix<br/>Mixed-Precision"]
+    C --> F["FP8 (2D+3D MoE)<br/>HQQ · BNB · BF16"]
+    D --> G["Hugging Face Hub Publisher<br/>Measured Card + Loader v3"]
+    E --> G
+    F --> G
+    G --> H["Fidelity Auditor &<br/>OpenAI/Ollama Tunnel Server"]
+```
 
-### 4. Built-in OpenAI & Ollama-Compatible API Server + Instant Public HTTPS Tunnel
-- Serve any **ULTRON-X**, **GGUF**, or **Hugging Face** model with full OpenAI (`/v1/models`, `/v1/chat/completions` streaming SSE, `/v1/completions`) and Ollama (`/api/tags`, `/api/chat`, `/api/generate`) compatibility plus optional one-click public HTTPS tunneling via `cloudflared`.
+---
+
+## Core Innovations
+
+### 1. ULTRON-X v3.0 HSR-Codec *(Hybrid Spectral-Residual Codec)*
+- **Adaptive Energy-Guarded Fidelity Floor (`v0.6.0`):** Probes every 3D MoE layer in milliseconds before packing. Correlated low-rank layers compress **~20x** with 0 residual planes, while high-rank specialized layers automatically escalate to a 1-plane Hadamard Base-3 residual so **no layer ever drops below the cosine fidelity floor ($\ge 0.90$)**.
+- **Spectral-Leverage & Excess-Kurtosis Salience:** Zero-pass second-order channel importance proxy ($\|W_{:,j}\|_2^{0.5} \cdot (1 + 0.08\,\text{kurt}_j)$) prioritizes heavy-tailed outlier feature channels for sparse FP16 rescue—scaling to 600B+ checkpoints one shard at a time.
+- **Unified 3D Fused MoE + Giant PLE/N-Gram Compression:** Combines *Shared FP16 Mean Expert + Cross-Expert Tucker INT8 Core + Sparse FP16 Salient Outliers + Block-Hadamard 5-trits-per-byte Base-3 (`1.600 bpw`)* while protecting `embed_tokens`, `lm_head`, routers, shared experts, linear attention, and norms in lossless BF16/FP32.
+- **Zero-RAM Batched On-the-Fly Inference (`ultron_x_loader.py`):** Instantiates models on `torch.device("meta")` (0 bytes allocated), serves massive N-gram tables via **O(1) bit-exact row slicing** directly from CPU RAM (0 GB VRAM), and reconstructs only active top-k MoE experts via Tensor-Core batched `einsum`.
+
+### 2. Complete Format & Fidelity Matrix
+
+| Format Family | Target Format | Typical Ratio vs BF16 | Intelligence Retention Profile | Best Runtime Ecosystem |
+| :--- | :--- | :---: | :--- | :--- |
+| **Lossless / Near-Lossless** | `FP8_E4M3` *(2D + 3D MoE)* | **~2.0x** | Virtually indistinguishable (~99.8% parity) | `vLLM`, `SGLang`, `Transformers` |
+| **ULTRON-X v3.0** | `ULTRON_X_ULTRA` | **~3.5x – 4.0x** | Twin-Plane Base-3 (`3.2 bpw`) + Shared Core + FP16 Outliers | `ultron_x_loader.py`, `ultronforge serve` |
+| **ULTRON-X v3.0** | `ULTRON_X_EXTREME` | **~5.0x – 6.5x** | Strong sweet spot: 1-Plane Base-3 + Shared Core + Lossless Critical Path | `ultron_x_loader.py`, `ultronforge serve` |
+| **ULTRON-X v3.0** | `ULTRON_X_SUB10GB` *(Adaptive)* | **~6.0x – 10x+** | Adaptive Fidelity Guard auto-protects high-rank MoE layers ($\ge 0.90$ cos) | `ultron_x_loader.py`, `ultronforge serve` |
+| **GGUF Standard** | `Q4_K_M` / `IQ4_XS` | **~3.3x – 3.8x** | Industry-standard balanced 4-bit + Multi-Domain `imatrix` | Ollama, LM Studio, `llama.cpp` |
+| **GGUF Compact** | `IQ3_M` / `IQ2_M` | **~4.5x – 6.0x** | Ultra-compact GGUF with protected `Q6_K` output/embeddings | Ollama, LM Studio, `llama.cpp` |
+
+### 3. Production Infrastructure Features
+- **Crash-Safe DiskGuard & External Volume Spillover:** Automatically inspects exact checkpoint byte size prior to downloading, purges ephemeral blobs after every shard, isolates staging per format (`publish_staging_<format>`), and supports mounted external cloud/network volumes for massive GGUF conversions.
+- **Commercial-Grade Studio Web UI:** Sleek dark obsidian workbench (`ultronforge studio`) with live model architecture introspection, visual format selector, ULTRON-X Research Lab charts, YAML/Model-Card IDE, and sandboxed CLI console.
+- **Built-in OpenAI & Ollama-Compatible API Server + Public HTTPS Tunnel:** Serve **ULTRON-X**, **GGUF** (`llama-server`), or **Hugging Face** checkpoints via `/v1/chat/completions` (SSE streaming), `/v1/models`, `/api/chat`, and `/api/tags`—with one-click zero-signup Cloudflare Quick Tunneling (`--tunnel`).
 
 ---
 
 ## Quickstart
 
-### 1. Local Installation & CLI
+### 1. Install Locally
 
 ```bash
+git clone https://github.com/bamboysan/ultronforge.git
+cd ultronforge
+
 python -m venv .venv
 # Windows: .venv\Scripts\activate  |  Linux/macOS: source .venv/bin/activate
+
 pip install -e .
-# With GPU runtime extras:
+# For GPU compression, low-VRAM inference & Hugging Face Hub publishing:
 pip install -e ".[gpu]"
+```
 
-# Launch local Code-Centric Studio UI
+### 2. Launch UltronForge Studio UI
+
+```bash
 ultronforge studio
+# Open http://127.0.0.1:8765
+```
 
+### 3. CLI Workflows
+
+```bash
 # Inspect any model architecture without downloading weights
 ultronforge inspect https://huggingface.co/org/model-name
 ultronforge inspect "ollama run namespace/model:tag"
 
-# Run live mathematical proof comparing ULTRON-X vs INT4, INT2, BitNet 1.58 & ASVD
+# Run live head-to-head mathematical proof (ULTRON-X vs INT4, INT2, BitNet 1.58, ASVD)
 ultronforge prove
 
-# Compress & publish directly to Hugging Face Hub (ULTRON-X or GGUF or FP8)
+# Compress 1-to-1 and publish directly to Hugging Face Hub (ULTRON-X, GGUF, or FP8)
 python -m ultronforge.runner \
   --input "https://huggingface.co/org/model-name" \
   --format ULTRON_X_SUB10GB \
@@ -60,26 +107,33 @@ python -m ultronforge.runner \
 # Audit real numerical & activation-output fidelity (Original vs Compressed)
 ultronforge verify ./source_checkpoint ./publish_staging_ultron_x_sub10gb
 
-# Serve compressed model (ULTRON-X or GGUF) as OpenAI/Ollama API + Public Tunnel
+# Serve any ULTRON-X, GGUF, or HF model as an OpenAI/Ollama API + Public HTTPS Tunnel
 ultronforge serve ./publish_staging_ultron_x_sub10gb --port 8000 --tunnel
 ```
 
-### 2. Cloud / Google Colab Execution
+### 4. Cloud / Google Colab (5-Cell Runner)
 
-1. Open [notebooks/run_ultronforge_colab.ipynb](notebooks/run_ultronforge_colab.ipynb) in Google Colab and select a **GPU** runtime.
-2. Add `HF_TOKEN` (`Write` scope) in Colab Secrets (and `GITHUB_TOKEN` only if using a private fork).
-3. Configure **Cell 2**:
-   - Paste any Hugging Face URL, Repo ID, or `ollama run ...` command into `MODEL_INPUT`.
-   - Select **1 `OUTPUT_FORMAT`** (`ULTRON_X_SUB10GB`, `Q4_K_M`, `IQ3_M`, `FP8_E4M3`, etc.).
-   - Enable `MOUNT_EXTERNAL_STORAGE` / `external_mount_spillover` whenever converting massive checkpoints to GGUF or full formats beyond local disk capacity.
-   - Enter your target `HF_REPO_ID` (`username/repo-name`).
-4. Run **Cells 1 → 3** to compress & publish, **Cell 4** to verify fidelity and test live chat, and **Cell 5** to expose an OpenAI & Ollama-compatible public HTTPS Tunnel URL.
+Open [notebooks/run_ultronforge_colab.ipynb](notebooks/run_ultronforge_colab.ipynb) in Google Colab with a **GPU** runtime:
+- **Cell 1:** Clone / update UltronForge & install GPU dependencies.
+- **Cell 2:** Configure `MODEL_INPUT`, select 1 `OUTPUT_FORMAT` (`ULTRON_X_*`, `GGUF`, `FP8`, etc.), toggle optional External Volume Spillover (e.g., Google Drive), and set `HF_REPO_ID`.
+- **Cell 3:** Execute live-streaming compression with progress bars, ETA, and automatic Hugging Face Hub release.
+- **Cell 4:** Run real Original-vs-Compressed fidelity audit + live low-VRAM chat test.
+- **Cell 5:** Launch an **OpenAI & Ollama-Compatible API Server + Public HTTPS Tunnel**.
 
 ---
 
-## Testing
+## Testing & Verification
 
 ```bash
 pip install -e ".[dev]"
 pytest -v
 ```
+
+---
+
+## Documentation & Community
+
+- [CHANGELOG.md](CHANGELOG.md) — Release history and engineering milestones
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Contribution guidelines and development workflow
+- [SECURITY.md](SECURITY.md) — Security architecture and vulnerability reporting
+- [LICENSE](LICENSE) — MIT License

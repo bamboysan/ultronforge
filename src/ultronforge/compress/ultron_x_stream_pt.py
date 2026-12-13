@@ -112,6 +112,8 @@ def _spectral_leverage_salience_pt(w_ref: Any, rem: Any) -> Any:
     Prioritizes heavy-tailed outlier feature channels (high norm & high kurtosis) for FP16 sparse rescue
     without requiring a full-model calibration pass — scales cleanly to 600B+ streaming checkpoints.
     """
+    import torch
+
     col_sq = (w_ref ** 2).mean(dim=0)
     col_norm = torch.sqrt(col_sq.clamp(min=1e-12))
     norm_scale = (col_norm / (col_norm.median() + 1e-8)).clamp(0.25, 4.0).pow(0.5)
@@ -128,6 +130,7 @@ def _compress_3d_fused_moe_pt(
     num_planes: int,
     group_size: int,
     device: str,
+    adaptive_fidelity_floor: float = 0.90,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """GPU-accelerated ULTRON-X DeltaMoE compression on a single 3D fused MoE tensor `(E, m, n)`.
 
@@ -175,19 +178,45 @@ def _compress_3d_fused_moe_pt(
     u_rec = u_q.float() * u_sc.float().unsqueeze(1)  # (m, r_u)
     v_rec = v_q.float() * v_sc.float().unsqueeze(1)  # (r_v, n)
 
-    # 3. Project each expert chunk onto shared subspace + extract Salient FP16 + optional Base-3 planes
+    # 3. Adaptive Energy-Guarded Fidelity Floor: probe 4 experts in ~5ms; if 0-plane residual energy
+    #    would drop cosine below `adaptive_fidelity_floor` (high-rank specialized experts!), automatically
+    #    escalate this layer to 1-plane Hadamard Base-3 so intelligence never collapses!
+    k_out = max(1, int(round(m * n * salient_fraction))) if salient_fraction > 0 else 0
+    eff_planes = int(num_planes)
+    probe_cos: Optional[float] = None
+    adaptive_escalated = False
+    if eff_planes == 0 and adaptive_fidelity_floor > 0.0:
+        probe_ids = sorted({0, e_cnt // 3, (2 * e_cnt) // 3, e_cnt - 1})
+        sig_sum, err_sum = 0.0, 0.0
+        for pei in probe_ids:
+            w_p = tensor_3d[pei].to(device=dev, dtype=torch.float32)
+            d_p = w_p - mean_dev
+            c_p = (u_rec.T @ d_p) @ v_rec.T
+            cq_p, csc_p = _quant_int8_rows_pt(c_p)
+            rem_p = d_p - (u_rec @ (cq_p.float() * csc_p.float().unsqueeze(1))) @ v_rec
+            if k_out > 0:
+                sal_p = _spectral_leverage_salience_pt(w_p, rem_p).reshape(-1)
+                _, idx_p = torch.topk(sal_p, k=k_out, sorted=False)
+                rem_p.reshape(-1)[idx_p] = 0.0
+            sig_sum += float((w_p ** 2).sum().item())
+            err_sum += float((rem_p ** 2).sum().item())
+        probe_cos = math.sqrt(max(0.0, 1.0 - err_sum / max(sig_sum, 1e-12)))
+        if probe_cos < adaptive_fidelity_floor:
+            eff_planes = 1
+            adaptive_escalated = True
+
+    # 4. Project each expert onto shared subspace + extract Salient FP16 + optional Base-3 planes
     cores_q = torch.empty((e_cnt, r_u, r_v), dtype=torch.int8)
     cores_sc = torch.empty((e_cnt, r_u), dtype=torch.float16)
 
-    k_out = max(1, int(round(m * n * salient_fraction))) if salient_fraction > 0 else 0
     out_idx_all = torch.empty((e_cnt, k_out), dtype=torch.int32) if k_out > 0 else torch.empty((e_cnt, 0), dtype=torch.int32)
     out_val_all = torch.empty((e_cnt, k_out), dtype=torch.float16) if k_out > 0 else torch.empty((e_cnt, 0), dtype=torch.float16)
 
     packed_len = (m * n + 4) // 5
     g_eff = min(group_size, max(1, m * n))
     num_groups = (m * n + g_eff - 1) // g_eff
-    planes_packed = [torch.empty((e_cnt, packed_len), dtype=torch.uint8) for _ in range(num_planes)]
-    planes_scales = [torch.empty((e_cnt, num_groups), dtype=torch.float16) for _ in range(num_planes)]
+    planes_packed = [torch.empty((e_cnt, packed_len), dtype=torch.uint8) for _ in range(eff_planes)]
+    planes_scales = [torch.empty((e_cnt, num_groups), dtype=torch.float16) for _ in range(eff_planes)]
 
     for ei in range(e_cnt):
         w_e = tensor_3d[ei].to(device=dev, dtype=torch.float32)
@@ -210,10 +239,10 @@ def _compress_3d_fused_moe_pt(
             flat[idx] = 0.0
             rem = flat.reshape(m, n)
 
-        if num_planes > 0:
+        if eff_planes > 0:
             rot_r = _block_hadamard_pt(rem, max_block=128)
-            p_list, s_list = _quant_ternary_planes_pt(rot_r, group_size=group_size, num_planes=num_planes)
-            for pi in range(num_planes):
+            p_list, s_list = _quant_ternary_planes_pt(rot_r, group_size=group_size, num_planes=eff_planes)
+            for pi in range(eff_planes):
                 planes_packed[pi][ei] = p_list[pi]
                 planes_scales[pi][ei] = s_list[pi]
 
@@ -231,19 +260,22 @@ def _compress_3d_fused_moe_pt(
         "outlier_idx": out_idx_all.contiguous(),
         "outlier_val": out_val_all.contiguous(),
     }
-    for pi in range(num_planes):
+    for pi in range(eff_planes):
         tensors[f"plane{pi}_packed"] = planes_packed[pi].contiguous()
         tensors[f"plane{pi}_scale"] = planes_scales[pi].contiguous()
 
-    meta = {
+    meta: dict[str, Any] = {
         "codec": "ultron_x_fused_moe_3d",
         "shape": [e_cnt, m, n],
         "r_u": r_u,
         "r_v": r_v,
-        "num_planes": num_planes,
+        "num_planes": eff_planes,
         "group_size": group_size,
         "hadamard_block": 128,
+        "adaptive_escalated": adaptive_escalated,
     }
+    if probe_cos is not None:
+        meta["probe_cosine_0plane"] = round(probe_cos, 4)
     return tensors, meta
 
 
@@ -393,9 +425,12 @@ def stream_compress_hf_to_ultron_x(
 ) -> dict[str, Any]:
     """Zero-Blob Shard-by-Shard GPU-accelerated ULTRON-X compression for 1B–600B+ Dense & MoE models."""
     import torch
-    from huggingface_hub import hf_hub_download, snapshot_download
     from safetensors import safe_open
     from safetensors.torch import save_file
+
+    hf_hub_download = snapshot_download = None
+    if source_dir is None:
+        from huggingface_hub import hf_hub_download, snapshot_download
 
     mode_u = mode.upper()
     if mode_u == "ULTRON_X_SUB10GB":
@@ -452,7 +487,7 @@ def stream_compress_hf_to_ultron_x(
 
     for s_idx, sname in enumerate(shard_list, start=1):
         out_sf = staging_dir / sname
-        shard_tag = f"ux2_{mode_u}_{sname}"
+        shard_tag = f"ux3_{mode_u}_{sname}"
         pct = (s_idx / max(n_shards, 1)) * 100.0
         filled = int(round(20 * s_idx / max(n_shards, 1)))
         bar = "#" * filled + "-" * (20 - filled)

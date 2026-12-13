@@ -3,954 +3,1169 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>UltronForge — Universal 1-to-1 High-Fidelity LLM Compression</title>
+  <title>UltronForge Studio — Universal Open-Source LLM Compression Platform</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #080a0f;
-      --bg-elev: #0f131b;
-      --bg-card: #131924;
-      --bg-input: #0a0d14;
-      --border: rgba(148, 163, 184, 0.14);
-      --border-hi: rgba(148, 163, 184, 0.28);
-      --text: #f1f5f9;
-      --text-2: #cbd5e1;
-      --muted: #64748b;
-      --blue: #3b82f6;
-      --cyan: #22d3ee;
-      --emerald: #10b981;
-      --amber: #f59e0b;
-      --rose: #f43f5e;
-      --violet: #8b5cf6;
-      --sans: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      --mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+      --bg-canvas: #060911;
+      --bg-sidebar: #090D18;
+      --bg-surface: #0D1321;
+      --bg-elevated: #121A2C;
+      --bg-input: #080C16;
+      --border: rgba(148, 163, 184, 0.13);
+      --border-strong: rgba(148, 163, 184, 0.24);
+      --text-primary: #F1F5F9;
+      --text-secondary: #94A3B8;
+      --text-muted: #64748B;
+      --cyan: #38BDF8;
+      --indigo: #818CF8;
+      --emerald: #34D399;
+      --amber: #FBBF24;
+      --rose: #FB7185;
+      --violet: #C084FC;
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --radius-lg: 16px;
+      --shadow-card: 0 12px 32px rgba(0, 0, 0, 0.35);
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
+
     * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; background: var(--bg-canvas); color: var(--text-primary); font-family: var(--font-sans); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
     body {
-      background:
-        radial-gradient(ellipse 65% 40% at 20% -5%, rgba(59,130,246,0.14), transparent 60%),
-        radial-gradient(ellipse 55% 35% at 85% 0%, rgba(34,211,238,0.10), transparent 55%),
-        var(--bg);
-      color: var(--text);
-      font-family: var(--sans);
-      font-size: 13.5px;
-      line-height: 1.5;
-      min-height: 100vh;
+      background-image:
+        radial-gradient(ellipse 60% 45% at 22% 0%, rgba(56, 189, 248, 0.08), transparent 65%),
+        radial-gradient(ellipse 50% 40% at 85% 10%, rgba(52, 211, 153, 0.06), transparent 60%);
+      overflow: hidden;
     }
 
-    /* NAV */
-    .nav {
-      position: sticky; top: 0; z-index: 50;
-      height: 54px; padding: 0 24px;
-      background: rgba(8, 10, 15, 0.82); backdrop-filter: blur(14px);
+    /* App Shell */
+    .shell { display: grid; grid-template-columns: 248px 1fr; height: 100vh; }
+
+    /* Sidebar */
+    .sidebar {
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 18px 14px;
+      gap: 18px;
+      user-select: none;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      padding: 4px 6px 10px;
       border-bottom: 1px solid var(--border);
-      display: flex; align-items: center; justify-content: space-between; gap: 14px;
     }
-    .brand { display: flex; align-items: center; gap: 10px; }
-    .logo {
-      width: 30px; height: 30px; border-radius: 8px;
-      background: linear-gradient(135deg, #2563eb, #06b6d4);
-      display: grid; place-items: center; font-family: var(--mono); font-weight: 800; font-size: 14px; color: #fff;
-      box-shadow: 0 0 24px rgba(37, 99, 235, 0.35);
-    }
-    .brand-title { font-weight: 700; font-size: 14.5px; letter-spacing: -0.01em; }
-    .brand-sub { font-size: 11px; color: var(--muted); font-family: var(--mono); }
-    .nav-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .pill {
-      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
-      font-family: var(--mono); font-size: 11px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-2);
-    }
-    .pill-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--emerald); }
-    .pill-gh { border-color: rgba(139,92,246,0.35); color: #c4b5fd; background: rgba(139,92,246,0.1); }
+    .brand img { width: 38px; height: 38px; border-radius: 10px; flex-shrink: 0; box-shadow: 0 0 20px rgba(56, 189, 248, 0.2); }
+    .brand-title { font-size: 16px; font-weight: 800; letter-spacing: -0.02em; background: linear-gradient(120deg, #F8FAFC, #BAE6FD 60%, #6EE7B7); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+    .brand-sub { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); display: flex; align-items: center; gap: 6px; margin-top: 1px; }
+    .ver-pill { background: rgba(56, 189, 248, 0.14); color: var(--cyan); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 99px; padding: 1px 6px; font-size: 10px; font-weight: 700; }
 
-    /* CONTAINER */
-    .container { max-width: 1440px; margin: 0 auto; padding: 20px 24px 48px; }
-
-    /* HERO MODEL BAR */
-    .hero {
-      background: linear-gradient(180deg, rgba(19,25,36,0.92), rgba(15,19,27,0.96));
-      border: 1px solid var(--border-hi); border-radius: 14px; padding: 18px 20px; margin-bottom: 18px;
-      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.35);
+    .nav-group-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.09em; color: var(--text-muted); padding: 0 10px; margin-bottom: 4px; }
+    .nav-list { display: flex; flex-direction: column; gap: 3px; }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 11px;
+      border-radius: var(--radius-sm);
+      color: var(--text-secondary);
+      font-weight: 500;
+      font-size: 13.5px;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: all 0.15s ease;
     }
-    .hero-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
-    .hero-top h1 { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
-    .hero-top span { font-size: 12px; color: var(--muted); }
-    .omni-row { display: flex; gap: 10px; align-items: center; }
-    .omni-input {
-      flex: 1; height: 42px; background: var(--bg-input); border: 1px solid var(--border-hi); border-radius: 9px;
-      color: var(--text); font-family: var(--mono); font-size: 13px; padding: 0 14px; outline: none;
-      transition: border-color 0.16s ease, box-shadow 0.16s ease;
+    .nav-item svg { width: 17px; height: 17px; flex-shrink: 0; opacity: 0.78; }
+    .nav-item:hover { background: rgba(148, 163, 184, 0.07); color: var(--text-primary); }
+    .nav-item.active {
+      background: linear-gradient(90deg, rgba(56, 189, 248, 0.14), rgba(99, 102, 241, 0.08));
+      border-color: rgba(56, 189, 248, 0.3);
+      color: #F8FAFC;
+      font-weight: 600;
     }
-    .omni-input:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(34,211,238,0.15); }
-    .omni-input::placeholder { color: var(--muted); }
+    .nav-item.active svg { opacity: 1; color: var(--cyan); }
+    .nav-badge { margin-left: auto; font-size: 10px; font-family: var(--font-mono); font-weight: 700; padding: 2px 6px; border-radius: 6px; background: rgba(52, 211, 153, 0.14); color: var(--emerald); }
 
-    /* 1-TO-1 MIRROR SUMMARY STRIP */
-    .mirror-strip {
-      margin-top: 14px; padding: 12px 14px; border-radius: 10px;
-      background: rgba(8, 10, 15, 0.65); border: 1px solid var(--border);
-      display: grid; grid-template-columns: 1.3fr auto 1.3fr; gap: 14px; align-items: center;
+    .sidebar-footer {
+      margin-top: auto;
+      padding: 12px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      font-size: 11.5px;
     }
-    @media (max-width: 960px) { .mirror-strip { grid-template-columns: 1fr; } }
-    .m-side { display: flex; flex-direction: column; gap: 4px; }
-    .m-label { font-size: 10.5px; font-family: var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
-    .m-val { font-family: var(--mono); font-size: 13px; font-weight: 700; color: var(--text); word-break: break-all; }
-    .m-meta { font-size: 11.5px; color: var(--text-2); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    .m-arrow {
-      padding: 6px 12px; border-radius: 999px; font-family: var(--mono); font-size: 11.5px; font-weight: 700;
-      background: rgba(16,185,129,0.14); color: var(--emerald); border: 1px solid rgba(16,185,129,0.35);
-      text-align: center; white-space: nowrap;
+    .status-row { display: flex; align-items: center; gap: 7px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px; }
+    .dot-live { width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 10px var(--emerald); }
+    .status-meta { color: var(--text-muted); font-family: var(--font-mono); font-size: 10.5px; line-height: 1.5; }
+
+    /* Main Column */
+    .main-col { display: flex; flex-direction: column; min-width: 0; height: 100vh; }
+    .topbar {
+      height: 58px;
+      padding: 0 24px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(9, 13, 24, 0.75);
+      backdrop-filter: blur(12px);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-shrink: 0;
     }
+    .topbar-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .page-title { font-size: 15.5px; font-weight: 700; letter-spacing: -0.01em; }
+    .page-chip { font-size: 11px; font-family: var(--font-mono); color: var(--text-secondary); background: rgba(148, 163, 184, 0.08); border: 1px solid var(--border); border-radius: 99px; padding: 3px 10px; }
+    .topbar-actions { display: flex; align-items: center; gap: 8px; }
 
-    /* MAIN 2-COLUMN SPLIT */
-    .split { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 18px; align-items: start; }
-    @media (max-width: 1100px) { .split { grid-template-columns: 1fr; } }
-
-    .card {
-      background: var(--bg-card); border: 1px solid var(--border); border-radius: 13px;
-      padding: 16px 18px; margin-bottom: 16px;
-    }
-    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
-    .card-head h2 { font-size: 14px; font-weight: 700; letter-spacing: -0.01em; }
-    .card-desc { font-size: 12px; color: var(--muted); margin-bottom: 12px; }
-
-    /* BUTTONS */
+    /* Buttons */
     .btn {
-      height: 36px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--border-hi);
-      background: var(--bg-elev); color: var(--text); font-size: 12.5px; font-weight: 600;
-      cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
-      text-decoration: none; white-space: nowrap; transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      transition: all 0.15s ease;
+      white-space: nowrap;
     }
-    .btn:hover { background: #1a2232; border-color: rgba(148,163,184,0.45); }
+    .btn svg { width: 15px; height: 15px; }
+    .btn:hover { background: #1A243B; border-color: rgba(148, 163, 184, 0.4); transform: translateY(-1px); }
+    .btn:active { transform: translateY(0); }
     .btn-primary {
-      background: linear-gradient(135deg, #2563eb, #0891b2); border: none; color: #fff;
-      box-shadow: 0 6px 20px rgba(37, 99, 235, 0.3);
+      background: linear-gradient(135deg, #0EA5E9, #6366F1);
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #FFFFFF;
+      box-shadow: 0 4px 18px rgba(14, 165, 233, 0.25);
     }
-    .btn-primary:hover { filter: brightness(1.1); transform: translateY(-1px); }
+    .btn-primary:hover { filter: brightness(1.08); border-color: #7DD3FC; }
     .btn-emerald {
-      background: linear-gradient(135deg, #059669, #0d9488); border: none; color: #fff;
-      box-shadow: 0 6px 18px rgba(5, 150, 105, 0.28);
+      background: linear-gradient(135deg, #059669, #0D9488);
+      border-color: rgba(52, 211, 153, 0.5);
+      color: #FFFFFF;
     }
-    .btn-emerald:hover { filter: brightness(1.08); transform: translateY(-1px); }
-    .btn-sm { height: 28px; padding: 0 10px; font-size: 11.5px; border-radius: 6px; }
+    .btn-emerald:hover { filter: brightness(1.08); }
+    .btn-sm { padding: 6px 10px; font-size: 12px; }
 
-    /* SINGLE-SELECT FORMAT RADIO PILLS */
-    .fmt-group { margin-bottom: 12px; }
-    .fmt-group-label { font-family: var(--mono); font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 6px; }
-    .fmt-grid { display: flex; flex-wrap: wrap; gap: 6px; }
-    .fmt-pill {
-      padding: 6px 11px; border-radius: 7px; border: 1px solid var(--border);
-      background: var(--bg-input); color: var(--text-2); font-family: var(--mono); font-size: 11.5px; font-weight: 600;
-      cursor: pointer; user-select: none; transition: all 0.14s ease; display: inline-flex; align-items: center; gap: 5px;
-    }
-    .fmt-pill:hover { border-color: var(--border-hi); color: #fff; }
-    .fmt-pill.selected {
-      background: rgba(34,211,238,0.14); border-color: var(--cyan); color: var(--cyan);
-      box-shadow: 0 0 0 1px rgba(34,211,238,0.35);
-    }
-    .fmt-pill .sub-b { font-size: 10px; color: var(--muted); font-weight: 400; }
-    .fmt-pill.selected .sub-b { color: #a5f3fc; }
+    /* Scrollable Views */
+    .content { flex: 1; overflow-y: auto; padding: 22px 24px 36px; }
+    .view { display: none; animation: fadeIn 0.16s ease; }
+    .view.active { display: block; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 
-    /* FORM CONTROLS */
+    /* Grid & Cards */
+    .forge-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(310px, 0.85fr); gap: 20px; align-items: start; }
+    .stack { display: flex; flex-direction: column; gap: 16px; }
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 18px 20px;
+      box-shadow: var(--shadow-card);
+    }
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+    .card-title { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 9px; letter-spacing: -0.01em; }
+    .step-num { width: 22px; height: 22px; border-radius: 7px; background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.35); color: var(--cyan); font-size: 11.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; font-family: var(--font-mono); }
+    .card-sub { font-size: 12px; color: var(--text-secondary); }
+
+    /* Form Controls */
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field label { font-size: 12px; font-weight: 600; color: var(--text-secondary); display: flex; align-items: center; justify-content: space-between; }
+    input[type="text"], input[type="number"], select, textarea {
+      width: 100%;
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      color: var(--text-primary);
+      padding: 9px 12px;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    input[type="text"]:focus, input[type="number"]:focus, select:focus, textarea:focus {
+      border-color: var(--cyan);
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.14);
+    }
+    .mono { font-family: var(--font-mono); }
+    .input-row { display: flex; gap: 8px; }
     .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-    @media (max-width: 640px) { .grid-2 { grid-template-columns: 1fr; } }
-    .fld label { display: block; font-size: 11.5px; color: var(--text-2); font-weight: 500; margin-bottom: 5px; }
-    .fld input[type="text"], .fld input[type="number"], .fld select {
-      width: 100%; height: 35px; background: var(--bg-input); border: 1px solid var(--border-hi); border-radius: 7px;
-      color: var(--text); font-family: var(--mono); font-size: 12px; padding: 0 10px; outline: none;
-    }
-    .fld input:focus, .fld select:focus { border-color: var(--cyan); }
-    .fld input.invalid { border-color: var(--rose); background: rgba(244,63,94,0.06); }
-    .hint { font-size: 11px; font-family: var(--mono); margin-top: 4px; }
-    .hint-ok { color: var(--emerald); }
-    .hint-err { color: var(--rose); }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 
-    .toggle-item {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      padding: 9px 12px; border-radius: 8px; background: var(--bg-input); border: 1px solid var(--border); margin-bottom: 8px;
+    /* Inspection Telemetry Strip */
+    .arch-strip {
+      display: none;
+      margin-top: 14px;
+      padding: 12px;
+      background: rgba(56, 189, 248, 0.05);
+      border: 1px solid rgba(56, 189, 248, 0.22);
+      border-radius: var(--radius-md);
     }
-    .toggle-item strong { font-size: 12.5px; display: block; }
-    .toggle-item small { font-size: 11.5px; color: var(--muted); }
-    .switch { width: 17px; height: 17px; accent-color: var(--cyan); cursor: pointer; flex-shrink: 0; }
+    .arch-strip.visible { display: block; }
+    .metric-mini { background: rgba(6, 9, 17, 0.65); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; }
+    .metric-mini .k { font-size: 10.5px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
+    .metric-mini .v { font-size: 13px; font-weight: 700; font-family: var(--font-mono); margin-top: 2px; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-    /* RIGHT CODE STUDIO PANEL */
-    .studio-card {
-      background: var(--bg-card); border: 1px solid var(--border); border-radius: 13px; overflow: hidden;
-      display: flex; flex-direction: column; height: calc(100vh - 235px); min-height: 540px;
-      position: sticky; top: 72px;
+    /* Format Selector Tabs & Cards */
+    .seg-tabs { display: inline-flex; background: var(--bg-input); border: 1px solid var(--border); border-radius: 10px; padding: 3px; gap: 3px; margin-bottom: 12px; }
+    .seg-tab {
+      padding: 6px 12px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      cursor: pointer;
+      border: none;
+      background: transparent;
+      transition: all 0.15s ease;
     }
-    .studio-tabs {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      padding: 0 12px; height: 42px; background: var(--bg-elev); border-bottom: 1px solid var(--border);
-    }
-    .stab-list { display: flex; gap: 4px; overflow-x: auto; }
-    .stab {
-      height: 30px; padding: 0 12px; border-radius: 6px; border: 1px solid transparent;
-      background: transparent; color: var(--muted); font-family: var(--mono); font-size: 11.5px; font-weight: 600;
-      cursor: pointer; white-space: nowrap;
-    }
-    .stab:hover { color: var(--text); background: rgba(255,255,255,0.04); }
-    .stab.active { color: var(--cyan); background: rgba(34,211,238,0.12); border-color: rgba(34,211,238,0.3); }
+    .seg-tab.active { background: var(--bg-elevated); color: var(--text-primary); box-shadow: 0 2px 8px rgba(0,0,0,0.3); }
 
-    .spanel { flex: 1; display: none; flex-direction: column; min-height: 0; overflow: hidden; }
-    .spanel.active { display: flex; }
+    .fmt-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    .fmt-card {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .fmt-card:hover { border-color: rgba(56, 189, 248, 0.4); background: #0B1222; }
+    .fmt-card.selected {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.16), rgba(99, 102, 241, 0.12));
+      border-color: var(--cyan);
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+    }
+    .fmt-card .ft { font-family: var(--font-mono); font-size: 12.5px; font-weight: 700; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .fmt-card .fd { font-size: 11px; color: var(--text-secondary); }
+    .tag { font-size: 9.5px; font-weight: 700; padding: 2px 6px; border-radius: 5px; font-family: var(--font-mono); text-transform: uppercase; }
+    .tag-cyan { background: rgba(56, 189, 248, 0.16); color: var(--cyan); }
+    .tag-emerald { background: rgba(52, 211, 153, 0.16); color: var(--emerald); }
+    .tag-indigo { background: rgba(129, 140, 248, 0.16); color: var(--indigo); }
+    .tag-amber { background: rgba(251, 191, 36, 0.16); color: var(--amber); }
 
-    .editor-wrap { flex: 1; display: flex; min-height: 0; background: #07090e; overflow: hidden; }
-    .gutter {
-      width: 46px; padding: 12px 10px 12px 0; text-align: right; color: #475569;
-      font-family: var(--mono); font-size: 12px; line-height: 1.6; border-right: 1px solid var(--border);
-      user-select: none; overflow: hidden; flex-shrink: 0;
-    }
-    #codeEditor {
-      flex: 1; background: #07090e; color: #e2e8f0; border: none; outline: none; resize: none;
-      font-family: var(--mono); font-size: 12px; line-height: 1.6; padding: 12px 14px;
-      white-space: pre; overflow: auto; tab-size: 2;
-    }
-    .editor-foot {
-      padding: 7px 14px; background: var(--bg-elev); border-top: 1px solid var(--border);
-      display: flex; align-items: center; justify-content: space-between; font-family: var(--mono); font-size: 11px;
-    }
-    pre.preview-code {
-      flex: 1; margin: 0; padding: 14px; background: #07090e; color: #cbd5e1;
-      font-family: var(--mono); font-size: 11.5px; line-height: 1.55; overflow: auto; white-space: pre-wrap;
-    }
-    .panel-pad { flex: 1; overflow-y: auto; padding: 14px; }
+    /* Toggle Switch */
+    .toggle-row { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+    .toggle-label { font-size: 12.5px; font-weight: 500; color: var(--text-primary); }
+    .toggle-desc { font-size: 11px; color: var(--text-muted); }
+    input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--cyan); cursor: pointer; }
 
-    .file-row {
-      display: flex; align-items: center; justify-content: space-between; padding: 6px 10px;
-      border-radius: 6px; font-family: var(--mono); font-size: 12px; cursor: pointer; color: var(--text-2);
+    /* Telemetry Panel (Right Column) */
+    .telemetry-sticky { position: sticky; top: 0; }
+    .ratio-hero {
+      background: linear-gradient(145deg, rgba(14, 165, 233, 0.12), rgba(52, 211, 153, 0.08));
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      border-radius: var(--radius-md);
+      padding: 16px;
+      text-align: center;
+      margin-bottom: 14px;
     }
-    .file-row:hover { background: rgba(255,255,255,0.05); color: #fff; }
-    .file-row.active { background: rgba(59,130,246,0.16); color: #fff; }
+    .ratio-big { font-size: 34px; font-weight: 800; letter-spacing: -0.03em; background: linear-gradient(120deg, #38BDF8, #34D399); -webkit-background-clip: text; -webkit-text-fill-color: transparent; line-height: 1.1; }
+    .ratio-caption { font-size: 11.5px; color: var(--text-secondary); margin-top: 4px; font-family: var(--font-mono); }
+    .kv-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+    .kv { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; padding-bottom: 7px; border-bottom: 1px dashed rgba(148, 163, 184, 0.12); }
+    .kv .k { color: var(--text-secondary); }
+    .kv .v { font-family: var(--font-mono); font-weight: 600; color: var(--text-primary); }
 
-    .term-box {
-      background: #06080c; border: 1px solid var(--border); border-radius: 8px; padding: 10px;
-      font-family: var(--mono); font-size: 11.5px; color: #cbd5e1; height: 210px; overflow-y: auto;
-      white-space: pre-wrap; margin-bottom: 8px;
+    .code-box {
+      background: #04070E;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 11px 13px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: #CBD5E1;
+      white-space: pre-wrap;
+      word-break: break-word;
+      line-height: 1.55;
+      overflow-x: auto;
     }
-    .badge { padding: 2px 8px; border-radius: 999px; font-family: var(--mono); font-size: 10.5px; font-weight: 700; }
-    .b-cyan { background: rgba(34,211,238,0.14); color: var(--cyan); }
-    .b-green { background: rgba(16,185,129,0.16); color: var(--emerald); }
-    .b-amber { background: rgba(245,158,11,0.16); color: var(--amber); }
-    .b-red { background: rgba(244,63,94,0.16); color: var(--rose); }
 
-    table.mini { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11.5px; }
-    table.mini th, table.mini td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
-    table.mini th { color: var(--muted); font-size: 10.5px; text-transform: uppercase; }
+    /* Validation Hint */
+    .hint { font-size: 11.5px; margin-top: 3px; min-height: 16px; }
+    .hint.ok { color: var(--emerald); }
+    .hint.err { color: var(--rose); }
 
+    /* Tables & Bars (ULTRON-X Lab) */
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); padding: 9px 10px; border-bottom: 1px solid var(--border); font-family: var(--font-mono); }
+    td { padding: 10px; border-bottom: 1px solid rgba(148, 163, 184, 0.08); vertical-align: middle; }
+    tr.highlight-row { background: rgba(52, 211, 153, 0.07); }
+    .bar-track { height: 8px; background: rgba(148, 163, 184, 0.14); border-radius: 99px; overflow: hidden; min-width: 90px; }
+    .bar-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--cyan), var(--emerald)); transition: width 0.4s ease; }
+
+    /* IDE Split Layout */
+    .ide-grid { display: grid; grid-template-columns: 240px minmax(0, 1fr) minmax(0, 0.95fr); gap: 14px; height: calc(100vh - 110px); }
+    .pane { background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-md); display: flex; flex-direction: column; overflow: hidden; }
+    .pane-head { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 700; background: rgba(6, 9, 17, 0.5); }
+    .pane-body { flex: 1; overflow: auto; padding: 10px 12px; }
+    .tree-item { padding: 5px 8px; border-radius: 6px; font-size: 12px; font-family: var(--font-mono); color: var(--text-secondary); cursor: pointer; display: flex; align-items: center; gap: 6px; }
+    .tree-item:hover { background: rgba(148, 163, 184, 0.08); color: var(--text-primary); }
+    .tree-dir { font-weight: 700; color: var(--cyan); margin-top: 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; padding: 4px 6px; }
+    .editor-area { width: 100%; height: 100%; background: #04070E; border: none; color: #E2E8F0; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; padding: 14px; resize: none; outline: none; }
+
+    /* Console */
+    .term-out { background: #03050B; border: 1px solid var(--border); border-radius: var(--radius-md); padding: 14px; font-family: var(--font-mono); font-size: 12px; color: #CBD5E1; min-height: 360px; max-height: 55vh; overflow: auto; white-space: pre-wrap; line-height: 1.55; }
+    .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .chip { background: var(--bg-input); border: 1px solid var(--border-strong); color: var(--text-secondary); padding: 5px 10px; border-radius: 99px; font-family: var(--font-mono); font-size: 11.5px; cursor: pointer; transition: all 0.15s; }
+    .chip:hover { border-color: var(--cyan); color: var(--cyan); }
+
+    /* Toast */
     .toast {
-      position: fixed; bottom: 20px; right: 20px; z-index: 99;
-      background: var(--bg-card); border: 1px solid var(--cyan); color: #fff;
-      padding: 10px 16px; border-radius: 9px; font-size: 12.5px; display: none;
-      box-shadow: 0 12px 32px rgba(0,0,0,0.55);
+      position: fixed; bottom: 20px; right: 24px; z-index: 9999;
+      background: #0F172A; border: 1px solid rgba(56, 189, 248, 0.45); color: #F8FAFC;
+      padding: 11px 16px; border-radius: 10px; font-size: 13px; font-weight: 500;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.55); opacity: 0; transform: translateY(10px);
+      transition: all 0.2s ease; pointer-events: none;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 1120px) {
+      .forge-grid { grid-template-columns: 1fr; }
+      .ide-grid { grid-template-columns: 1fr; height: auto; }
+      .fmt-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
   </style>
 </head>
 <body>
-  <header class="nav">
+<div class="shell">
+  <!-- LEFT NAVIGATION SIDEBAR -->
+  <aside class="sidebar">
     <div class="brand">
-      <div class="logo">U</div>
+      <img src="/static/logo.svg" alt="UltronForge Logo" />
       <div>
         <div class="brand-title">UltronForge</div>
-        <div class="brand-sub">1-to-1 High-Fidelity LLM Compression Studio</div>
+        <div class="brand-sub">Studio <span class="ver-pill" id="verPill">v0.6.0</span></div>
       </div>
     </div>
-    <div class="nav-pills">
-      <span class="pill pill-gh" id="ghPill">🔒 GitHub: bamboysan/ultronforge</span>
-      <span class="pill"><span class="pill-dot"></span><span id="rtPill">Runtime ready</span></span>
-      <span class="pill" id="verPill">v0.3.0</span>
+
+    <div>
+      <div class="nav-group-label">Workspace</div>
+      <div class="nav-list">
+        <div class="nav-item active" data-view="forge" onclick="switchView('forge', this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+          <span>Forge Pipeline</span>
+        </div>
+        <div class="nav-item" data-view="lab" onclick="switchView('lab', this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6"/><path d="M10 3v6.5L4.5 19a2 2 0 0 0 1.7 3h11.6a2 2 0 0 0 1.7-3L14 9.5V3"/></svg>
+          <span>ULTRON-X Lab</span>
+          <span class="nav-badge">v3.0</span>
+        </div>
+        <div class="nav-item" data-view="serve" onclick="switchView('serve', this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <span>Serve &amp; Tunnel</span>
+        </div>
+      </div>
     </div>
-  </header>
 
-  <main class="container">
-    <!-- HERO UNIVERSAL MODEL INPUT -->
-    <section class="hero">
-      <div class="hero-top">
-        <h1>1 Input Model → 1 Compressed Output Model (Arsitektur &amp; Kecerdasan Mengikuti Asli)</h1>
-        <span>Mendukung URL Hugging Face, Repo ID, perintah Ollama, atau path lokal</span>
-      </div>
-      <div class="omni-row">
-        <input
-          id="omniInput"
-          class="omni-input"
-          type="text"
-          placeholder="Tempel link Hugging Face, org/model, atau 'ollama run ...' lalu tekan Enter..."
-          onkeydown="if(event.key==='Enter') inspectModel()"
-        />
-        <button class="btn btn-primary" style="height:42px; padding:0 20px;" onclick="inspectModel()">Inspect Model</button>
-      </div>
-
-      <!-- 1-TO-1 LIVE ARCHITECTURE & SIZE MIRROR -->
-      <div class="mirror-strip">
-        <div class="m-side">
-          <div class="m-label">Model Sumber (Input)</div>
-          <div class="m-val" id="srcNameDisplay">Belum dipilih — tempel link model di atas</div>
-          <div class="m-meta" id="srcMetaDisplay"><span>Arsitektur &amp; jumlah shard akan terdeteksi otomatis</span></div>
+    <div>
+      <div class="nav-group-label">Developer Tools</div>
+      <div class="nav-list">
+        <div class="nav-item" data-view="ide" onclick="switchView('ide', this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+          <span>Code &amp; Model Card</span>
         </div>
-        <div class="m-arrow" id="ratioBadge">1 : 1 Mirror</div>
-        <div class="m-side">
-          <div class="m-label">1 Output Terpadatkan (Mengikuti Arsitektur Asli)</div>
-          <div class="m-val" id="outFmtDisplay" style="color:var(--cyan);">Q4_K_M</div>
-          <div class="m-meta" id="outMetaDisplay"><span>Arsitektur Dense/MoE/MTP identik dengan model sumber</span></div>
+        <div class="nav-item" data-view="console" onclick="switchView('console', this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span>CLI Console</span>
+        </div>
+        <div class="nav-item" data-view="artifacts" onclick="switchView('artifacts', this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>Notebooks &amp; Exports</span>
         </div>
       </div>
-    </section>
+    </div>
 
-    <!-- MAIN 2-COLUMN WORKSPACE -->
-    <div class="split">
-      <!-- LEFT: FOCUSED 1-TO-1 CONTROLS -->
-      <div>
-        <!-- CARD 1: SINGLE OUTPUT FORMAT SELECTOR -->
-        <div class="card">
-          <div class="card-head">
-            <h2>1. Pilih 1 Format Output Kompresi</h2>
-            <span class="badge b-cyan" id="selectedFmtBadge">1 Output: Q4_K_M</span>
-          </div>
-          <p class="card-desc">
-            Klik tepat <strong>1 format</strong> yang ingin dihasilkan. Jika input Anda sudah mencantumkan tag format (mis. <code>:Q4_K_M</code>), pilihan otomatis mengikuti input tersebut.
-          </p>
+    <div class="sidebar-footer">
+      <div class="status-row"><span class="dot-live"></span><span id="rtDevice">Runtime Online</span></div>
+      <div class="status-meta" id="rtMeta">Detecting local capabilities...</div>
+    </div>
+  </aside>
 
-          <div class="fmt-group">
-            <div class="fmt-group-label" style="color:var(--emerald);">⚡ ULTRON-X Breakthrough HSR-Codec (Shared-Basis DeltaMoE + Base-3 1.58-bit + FP16 Salient Rescue)</div>
-            <div class="fmt-grid" id="uxFmtGrid"></div>
-          </div>
-          <div class="fmt-group">
-            <div class="fmt-group-label">Full &amp; High-Fidelity GPU Serving (Safetensors — vLLM / SGLang / Transformers)</div>
-            <div class="fmt-grid" id="gpuFmtGrid"></div>
-          </div>
-          <div class="fmt-group">
-            <div class="fmt-group-label">GGUF High-Fidelity &amp; Balanced Sweet Spot (llama.cpp + imatrix Mixed-Precision)</div>
-            <div class="fmt-grid" id="ggufHiGrid"></div>
-          </div>
-          <div class="fmt-group" style="margin-bottom:0;">
-            <div class="fmt-group-label">GGUF Compact &amp; Ultra-Compact</div>
-            <div class="fmt-grid" id="ggufLoGrid"></div>
-          </div>
-        </div>
-
-        <!-- CARD 2: FIDELITY ENGINE & STORAGE -->
-        <div class="card">
-          <div class="card-head">
-            <h2>2. Mesin Preservasi Kecerdasan &amp; Storage</h2>
-            <span class="badge b-green" id="storageBadge">Storage: auto</span>
-          </div>
-
-          <div class="toggle-item">
-            <div>
-              <strong>Offline-Fusable Outlier Smoothing (SmoothQuant)</strong>
-              <small>Meratakan outlier aktivasi secara matematis sebelum kuantisasi — 100% kompatibel langsung dengan semua runtime.</small>
-            </div>
-            <input type="checkbox" id="cRotOn" class="switch" checked onchange="syncToYaml()" />
-          </div>
-          <div class="toggle-item">
-            <div>
-              <strong>Sensitivity Mixed-Precision Protection</strong>
-              <small>Melindungi otomatis tensor kritis (embedding, lm_head, MoE router, MTP head, attention sensitif) pada presisi tinggi.</small>
-            </div>
-            <input type="checkbox" id="cMixedOn" class="switch" checked onchange="syncToYaml()" />
-          </div>
-          <div class="toggle-item">
-            <div>
-              <strong>Balanced Multi-Domain Importance Matrix (imatrix)</strong>
-              <small>Kalibrasi lintas domain (Reasoning/CoT, Math, Code, JSON, Multilingual) menjaga kecerdasan di ≤ 4-bit.</small>
-            </div>
-            <input type="checkbox" id="cImatrixOn" class="switch" checked onchange="syncToYaml()" />
-          </div>
-          <div class="toggle-item">
-            <div>
-              <strong>Zero-Drift Self-Distillation Parity Recovery (Opsional)</strong>
-              <small>Pemulihan distribusi probabilitas menggunakan model asli sebagai referensi (KL/JSD).</small>
-            </div>
-            <input type="checkbox" id="cRecoveryOn" class="switch" onchange="syncToYaml()" />
-          </div>
-
-          <div class="grid-2" style="margin-top:12px;">
-            <div class="fld">
-              <label>Strategi Storage &amp; Anti-Crash Disk</label>
-              <select id="cStorage" onchange="syncToYaml()">
-                <option value="auto" selected>auto (Otomatis cek sisa disk)</option>
-                <option value="streaming_shard_by_shard">streaming_shard_by_shard (Zero-Blob Hemat Disk)</option>
-                <option value="external_mount_spillover">external_mount_spillover (Google Drive / Volume)</option>
-                <option value="local_workspace">local_workspace (Disk Lokal Cepat)</option>
-              </select>
-            </div>
-            <div class="fld">
-              <label>KL-Divergence Quality Gate</label>
-              <input type="number" id="cKlGate" step="0.005" min="0.005" max="0.2" value="0.03" onchange="syncToYaml()" />
-            </div>
-          </div>
-          <label style="display:flex; align-items:center; gap:8px; margin-top:10px; font-size:12px; color:var(--text-2); cursor:pointer;">
-            <input type="checkbox" id="cTrustRc" style="accent-color:var(--cyan);" onchange="syncToYaml()" />
-            <span><code>trust_remote_code</code> (opt-in eksplisit jika model memakai kode arsitektur kustom)</span>
-          </label>
-        </div>
-
-        <!-- CARD 3: HUGGING FACE HUB & COLAB RUNNER -->
-        <div class="card">
-          <div class="card-head">
-            <h2>3. Publish ke Hugging Face &amp; Eksekusi Colab / Lokal</h2>
-          </div>
-          <div class="grid-2" style="margin-bottom:10px;">
-            <div class="fld">
-              <label>Target Hugging Face Repo (<code>username/nama-repo</code>)</label>
-              <input type="text" id="cHubRepo" placeholder="username/compressed-model-name" oninput="validateHubInput()" onchange="syncToYaml()" />
-              <div id="hubHint" class="hint"></div>
-            </div>
-            <div class="fld">
-              <label>GitHub Engine Repository (Open-Source / Private)</label>
-              <input type="text" id="cGhRepo" value="bamboysan/ultronforge" onchange="syncToYaml()" />
-            </div>
-          </div>
-          <div style="display:flex; gap:18px; flex-wrap:wrap; margin-bottom:14px;">
-            <label style="display:flex; align-items:center; gap:7px; font-size:12.5px; cursor:pointer;">
-              <input type="checkbox" id="cPushHub" checked style="accent-color:var(--emerald);" onchange="syncToYaml()" />
-              <span>Upload otomatis ke Hugging Face Hub</span>
-            </label>
-            <label style="display:flex; align-items:center; gap:7px; font-size:12.5px; cursor:pointer;">
-              <input type="checkbox" id="cPrivateHub" style="accent-color:var(--cyan);" onchange="syncToYaml()" />
-              <span>Repo Hugging Face Private</span>
-            </label>
-          </div>
-
-          <div style="display:flex; gap:10px; flex-wrap:wrap;">
-            <button class="btn btn-primary" style="flex:1.4;" onclick="exportNotebook('github')">
-              Download Colab Notebook (via Private GitHub)
-            </button>
-            <button class="btn btn-emerald" style="flex:1;" onclick="exportNotebook('standalone')">
-              Standalone .ipynb
-            </button>
-            <button class="btn" onclick="saveRecipe()">Save YAML</button>
-          </div>
-        </div>
+  <!-- MAIN WORKSPACE COLUMN -->
+  <div class="main-col">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="page-title" id="topTitle">Forge Pipeline</span>
+        <span class="page-chip">1 Input → 1 Output · Architecture Mirror</span>
       </div>
+      <div class="topbar-actions">
+        <button class="btn btn-sm" onclick="copyCliCommand()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          Copy CLI
+        </button>
+        <button class="btn btn-primary btn-sm" onclick="compileNotebook('github')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+          Export Colab Notebook
+        </button>
+      </div>
+    </header>
 
-      <!-- RIGHT: DEVELOPER CODE, MODEL CARD, TERMINAL & EVAL STUDIO -->
-      <section class="studio-card">
-        <div class="studio-tabs">
-          <div class="stab-list">
-            <button class="stab active" id="st-yaml" onclick="switchRightTab('yaml')">Recipe YAML</button>
-            <button class="stab" id="st-card" onclick="switchRightTab('card')">HF Model Card</button>
-            <button class="stab" id="st-term" onclick="switchRightTab('term')">Workspace &amp; Terminal</button>
-            <button class="stab" id="st-arch" onclick="switchRightTab('arch')">Arch &amp; Eval</button>
-          </div>
-          <div style="display:flex; gap:5px;">
-            <button class="btn btn-sm" onclick="validateYaml(true)">Validate</button>
-            <button class="btn btn-sm" onclick="copyActiveCode()">Copy</button>
-          </div>
-        </div>
-
-        <!-- TAB 1: FULL YAML CODE EDITOR -->
-        <div id="sp-yaml" class="spanel active">
-          <div class="editor-wrap">
-            <div id="gutter" class="gutter">1</div>
-            <textarea id="codeEditor" spellcheck="false" autocomplete="off"></textarea>
-          </div>
-          <div class="editor-foot">
-            <span id="yamlStatus" style="color:var(--emerald);">● Valid YAML</span>
-            <span id="openFileLabel" style="color:var(--muted);">recipes/01_balanced_compression.yaml</span>
-          </div>
-        </div>
-
-        <!-- TAB 2: LIVE HF MODEL CARD -->
-        <div id="sp-card" class="spanel">
-          <pre id="cardPreview" class="preview-code"># Inspect model atau buka resep untuk melihat Model Card Hugging Face...</pre>
-        </div>
-
-        <!-- TAB 3: WORKSPACE FILES + INTEGRATED TERMINAL -->
-        <div id="sp-term" class="spanel">
-          <div class="panel-pad">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-              <strong style="font-size:12px; color:var(--cyan); font-family:var(--mono);">INTEGRATED CLI TERMINAL</strong>
-              <div style="display:flex; gap:5px;">
-                <button class="btn btn-sm" onclick="runCli('info')">info</button>
-                <button class="btn btn-sm" onclick="if(activePath) runCli('validate ' + activePath)">validate</button>
-                <button class="btn btn-sm" onclick="runCli('demo')">local verify</button>
+    <main class="content">
+      <!-- ==================== VIEW 1: FORGE PIPELINE ==================== -->
+      <section class="view active" id="view-forge">
+        <div class="forge-grid">
+          <div class="stack">
+            <!-- Step 1: Universal Source Input -->
+            <div class="card">
+              <div class="card-head">
+                <div class="card-title"><span class="step-num">1</span> Source Model Input</div>
+                <span class="card-sub">Hugging Face URL · Repo ID · Ollama Tag · Local Path</span>
+              </div>
+              <div class="field">
+                <div class="input-row">
+                  <input type="text" id="modelInput" class="mono" placeholder="https://huggingface.co/org/model-name  or  ollama run org/model:tag" oninput="syncState()" />
+                  <button class="btn btn-primary" id="btnInspect" onclick="inspectModel()">Inspect</button>
+                </div>
+              </div>
+              <div class="arch-strip" id="archStrip">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+                  <span style="font-size:12px;font-weight:700;color:var(--cyan);" id="archResolved">Resolved Repository</span>
+                  <span class="tag tag-emerald" id="archCompat">GGUF Ready</span>
+                </div>
+                <div class="grid-4" id="archMetrics"></div>
               </div>
             </div>
-            <div id="termBox" class="term-box">UltronForge CLI siap. Ketik perintah: info, inspect, validate, colab, model-card, demo.</div>
-            <div style="display:flex; gap:8px; margin-bottom:16px;">
-              <input id="termIn" type="text" class="omni-input" style="height:32px; font-size:12px;" placeholder="ultronforge inspect https://huggingface.co/org/model" onkeydown="if(event.key==='Enter') runCliInput()" />
-              <button class="btn btn-sm btn-primary" style="height:32px;" onclick="runCliInput()">Run</button>
+
+            <!-- Step 2: Single Target Output Format -->
+            <div class="card">
+              <div class="card-head">
+                <div class="card-title"><span class="step-num">2</span> Target Output Format (Strict 1-to-1)</div>
+                <span class="tag tag-cyan" id="selectedFmtBadge">ULTRON_X_SUB10GB</span>
+              </div>
+              <div class="seg-tabs">
+                <button class="seg-tab active" onclick="switchFmtGroup('ultronx', this)">ULTRON-X v3.0 (Extreme)</button>
+                <button class="seg-tab" onclick="switchFmtGroup('gguf', this)">GGUF (Ollama / llama.cpp)</button>
+                <button class="seg-tab" onclick="switchFmtGroup('gpu', this)">FP8 / Native GPU</button>
+              </div>
+              <div class="fmt-grid" id="fmtGrid"></div>
             </div>
 
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-              <strong style="font-size:12px; color:var(--cyan); font-family:var(--mono);">RECIPES &amp; NOTEBOOKS</strong>
-              <button class="btn btn-sm" onclick="refreshFiles()">↻ Refresh</button>
+            <!-- Step 3: Storage Spillover & Hugging Face Release -->
+            <div class="card">
+              <div class="card-head">
+                <div class="card-title"><span class="step-num">3</span> Storage Spillover &amp; Hugging Face Hub Release</div>
+              </div>
+              <div class="grid-2" style="margin-bottom:12px;">
+                <div class="field">
+                  <label>Storage Strategy</label>
+                  <select id="storageMode" onchange="syncState()">
+                    <option value="auto">Auto DiskGuard (Recommended)</option>
+                    <option value="external_mount_spillover">External Volume Spillover (Drive / Network Mount)</option>
+                    <option value="streaming_shard_by_shard">Zero-Blob Shard-by-Shard Streaming</option>
+                    <option value="local_workspace">Local Workspace</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>External Mount Path (Optional Spillover)</label>
+                  <input type="text" id="extMountPath" class="mono" value="/content/drive/MyDrive/UltronForge_Workspace" oninput="syncState()" />
+                </div>
+              </div>
+              <div class="grid-2" style="margin-bottom:12px;">
+                <div class="field">
+                  <label>Target Hugging Face Repo (<span class="mono">username/repo-name</span>)</label>
+                  <input type="text" id="hubRepo" class="mono" placeholder="username/compressed-model-name" oninput="validateHubRepo(); syncState();" />
+                  <div class="hint" id="hubHint"></div>
+                </div>
+                <div class="field">
+                  <label>GitHub Engine Repository (Cloud Runner)</label>
+                  <input type="text" id="ghRepo" class="mono" value="bamboysan/ultronforge" oninput="syncState()" />
+                </div>
+              </div>
+              <div class="grid-3">
+                <label class="toggle-row">
+                  <div><div class="toggle-label">Publish to HF Hub</div><div class="toggle-desc">Auto-upload artifacts</div></div>
+                  <input type="checkbox" id="pushHub" checked onchange="syncState()" />
+                </label>
+                <label class="toggle-row">
+                  <div><div class="toggle-label">Private HF Repo</div><div class="toggle-desc">Restrict visibility</div></div>
+                  <input type="checkbox" id="privateHub" onchange="syncState()" />
+                </label>
+                <label class="toggle-row">
+                  <div><div class="toggle-label">Trust Remote Code</div><div class="toggle-desc">Custom model repos</div></div>
+                  <input type="checkbox" id="trustRemote" onchange="syncState()" />
+                </label>
+              </div>
             </div>
-            <div id="filesList"></div>
           </div>
-        </div>
 
-        <!-- TAB 4: ARCHITECTURE JSON & PARITY EVAL -->
-        <div id="sp-arch" class="spanel">
-          <div class="panel-pad">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-              <strong style="font-size:12px; color:var(--emerald); font-family:var(--mono);">⚡ ULTRON-X LIVE SCIENTIFIC PROOF</strong>
-              <button class="btn btn-sm btn-primary" onclick="runUltronXProof()">Run Live Proof Benchmark</button>
+          <!-- RIGHT STICKY TELEMETRY DECK -->
+          <div class="stack telemetry-sticky">
+            <div class="card">
+              <div class="card-head">
+                <div class="card-title">Live Compression Telemetry</div>
+                <span class="tag tag-emerald" id="estStatus">READY</span>
+              </div>
+              <div class="ratio-hero">
+                <div class="ratio-big" id="estSizeBig">~1.4 GB</div>
+                <div class="ratio-caption" id="estRatioSub">Select or inspect a model to estimate exact footprint</div>
+              </div>
+              <div class="kv-list">
+                <div class="kv"><span class="k">Target Format</span><span class="v" id="kvFormat">ULTRON_X_SUB10GB</span></div>
+                <div class="kv"><span class="k">Output Parameters</span><span class="v" id="kvParams">8.00B</span></div>
+                <div class="kv"><span class="k">Streaming Peak RAM</span><span class="v" id="kvRam">2.60 GB</span></div>
+                <div class="kv"><span class="k">Recommended Storage</span><span class="v" id="kvStorage">auto</span></div>
+                <div class="kv"><span class="k">Peak Workspace</span><span class="v" id="kvPeak">18.0 GB</span></div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px;">
+                <button class="btn btn-primary" onclick="compileNotebook('github')">Compile Cloud / Colab Notebook (.ipynb)</button>
+                <button class="btn btn-emerald" onclick="saveRecipeFile()">Save Declarative YAML Recipe</button>
+              </div>
+              <div class="field">
+                <label>Direct CLI Execution Command</label>
+                <div class="code-box" id="cliPreview">python -m ultronforge.runner --input "..." --format ULTRON_X_SUB10GB</div>
+              </div>
             </div>
-            <div id="uxProofBox" style="margin-bottom:14px; font-size:11.5px; color:var(--muted);">Klik tombol di atas untuk menjalankan pembuktian numerik langsung (ULTRON-X vs INT4, INT2, BitNet 1.58-bit, &amp; ASVD).</div>
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-              <strong style="font-size:12px; color:var(--cyan); font-family:var(--mono);">PARITY &amp; PARETO ARENA</strong>
-              <label class="btn btn-sm btn-emerald" style="cursor:pointer;">
-                Import eval_report.json
-                <input type="file" accept=".json" style="display:none;" onchange="importReport(this)" />
-              </label>
-            </div>
-            <div id="paretoBox" style="background:#07090e; border:1px solid var(--border); border-radius:8px; padding:8px; margin-bottom:10px;"></div>
-            <table class="mini" style="margin-bottom:16px;">
-              <thead><tr><th>Artifact</th><th>Size</th><th>Score</th><th>IPG</th><th>Pareto</th></tr></thead>
-              <tbody id="evalBody"></tbody>
-            </table>
-            <strong style="font-size:12px; color:var(--cyan); font-family:var(--mono); display:block; margin-bottom:6px;">INSPECTED ARCHITECTURE JSON</strong>
-            <pre id="archJson" class="preview-code" style="height:220px; border:1px solid var(--border); border-radius:8px;">Belum ada model di-inspect.</pre>
           </div>
         </div>
       </section>
+
+      <!-- ==================== VIEW 2: ULTRON-X RESEARCH LAB ==================== -->
+      <section class="view" id="view-lab">
+        <div class="stack">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">ULTRON-X v3.0 HSR-Codec — Live Mathematical Proof &amp; Fidelity Guard</div>
+                <div class="card-sub">Head-to-head real numerical benchmark against Naive INT4, INT2, BitNet 1.58-bit, and ASVD.</div>
+              </div>
+              <button class="btn btn-primary" id="btnProve" onclick="runProof()">Run Live Scientific Proof</button>
+            </div>
+            <div class="grid-3" style="margin-bottom:16px;">
+              <div class="metric-mini">
+                <div class="k">Adaptive Fidelity Guard</div>
+                <div class="v" style="color:var(--emerald);">Cosine Floor ≥ 0.90</div>
+                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Probes each 3D MoE layer in ~5ms and auto-escalates high-rank layers from 0-plane to 1-plane Base-3 so intelligence never collapses.</div>
+              </div>
+              <div class="metric-mini">
+                <div class="k">Spectral-Leverage Salience</div>
+                <div class="v" style="color:var(--cyan);">Norm × Kurtosis Top-K</div>
+                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Zero-pass second-order channel weighting prioritizes heavy-tailed outlier feature channels for sparse FP16 preservation.</div>
+              </div>
+              <div class="metric-mini">
+                <div class="k">Batched On-the-Fly Runtime</div>
+                <div class="v" style="color:var(--indigo);">O(1) Row-Slice + Tensor-Core</div>
+                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Zero-RAM meta skeleton + CPU N-gram lookup + batched top-k MoE reconstruction run massive models on a single GPU.</div>
+              </div>
+            </div>
+            <div id="proofContainer" class="card-sub" style="padding:20px;text-align:center;background:var(--bg-input);border-radius:10px;border:1px dashed var(--border-strong);">
+              Click <strong>Run Live Scientific Proof</strong> to execute real matrix &amp; Sparse MoE logit-parity benchmarks locally.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 3: SERVE & TUNNEL ==================== -->
+      <section class="view" id="view-serve">
+        <div class="forge-grid">
+          <div class="card stack">
+            <div class="card-head">
+              <div>
+                <div class="card-title">OpenAI &amp; Ollama-Compatible API Server + Public HTTPS Tunnel</div>
+                <div class="card-sub">Serve ULTRON-X Low-VRAM checkpoints, GGUF files (llama-server), or Hugging Face models with zero-signup Cloudflare Quick Tunnels.</div>
+              </div>
+            </div>
+            <div class="field">
+              <label>Model Path, `.gguf` File, or Hugging Face Repo ID</label>
+              <input type="text" id="srvModel" class="mono" value="./publish_staging_ultron_x_sub10gb" oninput="updateServeSnippets()" />
+            </div>
+            <div class="grid-3">
+              <div class="field">
+                <label>Port</label>
+                <input type="number" id="srvPort" class="mono" value="8000" oninput="updateServeSnippets()" />
+              </div>
+              <div class="field">
+                <label>Optional Bearer API Key</label>
+                <input type="text" id="srvKey" class="mono" placeholder="Leave blank for open local access" oninput="updateServeSnippets()" />
+              </div>
+              <label class="toggle-row" style="align-self:end;">
+                <div><div class="toggle-label">Public HTTPS Tunnel</div><div class="toggle-desc">Cloudflare Quick Tunnel</div></div>
+                <input type="checkbox" id="srvTunnel" checked onchange="updateServeSnippets()" />
+              </label>
+            </div>
+            <div class="field">
+              <label>1. Launch Server Command (Local or Cloud GPU)</label>
+              <div class="code-box" id="srvCliBox"></div>
+            </div>
+            <div class="field">
+              <label>2. Connect via Python OpenAI SDK</label>
+              <div class="code-box" id="srvPyBox"></div>
+            </div>
+          </div>
+
+          <div class="card stack">
+            <div class="card-head"><div class="card-title">Supported API Surface</div></div>
+            <div class="kv-list">
+              <div class="kv"><span class="k">OpenAI Chat (Streaming SSE)</span><span class="v" style="color:var(--emerald);">POST /v1/chat/completions</span></div>
+              <div class="kv"><span class="k">OpenAI Completions</span><span class="v">POST /v1/completions</span></div>
+              <div class="kv"><span class="k">OpenAI Models List</span><span class="v">GET /v1/models</span></div>
+              <div class="kv"><span class="k">Ollama Chat &amp; Generate</span><span class="v" style="color:var(--cyan);">POST /api/chat</span></div>
+              <div class="kv"><span class="k">Ollama Tags</span><span class="v">GET /api/tags</span></div>
+              <div class="kv"><span class="k">Health Telemetry</span><span class="v">GET /health</span></div>
+            </div>
+            <div class="field">
+              <label>Quick cURL Verification</label>
+              <div class="code-box" id="srvCurlBox"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 4: CODE & MODEL CARD IDE ==================== -->
+      <section class="view" id="view-ide">
+        <div class="ide-grid">
+          <div class="pane">
+            <div class="pane-head">
+              <span>Explorer</span>
+              <button class="btn btn-sm" onclick="loadFileTree()">Refresh</button>
+            </div>
+            <div class="pane-body" id="fileTree">Loading files...</div>
+          </div>
+          <div class="pane">
+            <div class="pane-head">
+              <span class="mono" id="activeFilePath">recipes/01_balanced_compression.yaml</span>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-sm" onclick="validateYamlEditor()">Validate</button>
+                <button class="btn btn-primary btn-sm" onclick="saveCurrentFile()">Save</button>
+              </div>
+            </div>
+            <textarea class="editor-area" id="yamlEditor" spellcheck="false" oninput="debouncedValidate()"></textarea>
+          </div>
+          <div class="pane">
+            <div class="pane-head">
+              <div class="seg-tabs" style="margin:0;">
+                <button class="seg-tab active" onclick="switchPreviewTab('card', this)">HF Model Card</button>
+                <button class="seg-tab" onclick="switchPreviewTab('script', this)">Cloud Python</button>
+                <button class="seg-tab" onclick="switchPreviewTab('problems', this)">Diagnostics</button>
+              </div>
+            </div>
+            <div class="pane-body">
+              <pre class="code-box" id="idePreview" style="min-height:100%;border:none;background:transparent;padding:4px;"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 5: CLI CONSOLE ==================== -->
+      <section class="view" id="view-console">
+        <div class="card stack">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Sandboxed UltronForge CLI Console</div>
+              <div class="card-sub">Executes allowlisted <code>ultronforge</code> commands safely without shell injection.</div>
+            </div>
+          </div>
+          <div class="chip-row">
+            <span class="chip" onclick="runQuickCli('info')">ultronforge info</span>
+            <span class="chip" onclick="runQuickCli('prove')">ultronforge prove</span>
+            <span class="chip" onclick="runQuickCli('validate recipes/01_balanced_compression.yaml')">validate 01_balanced</span>
+            <span class="chip" onclick="runQuickCli('validate recipes/03_streaming_large_model.yaml')">validate 03_streaming</span>
+            <span class="chip" onclick="runQuickCli('model-card recipes/01_balanced_compression.yaml')">model-card preview</span>
+          </div>
+          <div class="input-row">
+            <input type="text" id="cliInput" class="mono" placeholder="info | inspect <repo> | validate <recipe.yaml> | prove" onkeydown="if(event.key==='Enter') execCli()" />
+            <button class="btn btn-primary" onclick="execCli()">Run</button>
+          </div>
+          <div class="term-out" id="termOut">UltronForge CLI Ready. Pick a command pill above or type any allowlisted subcommand.</div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 6: NOTEBOOKS & ARTIFACTS ==================== -->
+      <section class="view" id="view-artifacts">
+        <div class="card stack">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Compiled Cloud / Colab Notebooks &amp; Reports</div>
+              <div class="card-sub">Download ready-to-run <code>.ipynb</code> launchers for GPU cloud environments.</div>
+            </div>
+            <button class="btn btn-sm" onclick="loadArtifacts()">Refresh List</button>
+          </div>
+          <div id="notebooksList" class="stack"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const FORMAT_CATALOG = {
+  ultronx: [
+    { id: 'ULTRON_X_SUB10GB', badge: 'Adaptive', cls: 'tag-emerald', desc: 'Adaptive Fidelity Guard (>=0.90 cos) · 8–11x compact' },
+    { id: 'ULTRON_X_EXTREME', badge: '1-Plane', cls: 'tag-cyan', desc: 'Shared DeltaMoE + Base-3 1.6bpw + Salient FP16' },
+    { id: 'ULTRON_X_ULTRA', badge: 'Twin-Plane', cls: 'tag-indigo', desc: 'Highest ULTRON-X fidelity · 3.2bpw Twin Base-3' },
+  ],
+  gguf: [
+    { id: 'Q4_K_M', badge: 'Popular', cls: 'tag-emerald', desc: 'Industry standard balanced 4-bit + imatrix' },
+    { id: 'IQ4_XS', badge: 'Compact 4b', cls: 'tag-cyan', desc: 'High-efficiency importance-weighted 4-bit' },
+    { id: 'IQ4_NL', badge: 'Non-Linear', cls: 'tag-cyan', desc: 'Non-linear 4-bit lookup table quantization' },
+    { id: 'IQ3_M', badge: 'Sweet Spot', cls: 'tag-indigo', desc: 'Strong 3-bit balance for single-GPU VRAM' },
+    { id: 'IQ3_XS', badge: 'Light 3b', cls: 'tag-indigo', desc: 'Ultra-compact 3-bit + sensitivity protection' },
+    { id: 'Q5_K_M', badge: 'High Fid', cls: 'tag-emerald', desc: 'Near-lossless 5-bit GGUF for Ollama / llama.cpp' },
+    { id: 'Q6_K', badge: 'Archival', cls: 'tag-emerald', desc: '6-bit near-FP16 perplexity retention' },
+    { id: 'Q8_0', badge: '8-bit', cls: 'tag-emerald', desc: 'Virtually lossless 8-bit GGUF' },
+    { id: 'IQ2_M', badge: 'Ultra 2b', cls: 'tag-amber', desc: 'Maximum GGUF compression (~2.7 bpw)' },
+  ],
+  gpu: [
+    { id: 'FP8_E4M3', badge: 'Near-Lossless', cls: 'tag-emerald', desc: '2x smaller · 3D MoE + vLLM / SGLang ready' },
+    { id: 'FP8_E5M2', badge: 'Wide Range', cls: 'tag-cyan', desc: 'FP8 extended exponent dynamic range' },
+    { id: 'HQQ_4BIT', badge: 'Zero-Calib', cls: 'tag-indigo', desc: 'Half-Quadratic 4-bit fast GPU quantization' },
+    { id: 'HQQ_3BIT', badge: '3-bit GPU', cls: 'tag-indigo', desc: 'Half-Quadratic 3-bit Transformers format' },
+    { id: 'BNB_NF4', badge: 'NF4', cls: 'tag-cyan', desc: 'BitsAndBytes 4-bit NormalFloat double-quant' },
+    { id: 'FULL_BF16', badge: 'Master', cls: 'tag-amber', desc: 'Lossless BF16 Safetensors mirror' },
+  ],
+};
+
+let state = {
+  format: 'ULTRON_X_SUB10GB',
+  fmtGroup: 'ultronx',
+  paramB: 8.0,
+  previewTab: 'card',
+  lastValidation: null,
+  activeFile: 'recipes/01_balanced_compression.yaml',
+};
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => t.classList.remove('show'), 2800);
+}
+
+function switchView(name, el) {
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  document.getElementById('view-' + name).classList.add('active');
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+  if (el) el.classList.add('active');
+  const titles = {
+    forge: 'Forge Pipeline',
+    lab: 'ULTRON-X v3.0 Research Lab',
+    serve: 'OpenAI & Ollama Serve + Tunnel',
+    ide: 'Code & Model Card Workbench',
+    console: 'CLI Console',
+    artifacts: 'Notebooks & Exports',
+  };
+  document.getElementById('topTitle').textContent = titles[name] || 'UltronForge';
+  if (name === 'ide') loadFileTree();
+  if (name === 'artifacts') loadArtifacts();
+  if (name === 'serve') updateServeSnippets();
+}
+
+function switchFmtGroup(group, btn) {
+  state.fmtGroup = group;
+  document.querySelectorAll('#view-forge .seg-tab').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  renderFormatGrid();
+}
+
+function renderFormatGrid() {
+  const grid = document.getElementById('fmtGrid');
+  const items = FORMAT_CATALOG[state.fmtGroup] || [];
+  grid.innerHTML = items.map(f => `
+    <div class="fmt-card ${state.format === f.id ? 'selected' : ''}" onclick="selectFormat('${f.id}')">
+      <div class="ft"><span>${f.id}</span><span class="tag ${f.cls}">${f.badge}</span></div>
+      <div class="fd">${f.desc}</div>
     </div>
-  </main>
+  `).join('');
+}
 
-  <div id="toast" class="toast"></div>
+function selectFormat(fmt) {
+  state.format = fmt;
+  document.getElementById('selectedFmtBadge').textContent = fmt;
+  document.getElementById('kvFormat').textContent = fmt;
+  renderFormatGrid();
+  syncState();
+}
 
-  <script>
-    const HF_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
-    const UX_FORMATS = [
-      { id: "ULTRON_X_SUB10GB", sub: "~1.4 bpw · 11.5× ★" },
-      { id: "ULTRON_X_EXTREME", sub: "~2.3 bpw · 6.8×" },
-      { id: "ULTRON_X_ULTRA", sub: "~3.9 bpw · 14× lower KL" },
-    ];
-    const GPU_FORMATS = [
-      { id: "FULL_BF16", sub: "16-bit" },
-      { id: "FP8_E4M3", sub: "8-bit · 2x" },
-      { id: "FP8_E5M2", sub: "8-bit" },
-      { id: "HQQ_4BIT", sub: "4-bit" },
-      { id: "HQQ_3BIT", sub: "3-bit" },
-      { id: "BNB_NF4", sub: "4-bit" },
-      { id: "BNB_INT8", sub: "8-bit" },
-    ];
-    const GGUF_HI = [
-      { id: "Q8_0", sub: "8.5 bpw" },
-      { id: "Q6_K", sub: "6.6 bpw" },
-      { id: "Q5_K_M", sub: "5.7 bpw" },
-      { id: "Q4_K_M", sub: "4.8 bpw ★" },
-      { id: "IQ4_NL", sub: "4.5 bpw" },
-      { id: "IQ4_XS", sub: "4.2 bpw" },
-    ];
-    const GGUF_LO = [
-      { id: "Q3_K_M", sub: "3.9 bpw" },
-      { id: "IQ3_M", sub: "3.7 bpw" },
-      { id: "IQ3_XS", sub: "3.3 bpw" },
-      { id: "Q2_K", sub: "3.0 bpw" },
-      { id: "IQ2_M", sub: "2.7 bpw" },
-      { id: "IQ2_XXS", sub: "2.1 bpw" },
-      { id: "IQ1_M", sub: "1.8 bpw" },
-    ];
+function validateHubRepo() {
+  const val = document.getElementById('hubRepo').value.trim();
+  const hint = document.getElementById('hubHint');
+  if (!val) { hint.textContent = ''; hint.className = 'hint'; return true; }
+  const ok = val.split('/').length === 2 && !val.includes(':') && /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(val);
+  hint.textContent = ok ? 'Valid Hugging Face repo ID format.' : 'Use exact username/repo-name format (single "/", no ":").';
+  hint.className = 'hint ' + (ok ? 'ok' : 'err');
+  return ok;
+}
 
-    let selectedFormat = "Q4_K_M";
-    let activePath = "";
-    let activeRecipe = null;
-    let lastProfile = null;
-    let valTimer = null;
+function buildRecipePayload() {
+  const rawInput = document.getElementById('modelInput').value.trim() || 'org/your-model';
+  const slug = rawInput.split('/').pop().split(':')[0].replace(/[^a-zA-Z0-9_-]+/g, '_') || 'ultron_model';
+  const hubRepo = document.getElementById('hubRepo').value.trim();
+  const validHub = validateHubRepo() && hubRepo;
+  return {
+    name: slug,
+    description: `1-to-1 high-fidelity compressed release (${state.format}) forged with UltronForge.`,
+    source: {
+      input: rawInput,
+      trust_remote_code: document.getElementById('trustRemote').checked,
+      param_billions: state.paramB,
+    },
+    compress: { quantization: { target_format: state.format } },
+    storage: {
+      mode: document.getElementById('storageMode').value,
+      external_mount_path: document.getElementById('extMountPath').value.trim() || '/content/drive/MyDrive/UltronForge_Workspace',
+    },
+    publish: {
+      push_to_hub: document.getElementById('pushHub').checked && Boolean(validHub),
+      hub_repo_id: validHub ? hubRepo : null,
+      private: document.getElementById('privateHub').checked,
+    },
+    runtime: { github_repo: document.getElementById('ghRepo').value.trim() || 'bamboysan/ultronforge' },
+  };
+}
 
-    const editor = document.getElementById("codeEditor");
-    const gutter = document.getElementById("gutter");
+let _syncTimer = null;
+function syncState() {
+  const inp = document.getElementById('modelInput').value.trim() || 'https://huggingface.co/org/model-name';
+  const stg = document.getElementById('storageMode').value;
+  const hub = document.getElementById('hubRepo').value.trim();
+  let cmd = `python -m ultronforge.runner --input "${inp}" --format ${state.format} --storage ${stg}`;
+  if (stg === 'external_mount_spillover') cmd += ` --external-dir "${document.getElementById('extMountPath').value.trim()}"`;
+  if (document.getElementById('pushHub').checked && hub) cmd += ` --push-to-hub "${hub}"`;
+  if (document.getElementById('privateHub').checked) cmd += ' --private';
+  if (document.getElementById('trustRemote').checked) cmd += ' --trust-remote-code';
+  document.getElementById('cliPreview').textContent = cmd;
 
-    function toast(msg) {
-      const t = document.getElementById("toast");
-      t.textContent = msg;
-      t.style.display = "block";
-      setTimeout(() => { t.style.display = "none"; }, 3600);
-    }
+  clearTimeout(_syncTimer);
+  _syncTimer = setTimeout(fetchEstimate, 220);
+}
 
-    function switchRightTab(tab) {
-      ["yaml", "card", "term", "arch"].forEach(k => {
-        document.getElementById("st-" + k).classList.toggle("active", k === tab);
-        document.getElementById("sp-" + k).classList.toggle("active", k === tab);
-      });
-      if (tab === "term") refreshFiles();
-      if (tab === "arch") loadReports();
-    }
-
-    function updateGutter() {
-      const n = editor.value.split("\n").length;
-      let s = "";
-      for (let i = 1; i <= n; i++) s += i + "\n";
-      gutter.textContent = s;
-      gutter.scrollTop = editor.scrollTop;
-    }
-    editor.addEventListener("scroll", () => { gutter.scrollTop = editor.scrollTop; });
-    editor.addEventListener("input", () => {
-      updateGutter();
-      clearTimeout(valTimer);
-      valTimer = setTimeout(() => validateYaml(false), 320);
+async function fetchEstimate() {
+  try {
+    const res = await fetch('/api/estimate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(buildRecipePayload()),
     });
-    editor.addEventListener("keydown", (e) => {
-      if (e.key === "Tab") {
-        e.preventDefault();
-        const s = editor.selectionStart, end = editor.selectionEnd;
-        editor.value = editor.value.slice(0, s) + "  " + editor.value.slice(end);
-        editor.selectionStart = editor.selectionEnd = s + 2;
-        updateGutter();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-        e.preventDefault(); saveRecipe();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-        e.preventDefault(); validateYaml(true);
-      }
+    if (!res.ok) return;
+    const data = await res.json();
+    const est = data.estimate;
+    const outGb = est.total_output_artifacts_gb || 0;
+    const fullGb = est.full_artifact_gb || 1;
+    const ratio = outGb > 0 ? (fullGb / outGb).toFixed(1) : '1.0';
+    document.getElementById('estSizeBig').textContent = `~${outGb.toFixed(2)} GB`;
+    document.getElementById('estRatioSub').textContent = `${ratio}x smaller vs ~${fullGb.toFixed(1)} GB BF16 source`;
+    document.getElementById('kvParams').textContent = `${est.effective_output_params_b.toFixed(2)}B (${est.active_params_b.toFixed(2)}B active)`;
+    document.getElementById('kvRam').textContent = `${est.streaming_peak_ram_gb.toFixed(2)} GB`;
+    document.getElementById('kvStorage').textContent = est.recommended_storage_mode;
+    document.getElementById('kvPeak').textContent = `${est.peak_workspace_gb.toFixed(1)} GB`;
+    document.getElementById('estStatus').textContent = est.feasibility;
+  } catch (e) {}
+}
+
+async function inspectModel() {
+  const raw = document.getElementById('modelInput').value.trim();
+  if (!raw) { showToast('Enter a Hugging Face URL, Repo ID, or Ollama command first.'); return; }
+  const btn = document.getElementById('btnInspect');
+  btn.disabled = true; btn.textContent = 'Inspecting...';
+  try {
+    const res = await fetch('/api/inspect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model_input: raw, allow_network: true }),
     });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Inspection failed');
+    const p = data.profile;
+    state.paramB = p.estimated_params_b || 8.0;
+    document.getElementById('archStrip').classList.add('visible');
+    document.getElementById('archResolved').textContent = `${data.resolved.repo_or_path} (${data.resolved.source_kind})`;
+    document.getElementById('archCompat').textContent = `GGUF: ${p.gguf_compatibility}`;
+    document.getElementById('archMetrics').innerHTML = [
+      ['Model Type', p.model_type],
+      ['Topology', p.is_moe ? `MoE ${p.num_experts}E (top-${p.num_active_experts})` : 'Dense'],
+      ['Attention', p.attention_type],
+      ['Source Size', `~${p.source_disk_gb} GB (${p.num_shards} shards)`],
+    ].map(([k, v]) => `<div class="metric-mini"><div class="k">${k}</div><div class="v" title="${v}">${v}</div></div>`).join('');
+    if (p.requires_trust_remote_code) document.getElementById('trustRemote').checked = true;
+    showToast(`Inspected ${p.model_type} (~${p.source_disk_gb} GB)`);
+    syncState();
+  } catch (err) {
+    showToast(`Inspect error: ${err.message}`);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Inspect';
+  }
+}
 
-    function renderFormatGrids() {
-      const mk = list => list.map(f =>
-        `<span class="fmt-pill ${f.id === selectedFormat ? "selected" : ""}" data-fmt="${f.id}" onclick="selectSingleFormat('${f.id}')">${f.id} <span class="sub-b">${f.sub}</span></span>`
-      ).join("");
-      document.getElementById("uxFmtGrid").innerHTML = mk(UX_FORMATS);
-      document.getElementById("gpuFmtGrid").innerHTML = mk(GPU_FORMATS);
-      document.getElementById("ggufHiGrid").innerHTML = mk(GGUF_HI);
-      document.getElementById("ggufLoGrid").innerHTML = mk(GGUF_LO);
-      document.getElementById("selectedFmtBadge").textContent = "1 Output: " + selectedFormat;
-      document.getElementById("outFmtDisplay").textContent = selectedFormat;
+async function compileNotebook(mode) {
+  if (!validateHubRepo()) { showToast('Fix Hugging Face repo ID format first.'); return; }
+  try {
+    const res = await fetch(`/api/colab/generate?mode=${mode}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(buildRecipePayload()),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Compile failed');
+    showToast(`Compiled ${data.notebook_filename} — downloading...`);
+    window.location.href = data.download_url;
+  } catch (err) {
+    showToast(`Error: ${err.message}`);
+  }
+}
+
+async function saveRecipeFile() {
+  const payload = buildRecipePayload();
+  try {
+    const estRes = await fetch('/api/estimate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const estData = await estRes.json();
+    const path = `recipes/${payload.name}.yaml`;
+    const wr = await fetch('/api/files/write', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, content: estData.yaml }),
+    });
+    if (!wr.ok) throw new Error('Write failed');
+    showToast(`Saved ${path}`);
+  } catch (err) {
+    showToast(`Save error: ${err.message}`);
+  }
+}
+
+function copyCliCommand() {
+  navigator.clipboard.writeText(document.getElementById('cliPreview').textContent);
+  showToast('CLI command copied to clipboard!');
+}
+
+/* ==================== ULTRON-X LAB ==================== */
+async function runProof() {
+  const btn = document.getElementById('btnProve');
+  const box = document.getElementById('proofContainer');
+  btn.disabled = true; btn.textContent = 'Running Benchmark...';
+  box.innerHTML = 'Running live NumPy & Sparse MoE logit-parity matrix benchmarks...';
+  try {
+    const res = await fetch('/api/prove/ultron-x');
+    const data = await res.json();
+    const maxSqnr = Math.max(...data.dense_benchmark.map(r => Math.max(0, r.output_sqnr_db)), 25);
+    let html = `<div style="text-align:left;margin-bottom:18px;">
+      <div style="font-weight:700;margin-bottom:8px;color:var(--cyan);">Proof A — Heavy-Tailed Dense Projection (${data.elapsed_seconds}s)</div>
+      <table><thead><tr><th>Method</th><th>Effective BPW</th><th>Ratio</th><th>Output SQNR (dB)</th><th>Cosine</th></tr></thead><tbody>`;
+    for (const r of data.dense_benchmark) {
+      const pct = Math.max(4, Math.min(100, (Math.max(0, r.output_sqnr_db) / maxSqnr) * 100));
+      const hi = r.method.includes('ULTRON-X') ? 'highlight-row' : '';
+      html += `<tr class="${hi}"><td class="mono"><strong>${r.method}</strong></td><td class="mono">${r.effective_bpw}</td><td class="mono">${r.ratio_vs_bf16}x</td>
+        <td><div style="display:flex;align-items:center;gap:10px;"><div class="bar-track" style="width:120px;"><div class="bar-fill" style="width:${pct}%"></div></div><span class="mono">${r.output_sqnr_db} dB</span></div></td>
+        <td class="mono">${r.output_cosine.toFixed(5)}</td></tr>`;
     }
-
-    function selectSingleFormat(fmt) {
-      selectedFormat = fmt;
-      renderFormatGrids();
-      syncToYaml();
+    html += `</tbody></table></div><div style="text-align:left;">
+      <div style="font-weight:700;margin-bottom:8px;color:var(--emerald);">Proof B — Sparse MoE Block + Top-4 Routing + Logit Parity (100GB+ Scale)</div>
+      <table><thead><tr><th>Method</th><th>Expert BPW</th><th>Projected Size</th><th>Logit KL ↓</th><th>Top-1 Agreement ↑</th></tr></thead><tbody>`;
+    for (const r of data.moe_benchmark) {
+      const hi = r.method.includes('ULTRON-X') ? 'highlight-row' : '';
+      html += `<tr class="${hi}"><td class="mono"><strong>${r.method}</strong></td><td class="mono">${r.expert_bpw}</td><td class="mono">${r.projected_114gb_to_gb} GB (${r.compression_ratio}x)</td>
+        <td class="mono">${r.logit_kl_div.toFixed(3)}</td>
+        <td><div style="display:flex;align-items:center;gap:10px;"><div class="bar-track" style="width:110px;"><div class="bar-fill" style="width:${r.top1_agreement_pct}%"></div></div><span class="mono">${r.top1_agreement_pct}%</span></div></td></tr>`;
     }
+    html += '</tbody></table></div>';
+    box.innerHTML = html;
+    showToast(`Proof completed in ${data.elapsed_seconds}s`);
+  } catch (err) {
+    box.innerHTML = `Error running proof: ${err.message}`;
+  } finally {
+    btn.disabled = false; btn.textContent = 'Run Live Scientific Proof';
+  }
+}
 
-    function validateHubInput() {
-      const el = document.getElementById("cHubRepo");
-      const hint = document.getElementById("hubHint");
-      const v = el.value.trim();
-      if (!v) { el.classList.remove("invalid"); hint.textContent = ""; return true; }
-      if (HF_REPO_RE.test(v) && v.split("/").length === 2 && !v.includes(":")) {
-        el.classList.remove("invalid");
-        hint.className = "hint hint-ok";
-        hint.textContent = "✓ Valid: huggingface.co/" + v;
-        return true;
+/* ==================== SERVE & TUNNEL ==================== */
+function updateServeSnippets() {
+  const m = document.getElementById('srvModel').value.trim() || './my_model';
+  const port = document.getElementById('srvPort').value || '8000';
+  const key = document.getElementById('srvKey').value.trim();
+  const tun = document.getElementById('srvTunnel').checked;
+
+  let cli = `ultronforge serve "${m}" --port ${port}`;
+  if (tun) cli += ' --tunnel';
+  if (key) cli += ` --api-key "${key}"`;
+  document.getElementById('srvCliBox').textContent = cli;
+
+  const baseUrl = tun ? 'https://<your-tunnel>.trycloudflare.com/v1' : `http://127.0.0.1:${port}/v1`;
+  document.getElementById('srvPyBox').textContent =
+`from openai import OpenAI
+
+client = OpenAI(base_url="${baseUrl}", api_key="${key || 'not-needed'}")
+resp = client.chat.completions.create(
+    model="ultronforge-model",
+    messages=[{"role": "user", "content": "Explain how Sparse MoE compression works."}],
+)
+print(resp.choices[0].message.content)`;
+
+  const authHdr = key ? ` \\\n  -H "Authorization: Bearer ${key}"` : '';
+  document.getElementById('srvCurlBox').textContent =
+`curl ${baseUrl}/chat/completions \\
+  -H "Content-Type: application/json"${authHdr} \\
+  -d '{"model":"ultronforge-model","messages":[{"role":"user","content":"Hello!"}]}'`;
+}
+
+/* ==================== CODE & MODEL CARD IDE ==================== */
+async function loadFileTree() {
+  const el = document.getElementById('fileTree');
+  try {
+    const res = await fetch('/api/files/tree');
+    const data = await res.json();
+    let html = '';
+    function renderNodes(nodes, depth) {
+      for (const n of nodes) {
+        if (n.kind === 'dir') {
+          html += `<div class="tree-dir" style="padding-left:${6 + depth * 10}px">${n.name}/</div>`;
+          renderNodes(n.children || [], depth + 1);
+        } else {
+          html += `<div class="tree-item" style="padding-left:${10 + depth * 10}px" onclick="openFile('${n.path}')">${n.name}</div>`;
+        }
       }
-      el.classList.add("invalid");
-      hint.className = "hint hint-err";
-      hint.textContent = "✕ Gunakan format 'username/nama-repo' (1 garis miring '/', tanpa ':').";
-      return false;
     }
+    renderNodes(data.tree || [], 0);
+    el.innerHTML = html;
+  } catch (err) {
+    el.textContent = 'Failed to load tree.';
+  }
+}
 
-    function updateMirrorStrip(est) {
-      const srcIn = activeRecipe?.source?.input || "org/model-name";
-      document.getElementById("srcNameDisplay").textContent = srcIn;
-      const srcGb = lastProfile?.source_disk_gb || (est ? est.full_artifact_gb : 0);
-      const outGb = est ? est.total_output_artifacts_gb : 0;
+async function openFile(path) {
+  try {
+    const res = await fetch('/api/files/read?path=' + encodeURIComponent(path));
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Read error');
+    state.activeFile = data.path;
+    document.getElementById('activeFilePath').textContent = data.path + (data.writable ? '' : ' (read-only)');
+    document.getElementById('yamlEditor').value = data.content;
+    if (data.ext === '.yaml' || data.ext === '.yml') validateYamlEditor();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
 
-      if (lastProfile) {
-        const topo = lastProfile.is_moe
-          ? `Sparse MoE (${lastProfile.num_experts}E, top-${lastProfile.num_active_experts})`
-          : "Dense Transformer";
-        document.getElementById("srcMetaDisplay").innerHTML = `
-          <span class="badge b-cyan">${lastProfile.model_type}</span>
-          <span>${topo}</span>
-          <span>• ${lastProfile.attention_type}</span>
-          <span>• ${lastProfile.num_layers} layers</span>
-          ${lastProfile.has_native_mtp ? '<span class="badge b-green">Native MTP</span>' : ""}
-          <span>• ~${lastProfile.source_disk_gb} GB</span>`;
-        document.getElementById("outMetaDisplay").innerHTML = `
-          <span class="badge b-green">Arsitektur Identik (${topo})</span>
-          <span>• Estimasi Output: <strong>~${outGb.toFixed(2)} GB</strong></span>`;
-      } else if (est) {
-        document.getElementById("outMetaDisplay").innerHTML = `
-          <span class="badge b-green">Arsitektur Mengikuti Sumber</span>
-          <span>• Estimasi Output: <strong>~${outGb.toFixed(2)} GB</strong></span>`;
-      }
+let _valTimer = null;
+function debouncedValidate() {
+  clearTimeout(_valTimer);
+  _valTimer = setTimeout(validateYamlEditor, 350);
+}
 
-      if (srcGb > 0 && outGb > 0) {
-        const ratio = (srcGb / outGb).toFixed(1);
-        document.getElementById("ratioBadge").textContent = `${srcGb.toFixed(1)} GB → ${outGb.toFixed(1)} GB (${ratio}×)`;
-      } else {
-        document.getElementById("ratioBadge").textContent = "1 : 1 Mirror";
-      }
-    }
+async function validateYamlEditor() {
+  const text = document.getElementById('yamlEditor').value;
+  if (!state.activeFile.endsWith('.yaml') && !state.activeFile.endsWith('.yml')) return;
+  try {
+    const res = await fetch('/api/yaml/validate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ yaml_text: text }),
+    });
+    state.lastValidation = await res.json();
+    renderIdePreview();
+  } catch (e) {}
+}
 
-    function populateFromRecipe(rec) {
-      activeRecipe = JSON.parse(JSON.stringify(rec));
-      const q = rec.compress?.quantization || {};
-      selectedFormat = q.target_format || (q.gguf_quants?.[0]) || (q.gpu_quants?.[0]) || "Q4_K_M";
-      renderFormatGrids();
+function switchPreviewTab(tab, btn) {
+  state.previewTab = tab;
+  document.querySelectorAll('#view-ide .seg-tab').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  renderIdePreview();
+}
 
-      document.getElementById("cRotOn").checked = (rec.compress?.rotation_mode || "offline_fusable") !== "none";
-      document.getElementById("cMixedOn").checked = rec.compress?.sensitivity_mixed_precision !== false;
-      document.getElementById("cImatrixOn").checked = q.use_imatrix !== false;
-      document.getElementById("cRecoveryOn").checked = Boolean(rec.compress?.parity_recovery?.enabled);
-      document.getElementById("cStorage").value = rec.storage?.mode || "auto";
-      document.getElementById("storageBadge").textContent = "Storage: " + (rec.storage?.mode || "auto");
-      document.getElementById("cKlGate").value = rec.compress?.kl_quality_gate ?? 0.03;
-      document.getElementById("cTrustRc").checked = Boolean(rec.source?.trust_remote_code);
-      document.getElementById("cHubRepo").value = rec.publish?.hub_repo_id || "";
-      document.getElementById("cPushHub").checked = Boolean(rec.publish?.push_to_hub);
-      document.getElementById("cPrivateHub").checked = Boolean(rec.publish?.private);
-      document.getElementById("cGhRepo").value = rec.runtime?.github_repo || "bamboysan/ultronforge";
-      document.getElementById("ghPill").textContent = "🔒 GitHub: " + (rec.runtime?.github_repo || "bamboysan/ultronforge");
-      validateHubInput();
-    }
+function renderIdePreview() {
+  const pre = document.getElementById('idePreview');
+  const v = state.lastValidation;
+  if (!v) { pre.textContent = 'Open any YAML recipe to preview live HF Model Card & compiled Cloud Python.'; return; }
+  if (state.previewTab === 'card') pre.textContent = v.valid ? v.model_card : JSON.stringify(v.problems, null, 2);
+  else if (state.previewTab === 'script') pre.textContent = v.valid ? v.cloud_script : JSON.stringify(v.problems, null, 2);
+  else pre.textContent = v.valid ? 'Schema Valid — 0 errors.\n\n' + JSON.stringify(v.estimate, null, 2) : JSON.stringify(v.problems, null, 2);
+}
 
-    async function syncToYaml() {
-      if (!validateHubInput()) return;
-      const base = activeRecipe ? JSON.parse(JSON.stringify(activeRecipe)) : { name: "ultron_compressed", source: { input: "org/model-name" } };
-      delete base.models;
-      base.source = base.source || { input: "org/model-name" };
-      base.source.trust_remote_code = document.getElementById("cTrustRc").checked;
-      base.architecture_transform = { mode: "native", mtp_mode: "preserve" };
-      base.compress = base.compress || {};
-      base.compress.rotation_mode = document.getElementById("cRotOn").checked ? "offline_fusable" : "none";
-      base.compress.sensitivity_mixed_precision = document.getElementById("cMixedOn").checked;
-      base.compress.kl_quality_gate = parseFloat(document.getElementById("cKlGate").value) || 0.03;
-      base.compress.parity_recovery = { ...(base.compress.parity_recovery || {}), enabled: document.getElementById("cRecoveryOn").checked };
-      base.compress.quantization = {
-        enabled: true,
-        target_format: selectedFormat,
-        use_imatrix: document.getElementById("cImatrixOn").checked,
-        gguf_intermediate_type: "q8_0",
-        gguf_protect_output_type: "Q6_K",
-        gguf_protect_embed_type: "Q6_K",
-      };
-      base.storage = {
-        mode: document.getElementById("cStorage").value,
-        workspace_dir: "./runs/workspace",
-        external_mount_path: "/content/drive/MyDrive/UltronForge_Workspace",
-        cleanup_intermediates: true,
-        resumable: true,
-      };
-      base.publish = {
-        push_to_hub: document.getElementById("cPushHub").checked,
-        hub_repo_id: document.getElementById("cHubRepo").value.trim() || null,
-        private: document.getElementById("cPrivateHub").checked,
-        generate_model_card: true,
-        use_large_folder_upload: true,
-      };
-      base.runtime = {
-        ...(base.runtime || {}),
-        profile: "auto",
-        github_repo: document.getElementById("cGhRepo").value.trim() || "bamboysan/ultronforge",
-        github_branch: "main",
-        use_hf_transfer: false,
-      };
-      document.getElementById("storageBadge").textContent = "Storage: " + base.storage.mode;
-      document.getElementById("ghPill").textContent = "🔒 GitHub: " + base.runtime.github_repo;
+async function saveCurrentFile() {
+  try {
+    const res = await fetch('/api/files/write', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: state.activeFile, content: document.getElementById('yamlEditor').value }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Save failed');
+    showToast(`Saved ${data.path}`);
+  } catch (err) {
+    showToast(err.message);
+  }
+}
 
-      const res = await fetch("/api/estimate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(base),
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      activeRecipe = base;
-      editor.value = data.yaml;
-      updateGutter();
-      document.getElementById("cardPreview").textContent = data.model_card;
-      document.getElementById("yamlStatus").textContent = "● Valid YAML (1 Output: " + selectedFormat + ")";
-      document.getElementById("yamlStatus").style.color = "var(--emerald)";
-      updateMirrorStrip(data.estimate);
-    }
+/* ==================== CLI CONSOLE ==================== */
+function runQuickCli(cmd) {
+  document.getElementById('cliInput').value = cmd;
+  execCli();
+}
 
-    async function inspectModel() {
-      const raw = document.getElementById("omniInput").value.trim();
-      if (!raw) return toast("Tempel URL Hugging Face atau perintah Ollama terlebih dahulu.");
-      appendTerm(`$ inspect ${raw}`);
-      toast("Membaca metadata arsitektur model...");
-      const res = await fetch("/api/inspect", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model_input: raw, allow_network: true }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        appendTerm("[ERROR] " + data.detail);
-        return toast("Inspect gagal: " + data.detail);
-      }
-      lastProfile = data.profile;
-      document.getElementById("archJson").textContent = JSON.stringify({ resolved: data.resolved, profile: data.profile }, null, 2);
+async function execCli() {
+  const cmd = document.getElementById('cliInput').value.trim();
+  if (!cmd) return;
+  const out = document.getElementById('termOut');
+  out.textContent = `$ ultronforge ${cmd}\nRunning...`;
+  try {
+    const res = await fetch('/api/cli/exec', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: cmd }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Command rejected');
+    out.textContent = `$ ${data.command}  (exit ${data.exit_code})\n\n${data.stdout || ''}${data.stderr ? '\n[stderr]\n' + data.stderr : ''}`;
+  } catch (err) {
+    out.textContent = `Error: ${err.message}`;
+  }
+}
 
-      const path = `recipes/${data.starter_recipe.name}.yaml`;
-      await fetch("/api/files/write", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path, content: data.starter_yaml }),
-      });
-      await openRecipe(path);
-      updateMirrorStrip(data.estimate);
-      appendTerm(`[OK] ${data.resolved.repo_or_path} | ${data.profile.model_type} | ~${data.profile.source_disk_gb} GB -> ${path}`);
-      toast(`Model siap dipadatkan: ${data.resolved.repo_or_path}`);
-    }
+/* ==================== ARTIFACTS ==================== */
+async function loadArtifacts() {
+  const box = document.getElementById('notebooksList');
+  try {
+    const res = await fetch('/api/notebooks');
+    const data = await res.json();
+    const nbs = data.notebooks || [];
+    if (!nbs.length) { box.innerHTML = '<div class="card-sub">No compiled notebooks yet.</div>'; return; }
+    box.innerHTML = nbs.map(n => `
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-label mono">${n.filename}</div>
+          <div class="toggle-desc">${n.path} · ${n.size_kb} KB</div>
+        </div>
+        <a class="btn btn-primary btn-sm" href="${n.download_url}" style="text-decoration:none;">Download .ipynb</a>
+      </div>
+    `).join('');
+  } catch (e) {}
+}
 
-    async function validateYaml(notify = true) {
-      const res = await fetch("/api/yaml/validate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ yaml_text: editor.value }),
-      });
-      const data = await res.json();
-      const st = document.getElementById("yamlStatus");
-      if (!data.valid) {
-        const msg = data.problems?.[0] ? `${data.problems[0].loc}: ${data.problems[0].msg}` : "Invalid YAML";
-        st.textContent = "✕ " + msg;
-        st.style.color = "var(--rose)";
-        if (notify) toast("Validasi gagal: " + msg);
-        return null;
-      }
-      populateFromRecipe(data.recipe);
-      document.getElementById("cardPreview").textContent = data.model_card;
-      st.textContent = "● Valid YAML (1 Output: " + selectedFormat + ")";
-      st.style.color = "var(--emerald)";
-      updateMirrorStrip(data.estimate);
-      if (notify) toast("Resep valid!");
-      return data.recipe;
-    }
-
-    async function saveRecipe() {
-      if (!activePath) activePath = "recipes/custom_compression.yaml";
-      const res = await fetch("/api/files/write", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: activePath, content: editor.value }),
-      });
-      if (!res.ok) return toast("Gagal menyimpan.");
-      toast("Tersimpan: " + activePath);
-      await validateYaml(false);
-    }
-
-    async function exportNotebook(mode) {
-      const rec = await validateYaml(true);
-      if (!rec) return;
-      const res = await fetch(`/api/colab/generate?mode=${mode}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(rec),
-      });
-      const data = await res.json();
-      if (!res.ok) return toast("Gagal kompilasi notebook.");
-      appendTerm(`[OK] Exported ${mode} Colab notebook -> ${data.notebook_path}`);
-      toast("Mengunduh " + data.notebook_filename);
-      const a = document.createElement("a");
-      a.href = data.download_url;
-      a.download = data.notebook_filename;
-      a.click();
-      refreshFiles();
-    }
-
-    async function openRecipe(path) {
-      const res = await fetch("/api/files/read?path=" + encodeURIComponent(path));
-      if (!res.ok) return;
-      const data = await res.json();
-      activePath = data.path;
-      document.getElementById("openFileLabel").textContent = data.path;
-      editor.value = data.content;
-      updateGutter();
-      await validateYaml(false);
-    }
-
-    async function refreshFiles() {
-      const [recR, nbR] = await Promise.all([fetch("/api/recipes"), fetch("/api/notebooks")]);
-      const recs = (await recR.json()).recipes || [];
-      const nbs = (await nbR.json()).notebooks || [];
-      let html = "";
-      recs.forEach(r => {
-        html += `<div class="file-row ${r.path === activePath ? "active" : ""}" onclick="openRecipe('${r.path}'); switchRightTab('yaml');">
-          <span>📄 ${r.path}</span><span class="badge b-cyan">YAML</span></div>`;
-      });
-      nbs.forEach(n => {
-        html += `<div class="file-row">
-          <span>📓 ${n.path} (${n.size_kb} KB)</span>
-          <a class="btn btn-sm btn-emerald" href="${n.download_url}" download="${n.filename}">Download</a></div>`;
-      });
-      document.getElementById("filesList").innerHTML = html || "<span style='color:var(--muted);'>Kosong.</span>";
-    }
-
-    function appendTerm(line) {
-      const box = document.getElementById("termBox");
-      box.textContent += "\n" + line;
-      box.scrollTop = box.scrollHeight;
-    }
-
-    async function runCliInput() {
-      const el = document.getElementById("termIn");
-      const cmd = el.value.trim();
-      if (!cmd) return;
-      el.value = "";
-      await runCli(cmd);
-    }
-
-    async function runCli(cmd) {
-      switchRightTab("term");
-      appendTerm("$ ultronforge " + cmd);
-      const res = await fetch("/api/cli/exec", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ command: cmd }),
-      });
-      const data = await res.json();
-      if (!res.ok) return appendTerm("[BLOCKED] " + data.detail);
-      if (data.stdout) appendTerm(data.stdout.trimEnd());
-      if (data.stderr) appendTerm("[stderr] " + data.stderr.trimEnd());
-    }
-
-    async function loadReports() {
-      const res = await fetch("/api/reports");
-      const list = (await res.json()).reports || [];
-      if (!list.length) return;
-      const entries = list[0].report.entries || [];
-      document.getElementById("evalBody").innerHTML = entries.map(e => `
-        <tr><td>${e.model_name}</td><td>${e.disk_gb} GB</td><td style="color:var(--emerald);">${e.overall_score}</td><td>${e.intelligence_per_gb}</td><td>${e.is_pareto_optimal ? "★" : "-"}</td></tr>
-      `).join("");
-      const W = 440, H = 170, pad = 30;
-      const maxX = Math.max(...entries.map(e => e.disk_gb), 1) * 1.15;
-      const minY = Math.max(0, Math.min(...entries.map(e => e.overall_score), 60) - 8);
-      const maxY = Math.min(100, Math.max(...entries.map(e => e.overall_score), 95) + 4);
-      const sx = x => pad + (x / maxX) * (W - pad * 1.6);
-      const sy = y => H - pad - ((y - minY) / Math.max(maxY - minY, 1)) * (H - pad * 1.5);
-      const dots = entries.map(e => `<circle cx="${sx(e.disk_gb)}" cy="${sy(e.overall_score)}" r="5" fill="${e.role==='compressed'?'#10b981':'#22d3ee'}" /><text x="${sx(e.disk_gb)+8}" y="${sy(e.overall_score)+3}" fill="#cbd5e1" font-size="9" font-family="monospace">${e.model_name.slice(0,22)}</text>`).join("");
-      document.getElementById("paretoBox").innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%"><line x1="${pad}" y1="${H-pad}" x2="${W-10}" y2="${H-pad}" stroke="#1e293b"/><line x1="${pad}" y1="10" x2="${pad}" y2="${H-pad}" stroke="#1e293b"/>${dots}</svg>`;
-    }
-
-    async function runUltronXProof() {
-      const box = document.getElementById("uxProofBox");
-      box.innerHTML = "<span style='color:var(--cyan);'>Menjalankan komputasi pembuktian linear algebra (Dense + Sparse MoE Top-4 Routing + KL Parity)...</span>";
-      const res = await fetch("/api/prove/ultron-x");
-      const data = await res.json();
-      const rows = (data.moe_benchmark || []).map(r => `
-        <tr>
-          <td style="${r.method.startsWith('ULTRON-X') ? 'color:var(--emerald); font-weight:700;' : ''}">${r.method}</td>
-          <td>${r.projected_114gb_to_gb} GB (${r.compression_ratio}×)</td>
-          <td>${r.hidden_cosine}</td>
-          <td>${r.logit_kl_div}</td>
-          <td style="font-weight:700;">${r.top1_agreement_pct}%</td>
-        </tr>`).join("");
-      box.innerHTML = `
-        <table class="mini">
-          <thead><tr><th>MoE Method (114GB Scale)</th><th>Size</th><th>Cosine</th><th>KL ↓</th><th>Top-1 ↑</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>`;
-      toast(`Live Proof selesai dalam ${data.elapsed_seconds}s!`);
-    }
-
-    async function importReport(input) {
-      if (!input.files?.[0]) return;
-      const fd = new FormData();
-      fd.append("file", input.files[0]);
-      const res = await fetch("/api/reports/upload", { method: "POST", body: fd });
-      if (res.ok) { toast("Laporan eval berhasil diimpor."); loadReports(); }
-    }
-
-    function copyActiveCode() {
-      const txt = document.getElementById("sp-card").classList.contains("active")
-        ? document.getElementById("cardPreview").textContent
-        : editor.value;
-      navigator.clipboard.writeText(txt);
-      toast("Disalin ke clipboard.");
-    }
-
-    async function boot() {
-      const sys = await (await fetch("/api/system")).json();
-      document.getElementById("verPill").textContent = "v" + sys.version;
-      document.getElementById("rtPill").textContent = sys.local_capabilities.device_name;
-      renderFormatGrids();
-      const recs = (await (await fetch("/api/recipes")).json()).recipes || [];
-      if (recs.length) await openRecipe(recs[0].path);
-    }
-    boot();
-  </script>
+/* ==================== BOOT ==================== */
+async function boot() {
+  renderFormatGrid();
+  syncState();
+  updateServeSnippets();
+  try {
+    const res = await fetch('/api/system');
+    const sys = await res.json();
+    document.getElementById('verPill').textContent = 'v' + sys.version;
+    const cap = sys.local_capabilities || {};
+    document.getElementById('rtDevice').textContent = cap.device_name || 'Local Runtime';
+    document.getElementById('rtMeta').textContent = `PyTorch: ${cap.has_torch ? 'Yes' : 'No'} · CUDA: ${cap.has_cuda ? 'Yes' : 'No'} · BF16: ${cap.bf16_supported ? 'Yes' : 'No'}`;
+  } catch (e) {}
+  openFile('recipes/01_balanced_compression.yaml');
+}
+boot();
+</script>
 </body>
 </html>
