@@ -99,7 +99,11 @@ def verify_ultron_x_checkpoint(
 
     by_codec: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     for k, meta in manifest.items():
-        if k in orig_map:
+        if meta["codec"] == "ultron_x_deltamoE_2d":
+            e_ids = meta.get("expert_indices") or []
+            if e_ids and f"{meta['prefix']}.{e_ids[0]}.{meta['proj_suffix']}" in orig_map:
+                by_codec.setdefault(meta["codec"], []).append((k, meta))
+        elif k in orig_map:
             by_codec.setdefault(meta["codec"], []).append((k, meta))
 
     gen = torch.Generator(device=dev)
@@ -168,6 +172,53 @@ def verify_ultron_x_checkpoint(
                     cos_list.append(_cosine_sim(y_ref, y_est))
                     sqnr_list.append(_sqnr_db(y_ref, y_est))
                 del ref_3d, mean_w, u, v, cores_q, cores_sc, oidx_all, oval_all, p_all, s_all
+
+            elif codec == "ultron_x_deltamoE_2d":
+                stor_pref = meta["storage_prefix"]
+                prefix = meta["prefix"]
+                proj_suf = meta["proj_suffix"]
+                expert_indices = meta["expert_indices"]
+                e_cnt, m, n = int(meta["shape"][0]), int(meta["shape"][1]), int(meta["shape"][2])
+                mean_w = get_comp(f"{stor_pref}.ux_mean_fp16", dev).float()
+                u = get_comp(f"{stor_pref}.ux_shared_u_q", dev).float() * get_comp(f"{stor_pref}.ux_shared_u_scale", dev).float().unsqueeze(1)
+                v = get_comp(f"{stor_pref}.ux_shared_v_q", dev).float() * get_comp(f"{stor_pref}.ux_shared_v_scale", dev).float().unsqueeze(1)
+                cores_q = get_comp(f"{stor_pref}.ux_cores_q", torch.device("cpu"))
+                cores_sc = get_comp(f"{stor_pref}.ux_cores_scale", torch.device("cpu"))
+                oidx_all = get_comp(f"{stor_pref}.ux_outlier_idx", torch.device("cpu"))
+                oval_all = get_comp(f"{stor_pref}.ux_outlier_val", torch.device("cpu"))
+                p_all = [get_comp(f"{stor_pref}.ux_plane{pi}_packed", torch.device("cpu")) for pi in range(meta["num_planes"])]
+                s_all = [get_comp(f"{stor_pref}.ux_plane{pi}_scale", torch.device("cpu")) for pi in range(meta["num_planes"])]
+
+                x = torch.randn((16, n), device=dev, generator=gen, dtype=torch.float32)
+                x[:, 0] *= 6.0
+
+                e_step = max(1, e_cnt // max(1, experts_per_moe_tensor))
+                slot_indices = list(range(0, e_cnt, e_step))[:experts_per_moe_tensor]
+                for slot_idx in slot_indices:
+                    orig_k = f"{prefix}.{expert_indices[slot_idx]}.{proj_suf}"
+                    if orig_k not in orig_map:
+                        continue
+                    w_ref = get_orig(orig_k).to(device=dev, dtype=torch.float32)
+                    c = cores_q[slot_idx].to(dev).float() * cores_sc[slot_idx].to(dev).float().unsqueeze(1)
+                    w_est = mean_w + ((u @ c) @ v)
+                    if meta["num_planes"] > 0:
+                        rot_r = _unpack_ternary_planes_runtime(
+                            [p[slot_idx].to(dev) for p in p_all],
+                            [s[slot_idx].to(dev) for s in s_all],
+                            (m, n),
+                            meta["group_size"],
+                            lut_dev,
+                        )
+                        w_est = w_est + _block_hadamard_runtime(rot_r, max_block=meta["hadamard_block"])
+                    oidx = oidx_all[slot_idx].to(device=dev, dtype=torch.long)
+                    if oidx.numel() > 0:
+                        w_est.reshape(-1).index_add_(0, oidx, oval_all[slot_idx].to(dev).float())
+
+                    y_ref = x @ w_ref.T
+                    y_est = x @ w_est.T
+                    cos_list.append(_cosine_sim(y_ref, y_est))
+                    sqnr_list.append(_sqnr_db(y_ref, y_est))
+                del mean_w, u, v, cores_q, cores_sc, oidx_all, oval_all, p_all, s_all
 
             elif codec == "ultron_x_ngram_table":
                 ref_2d = get_orig(key)
@@ -239,6 +290,8 @@ def verify_ultron_x_checkpoint(
         verdict = "CHECK_PROTECTED"
     elif "ultron_x_dense" in stats and stats["ultron_x_dense"]["mean_output_cosine"] < 0.90:
         verdict = "REVIEW_DENSE"
+    elif "ultron_x_deltamoE_2d" in stats and stats["ultron_x_deltamoE_2d"]["mean_output_cosine"] < 0.85:
+        verdict = "REVIEW_MOE_2D"
 
     return {
         "verdict": verdict,

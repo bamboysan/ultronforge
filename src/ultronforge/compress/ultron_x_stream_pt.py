@@ -10,6 +10,7 @@ from __future__ import annotations
 import gc
 import json
 import math
+import re
 import shutil
 import time
 from pathlib import Path
@@ -17,6 +18,11 @@ from typing import Any, Callable, Optional
 
 from ultronforge.compress.ultron_x_runtime import write_ultron_x_hf_loader
 from ultronforge.core.storage import ResumeCheckpointState, probe_free_disk_gb
+
+# Universal regex capturing 2D separated-expert MoE tensors across Mixtral, DeepSeek-V3/R1, Qwen3-MoE, Kimi K2.5
+_MOE_2D_EXPERT_RE = re.compile(
+    r"^(.*(?:experts|block_sparse_moe\.experts))\.(\d+)\.((?:gate_proj|up_proj|down_proj|w1|w2|w3|gate_up_proj)\.weight)$"
+)
 
 
 def _dequant_fp8_pt(w: Any, scale_inv: Any) -> Any:
@@ -73,7 +79,13 @@ def _pack_base3_pt(trits: Any) -> Any:
     return (groups * powers).sum(dim=1).to(torch.uint8)
 
 
-def _quant_ternary_planes_pt(arr: Any, group_size: int, num_planes: int) -> tuple[list[Any], list[Any]]:
+def _quant_ternary_planes_pt(
+    arr: Any,
+    group_size: int,
+    num_planes: int,
+    *,
+    return_residual: bool = False,
+) -> Any:
     import torch
 
     flat = arr.float().reshape(-1)
@@ -94,6 +106,8 @@ def _quant_ternary_planes_pt(arr: Any, group_size: int, num_planes: int) -> tupl
         packed_list.append(_pack_base3_pt(trits.reshape(-1)[:orig_len]).cpu())
         scale_list.append(gamma.reshape(-1).cpu())
         res = res - trits.float() * gamma.float()
+    if return_residual:
+        return packed_list, scale_list, res.reshape(-1)[:orig_len].reshape_as(arr)
     return packed_list, scale_list
 
 
@@ -106,13 +120,19 @@ def _quant_int8_rows_pt(mat: Any) -> tuple[Any, Any]:
     return q, sc.squeeze(-1).to(torch.float16)
 
 
-def _spectral_leverage_salience_pt(w_ref: Any, rem: Any) -> Any:
-    """Zero-pass second-order channel salience proxy combining column leverage norm + excess kurtosis.
+def _spectral_leverage_salience_pt(w_ref: Any, rem: Any, hessian_diag: Optional[Any] = None) -> Any:
+    """Two-tier second-order channel salience ranking for FP16 sparse outlier rescue.
 
-    Prioritizes heavy-tailed outlier feature channels (high norm & high kurtosis) for FP16 sparse rescue
-    without requiring a full-model calibration pass — scales cleanly to 600B+ streaming checkpoints.
+    - Tier A (when real calibration Hessian diagonal `E[X_j^2]` is provided): Optimal Brain Quantization
+      second-order importance `|R_ij| * sqrt(H_jj)`.
+    - Tier B (zero-pass streaming fallback): Spectral-leverage norm x excess-kurtosis proxy.
     """
     import torch
+
+    if hessian_diag is not None and int(hessian_diag.numel()) == int(w_ref.shape[1]):
+        h_rms = torch.sqrt(hessian_diag.to(device=w_ref.device, dtype=torch.float32).clamp(min=1e-12))
+        h_scale = (h_rms / (h_rms.median() + 1e-8)).clamp(0.1, 64.0)
+        return rem.abs() * h_scale.unsqueeze(0)
 
     col_sq = (w_ref ** 2).mean(dim=0)
     col_norm = torch.sqrt(col_sq.clamp(min=1e-12))
@@ -131,6 +151,7 @@ def _compress_3d_fused_moe_pt(
     group_size: int,
     device: str,
     adaptive_fidelity_floor: float = 0.90,
+    hessian_diag: Optional[Any] = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """GPU-accelerated ULTRON-X DeltaMoE compression on a single 3D fused MoE tensor `(E, m, n)`.
 
@@ -195,7 +216,7 @@ def _compress_3d_fused_moe_pt(
             cq_p, csc_p = _quant_int8_rows_pt(c_p)
             rem_p = d_p - (u_rec @ (cq_p.float() * csc_p.float().unsqueeze(1))) @ v_rec
             if k_out > 0:
-                sal_p = _spectral_leverage_salience_pt(w_p, rem_p).reshape(-1)
+                sal_p = _spectral_leverage_salience_pt(w_p, rem_p, hessian_diag=hessian_diag).reshape(-1)
                 _, idx_p = torch.topk(sal_p, k=k_out, sorted=False)
                 rem_p.reshape(-1)[idx_p] = 0.0
             sig_sum += float((w_p ** 2).sum().item())
@@ -229,22 +250,27 @@ def _compress_3d_fused_moe_pt(
         core_rec = (u_rec @ (cq.float() * csc.float().unsqueeze(1))) @ v_rec
         rem = d - core_rec
 
+        # Post-Residual Exact Error Cancellation: quantize Hadamard Base-3 planes FIRST so sparse FP16
+        # outlier rescue cancels BOTH weight residuals AND inverse-Hadamard quantization noise bleed!
+        if eff_planes > 0:
+            rot_r = _block_hadamard_pt(rem, max_block=128)
+            p_list, s_list, rot_err = _quant_ternary_planes_pt(
+                rot_r, group_size=group_size, num_planes=eff_planes, return_residual=True
+            )
+            for pi in range(eff_planes):
+                planes_packed[pi][ei] = p_list[pi]
+                planes_scales[pi][ei] = s_list[pi]
+            post_err = _block_hadamard_pt(rot_err, max_block=128)
+        else:
+            post_err = rem
+
         if k_out > 0:
-            sal = _spectral_leverage_salience_pt(w_e, rem).reshape(-1)
-            flat = rem.reshape(-1)
+            sal = _spectral_leverage_salience_pt(w_e, post_err, hessian_diag=hessian_diag).reshape(-1)
+            flat = post_err.reshape(-1)
             _, idx = torch.topk(sal, k=k_out, sorted=False)
             vals = flat[idx].to(torch.float16)
             out_idx_all[ei] = idx.to(torch.int32).cpu()
             out_val_all[ei] = vals.cpu()
-            flat[idx] = 0.0
-            rem = flat.reshape(m, n)
-
-        if eff_planes > 0:
-            rot_r = _block_hadamard_pt(rem, max_block=128)
-            p_list, s_list = _quant_ternary_planes_pt(rot_r, group_size=group_size, num_planes=eff_planes)
-            for pi in range(eff_planes):
-                planes_packed[pi][ei] = p_list[pi]
-                planes_scales[pi][ei] = s_list[pi]
 
     if device == "cuda":
         torch.cuda.empty_cache()
@@ -287,6 +313,7 @@ def _compress_2d_dense_pt(
     num_planes: int,
     group_size: int,
     device: str,
+    hessian_diag: Optional[Any] = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     import torch
 
@@ -310,24 +337,27 @@ def _compress_2d_dense_pt(
         v_sc = torch.empty((0,), dtype=torch.float16, device=dev)
         rem = w
 
+    p_list, s_list = ([], [])
+    if num_planes > 0:
+        rot_r = _block_hadamard_pt(rem, max_block=128)
+        p_list, s_list, rot_err = _quant_ternary_planes_pt(
+            rot_r, group_size=group_size, num_planes=num_planes, return_residual=True
+        )
+        post_err = _block_hadamard_pt(rot_err, max_block=128)
+    else:
+        post_err = rem
+
     k_out = max(1, int(round(m * n * salient_fraction))) if salient_fraction > 0 else 0
     if k_out > 0:
-        sal = _spectral_leverage_salience_pt(w, rem).reshape(-1)
-        flat = rem.reshape(-1)
+        sal = _spectral_leverage_salience_pt(w, post_err, hessian_diag=hessian_diag).reshape(-1)
+        flat = post_err.reshape(-1)
         _, idx = torch.topk(sal, k=k_out, sorted=False)
         vals = flat[idx].to(torch.float16)
         out_idx = idx.to(torch.int32).cpu()
         out_val = vals.cpu()
-        flat[idx] = 0.0
-        rem = flat.reshape(m, n)
     else:
         out_idx = torch.empty((0,), dtype=torch.int32)
         out_val = torch.empty((0,), dtype=torch.float16)
-
-    p_list, s_list = ([], [])
-    if num_planes > 0:
-        rot_r = _block_hadamard_pt(rem, max_block=128)
-        p_list, s_list = _quant_ternary_planes_pt(rot_r, group_size=group_size, num_planes=num_planes)
 
     tensors = {
         "core_u_q": u_q.cpu().contiguous(),
@@ -422,6 +452,7 @@ def stream_compress_hf_to_ultron_x(
     device: str,
     download_retry_fn: Callable[..., Any],
     purge_blob_fn: Callable[[Path], None],
+    activation_hessians: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Zero-Blob Shard-by-Shard GPU-accelerated ULTRON-X compression for 1B–600B+ Dense & MoE models."""
     import torch
@@ -484,6 +515,64 @@ def stream_compress_hf_to_ultron_x(
     processed_new_shards = 0
     t_start = time.time()
     n_shards = len(shard_list)
+    hess_map = activation_hessians or {}
+
+    # Pre-scan expected 2D separated-expert MoE groups (Mixtral, DeepSeek-V3/R1, Qwen3-MoE, Kimi K2.5)
+    # so experts spanning across adjacent shards seamlessly stack into Cross-Expert Shared-Subspace DeltaMoE!
+    moe_2d_expected: dict[tuple[str, str], set[int]] = {}
+    if weight_index is not None:
+        all_known_keys = list(weight_index["weight_map"].keys())
+    elif source_dir is not None:
+        all_known_keys = []
+        for sname_scan in shard_list:
+            with safe_open(str(source_dir / sname_scan), framework="pt", device="cpu") as f_scan:
+                all_known_keys.extend(list(f_scan.keys()))
+    else:
+        all_known_keys = []
+    for k_scan in all_known_keys:
+        clean_scan = k_scan.removesuffix("_blocks")
+        m2d = _MOE_2D_EXPERT_RE.match(clean_scan)
+        if m2d:
+            moe_2d_expected.setdefault((m2d.group(1), m2d.group(3)), set()).add(int(m2d.group(2)))
+    moe_2d_counts: dict[tuple[str, str], int] = {gk: len(idxs) for gk, idxs in moe_2d_expected.items() if len(idxs) >= 4}
+    pending_2d_groups: dict[tuple[str, str], dict[int, Any]] = {}
+
+    def _flush_2d_moe_group(gkey: tuple[str, str], target_tensors: dict[str, Any], target_shard: str) -> None:
+        prefix, proj_suf = gkey
+        grp_map = pending_2d_groups.pop(gkey)
+        sorted_ids = sorted(grp_map.keys())
+        stacked = torch.stack([grp_map[i] for i in sorted_ids], dim=0)
+        del grp_map
+        h_vec = hess_map.get(f"{prefix}.*.{proj_suf}")
+        if h_vec is None:
+            h_list = [
+                hess_map[f"{prefix}.{ei}.{proj_suf}"].float()
+                for ei in sorted_ids
+                if f"{prefix}.{ei}.{proj_suf}" in hess_map
+            ]
+            if h_list:
+                h_vec = torch.stack(h_list, dim=0).mean(dim=0)
+        packed_map, meta = _compress_3d_fused_moe_pt(
+            stacked,
+            basis_rank_ratio=moe_basis,
+            salient_fraction=salient,
+            num_planes=num_planes_moe,
+            group_size=group_size,
+            device=device,
+            hessian_diag=h_vec,
+        )
+        del stacked
+        stor_pref = f"{prefix}.ux_grp.{proj_suf.removesuffix('.weight')}"
+        for sub_k, sub_v in packed_map.items():
+            fk = f"{stor_pref}.ux_{sub_k}"
+            target_tensors[fk] = sub_v
+            out_wmap[fk] = target_shard
+        meta["codec"] = "ultron_x_deltamoE_2d"
+        meta["prefix"] = prefix
+        meta["proj_suffix"] = proj_suf
+        meta["expert_indices"] = sorted_ids
+        meta["storage_prefix"] = stor_pref
+        tensor_manifest[f"{prefix}.*.{proj_suf}"] = meta
 
     for s_idx, sname in enumerate(shard_list, start=1):
         out_sf = staging_dir / sname
@@ -537,6 +626,15 @@ def stream_compress_hf_to_ultron_x(
         with safe_open(str(raw_path), framework="pt", device="cpu") as f:
             skeys = list(f.keys())
             skey_set = set(skeys)
+            if not moe_2d_counts and n_shards == 1:
+                single_scan: dict[tuple[str, str], set[int]] = {}
+                for k_s in skeys:
+                    m2d_s = _MOE_2D_EXPERT_RE.match(k_s.removesuffix("_blocks"))
+                    if m2d_s:
+                        single_scan.setdefault((m2d_s.group(1), m2d_s.group(3)), set()).add(int(m2d_s.group(2)))
+                for gk_s, idxs_s in single_scan.items():
+                    if len(idxs_s) >= 4:
+                        moe_2d_counts[gk_s] = len(idxs_s)
             for raw_k in skeys:
                 if raw_k.endswith(("_scale_inv", "_scales", "_scale_2")) or (
                     raw_k.endswith("_scale") and raw_k.removesuffix("_scale") in skey_set
@@ -580,6 +678,16 @@ def stream_compress_hf_to_ultron_x(
                     )
                 )
 
+                m2d_hit = _MOE_2D_EXPERT_RE.match(k) if t.ndim == 2 else None
+                gkey_2d = (m2d_hit.group(1), m2d_hit.group(3)) if m2d_hit else None
+                if gkey_2d is not None and gkey_2d in moe_2d_counts:
+                    ei_2d = int(m2d_hit.group(2))  # type: ignore[union-attr]
+                    pending_2d_groups.setdefault(gkey_2d, {})[ei_2d] = t.cpu()
+                    if len(pending_2d_groups[gkey_2d]) >= moe_2d_counts[gkey_2d]:
+                        _flush_2d_moe_group(gkey_2d, out_tensors, sname)
+                    del t
+                    continue
+
                 if is_fused_moe_3d:
                     packed_map, meta = _compress_3d_fused_moe_pt(
                         t,
@@ -588,6 +696,7 @@ def stream_compress_hf_to_ultron_x(
                         num_planes=num_planes_moe,
                         group_size=group_size,
                         device=device,
+                        hessian_diag=hess_map.get(k),
                     )
                     for sub_k, sub_v in packed_map.items():
                         fk = f"{k}.ux_{sub_k}"
@@ -620,6 +729,7 @@ def stream_compress_hf_to_ultron_x(
                         num_planes=num_planes_dense,
                         group_size=group_size,
                         device=device,
+                        hessian_diag=hess_map.get(k),
                     )
                     bk = k.removesuffix(".weight")
                     for sub_k, sub_v in packed_map.items():
@@ -629,9 +739,17 @@ def stream_compress_hf_to_ultron_x(
                     tensor_manifest[k] = meta
                 del t
 
-        save_file(out_tensors, str(out_sf), metadata={"format": "pt", "codec": mode_u, "forged_by": "UltronForge"})
-        out_shard_b = out_sf.stat().st_size
-        total_out_bytes += out_shard_b
+        # Flush any remaining pending 2D MoE groups on the final shard
+        if s_idx == n_shards and pending_2d_groups:
+            for rem_gk in list(pending_2d_groups.keys()):
+                _flush_2d_moe_group(rem_gk, out_tensors, sname)
+
+        if out_tensors:
+            save_file(out_tensors, str(out_sf), metadata={"format": "pt", "codec": mode_u, "forged_by": "UltronForge"})
+            out_shard_b = out_sf.stat().st_size
+            total_out_bytes += out_shard_b
+        else:
+            out_shard_b = 0
         del out_tensors
 
         # TRUE zero-blob purge immediately after each shard!
@@ -663,10 +781,10 @@ def stream_compress_hf_to_ultron_x(
 
     cfg_out = dict(raw_cfg)
     cfg_out["ultron_x_codec"] = {
-        "version": "3.0",
+        "version": "3.1",
         "mode": mode_u,
         "group_size": group_size,
-        "salience": "spectral_leverage_kurtosis",
+        "salience": "activation_hessian" if hess_map else "spectral_leverage_kurtosis",
     }
     (staging_dir / "config.json").write_text(json.dumps(cfg_out, indent=2), encoding="utf-8")
     write_ultron_x_hf_loader(staging_dir)

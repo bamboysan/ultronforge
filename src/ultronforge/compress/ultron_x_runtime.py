@@ -1,8 +1,9 @@
 """Standalone PyTorch / Hugging Face On-the-Fly Low-VRAM Runtime Loader bundled into every ULTRON-X repo.
 
-Version 2.0 enables TRUE On-the-Fly Compressed Inference so massive 100GB+ Sparse MoE + PLE checkpoints
-(compressed to ~10-12 GB by ULTRON-X) can actually load, chat, and run benchmarks directly inside a
-single ~10-16 GB GPU without ever decompressing all 100GB+ weights into VRAM or RAM!
+Version 3.1 enables TRUE On-the-Fly Compressed Inference with Zero-Materialization Factored MoE GEMV,
+Universal 2D Separated-Expert DeltaMoE banks (Mixtral / DeepSeek / Qwen3-MoE / Kimi), and bounded
+Zipfian Hot-Expert LRU Caching + Async CUDA Stream Prefetching so massive 100GB–600GB+ checkpoints
+can load, chat, and benchmark cleanly on a single GPU without ever decompressing full weights!
 """
 
 from __future__ import annotations
@@ -117,11 +118,12 @@ def _unpack_ngram_rows_runtime(
     return _block_hadamard_runtime(acc, max_block=hadamard_block)
 
 
-ULTRON_X_LOADER_SOURCE = '''"""ULTRON-X HSR-Codec v2.0 Standalone On-the-Fly Low-VRAM PyTorch Loader (Auto-bundled by UltronForge).
+ULTRON_X_LOADER_SOURCE = '''"""ULTRON-X HSR-Codec v3.1 Standalone On-the-Fly Low-VRAM PyTorch Loader (Auto-bundled by UltronForge).
 
-Runs massive 100GB+ Sparse MoE + PLE + Dense models compressed by ULTRON-X directly inside ~9-16 GB VRAM
-by keeping experts, dense projections, and N-gram tables compressed in memory and reconstructing ONLY the
-exact active experts and looked-up rows on-the-fly during forward()!
+Runs massive 100GB-600GB+ Sparse MoE (3D Fused & 2D Separated-Expert DeltaMoE) + PLE + Dense models
+compressed by ULTRON-X directly inside bounded GPU VRAM by keeping weights compressed in memory,
+computing Zero-Materialization Factored MoE GEMV on active experts, and optionally paging cold experts
+through a Zipfian Hot-Expert LRU Cache with async CUDA-stream prefetching.
 
 Example:
     from ultron_x_loader import load_ultron_x_model, run_quick_intelligence_suite
@@ -131,6 +133,7 @@ Example:
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import gc
 import json
 import math
@@ -356,8 +359,107 @@ class UltronXShardedNgramEmbedding(nn.Module):
         return out.reshape(*orig_shape, self.width).to(device=out_dev, dtype=self.target_dtype)
 
 
+class _ExpertLRUCache:
+    """Standalone bounded Zipfian Hot-Expert LRU Cache with non-blocking CUDA-stream async prefetch."""
+
+    def __init__(
+        self,
+        cpu_bank: dict[str, Any],
+        *,
+        num_experts: int,
+        max_cached_experts: int,
+        device: torch.device,
+    ) -> None:
+        self.num_experts = int(num_experts)
+        self.max_cached = max(1, min(int(max_cached_experts), self.num_experts))
+        self.device = torch.device(device)
+        self.is_cuda = self.device.type == "cuda"
+        self.stats = {"hits": 0, "prefetch_hits": 0, "misses": 0, "evictions": 0}
+        self._cpu_bank: dict[str, Any] = {}
+        for k, v in cpu_bank.items():
+            if isinstance(v, list):
+                self._cpu_bank[k] = [t.pin_memory() if (self.is_cuda and t.device.type == "cpu") else t for t in v]
+            elif isinstance(v, torch.Tensor):
+                self._cpu_bank[k] = v.pin_memory() if (self.is_cuda and v.device.type == "cpu") else v
+            else:
+                self._cpu_bank[k] = v
+        self._cache: OrderedDict[int, dict[str, Any]] = OrderedDict()
+        self._inflight: dict[int, tuple[dict[str, Any], Any]] = {}
+        self._stream = torch.cuda.Stream(device=self.device) if self.is_cuda else None
+
+    def _slice_to_device(self, ei: int, *, non_blocking: bool) -> dict[str, Any]:
+        entry: dict[str, Any] = {}
+        for k, v in self._cpu_bank.items():
+            if isinstance(v, list):
+                entry[k] = [t[ei].to(self.device, non_blocking=non_blocking) for t in v]
+            else:
+                entry[k] = v[ei].to(self.device, non_blocking=non_blocking)
+        return entry
+
+    def _insert_lru(self, ei: int, payload: dict[str, Any]) -> None:
+        if ei in self._cache:
+            self._cache.move_to_end(ei)
+            return
+        while len(self._cache) >= self.max_cached:
+            self._cache.popitem(last=False)
+            self.stats["evictions"] += 1
+        self._cache[ei] = payload
+
+    def prefetch_async(self, expert_ids: list[int]) -> None:
+        for ei in expert_ids:
+            ei = int(ei)
+            if ei < 0 or ei >= self.num_experts or ei in self._cache or ei in self._inflight:
+                continue
+            if self._stream is not None:
+                with torch.cuda.stream(self._stream):
+                    payload = self._slice_to_device(ei, non_blocking=True)
+                    ev = torch.cuda.Event()
+                    ev.record(self._stream)
+                self._inflight[ei] = (payload, ev)
+            else:
+                self._inflight[ei] = (self._slice_to_device(ei, non_blocking=False), None)
+
+    def get(self, ei: int) -> dict[str, Any]:
+        ei = int(ei)
+        if ei in self._cache:
+            self._cache.move_to_end(ei)
+            self.stats["hits"] += 1
+            return self._cache[ei]
+        if ei in self._inflight:
+            payload, ev = self._inflight.pop(ei)
+            if ev is not None:
+                ev.synchronize()
+            self._insert_lru(ei, payload)
+            self.stats["prefetch_hits"] += 1
+            return payload
+        payload = self._slice_to_device(ei, non_blocking=False)
+        self._insert_lru(ei, payload)
+        self.stats["misses"] += 1
+        return payload
+
+
+def _sparse_outlier_gemv_fn(
+    x_e: torch.Tensor,
+    oidx: torch.Tensor,
+    oval: torch.Tensor,
+    out_features: int,
+    in_features: int,
+) -> torch.Tensor:
+    t_e = int(x_e.shape[0])
+    out = torch.zeros((t_e, out_features), dtype=x_e.dtype, device=x_e.device)
+    if oidx.numel() == 0:
+        return out
+    idx_l = oidx.to(torch.long)
+    rows = torch.div(idx_l, in_features, rounding_mode="floor")
+    cols = idx_l - rows * in_features
+    x_sel = x_e.index_select(1, cols)
+    prod = x_sel * oval.to(x_e.dtype).unsqueeze(0)
+    out.index_add_(1, rows, prod)
+    return out
+
+
 class UltronXFusedMoEExperts(nn.Module):
-    """On-the-Fly Active-Expert Reconstructing 3D Fused MoE (~23x smaller VRAM; reconstructs ONLY top-k experts!)."""
+    """On-the-Fly Active-Expert Reconstructing 3D Fused MoE with Zero-Materialization GEMV & optional Zipfian LRU cache."""
 
     def __init__(
         self,
@@ -366,23 +468,64 @@ class UltronXFusedMoEExperts(nn.Module):
         gu_pack: dict[str, Any],
         dn_pack: dict[str, Any],
         lut: torch.Tensor,
+        *,
+        expert_cache_fraction: float = 1.0,
     ) -> None:
         super().__init__()
         self.num_experts = int(num_experts)
         self.act_fn = act_fn
         self._lut = lut
         self._meta = {"gu": gu_pack["meta"], "dn": dn_pack["meta"]}
+        self._use_cache = 0.0 < float(expert_cache_fraction) < 1.0
+        self._caches: dict[str, _ExpertLRUCache] = {}
+        target_dev = gu_pack["mean_fp16"].device
+        max_cached = max(1, int(round(self.num_experts * float(expert_cache_fraction))))
+
         for pref, pk in (("gu", gu_pack), ("dn", dn_pack)):
             self.register_buffer(f"{pref}_mean", pk["mean_fp16"], persistent=False)
             self.register_buffer(f"{pref}_u", pk["shared_u"], persistent=False)
             self.register_buffer(f"{pref}_v", pk["shared_v"], persistent=False)
-            self.register_buffer(f"{pref}_cores_q", pk["cores_q"], persistent=False)
-            self.register_buffer(f"{pref}_cores_sc", pk["cores_sc"], persistent=False)
-            self.register_buffer(f"{pref}_oidx", pk["outlier_idx"], persistent=False)
-            self.register_buffer(f"{pref}_oval", pk["outlier_val"], persistent=False)
-            for pi, (p, s) in enumerate(zip(pk["planes_packed"], pk["planes_scale"])):
-                self.register_buffer(f"{pref}_p{pi}", p, persistent=False)
-                self.register_buffer(f"{pref}_s{pi}", s, persistent=False)
+            if self._use_cache:
+                self._caches[pref] = _ExpertLRUCache(
+                    {
+                        "cores_q": pk["cores_q"],
+                        "cores_sc": pk["cores_sc"],
+                        "outlier_idx": pk["outlier_idx"],
+                        "outlier_val": pk["outlier_val"],
+                        "planes_packed": pk["planes_packed"],
+                        "planes_scale": pk["planes_scale"],
+                    },
+                    num_experts=self.num_experts,
+                    max_cached_experts=max_cached,
+                    device=target_dev,
+                )
+            else:
+                self.register_buffer(f"{pref}_cores_q", pk["cores_q"], persistent=False)
+                self.register_buffer(f"{pref}_cores_sc", pk["cores_sc"], persistent=False)
+                self.register_buffer(f"{pref}_oidx", pk["outlier_idx"], persistent=False)
+                self.register_buffer(f"{pref}_oval", pk["outlier_val"], persistent=False)
+                for pi, (p, s) in enumerate(zip(pk["planes_packed"], pk["planes_scale"])):
+                    self.register_buffer(f"{pref}_p{pi}", p, persistent=False)
+                    self.register_buffer(f"{pref}_s{pi}", s, persistent=False)
+
+    def prefetch_experts(self, expert_ids: list[int]) -> None:
+        if self._use_cache:
+            for cache in self._caches.values():
+                cache.prefetch_async(expert_ids)
+
+    def _get_expert_slice(self, pref: str, ei: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, list[torch.Tensor], list[torch.Tensor]]:
+        if self._use_cache:
+            sl = self._caches[pref].get(ei)
+            return sl["cores_q"], sl["cores_sc"], sl["outlier_idx"], sl["outlier_val"], sl["planes_packed"], sl["planes_scale"]
+        num_p = int(self._meta[pref]["num_planes"])
+        return (
+            getattr(self, f"{pref}_cores_q")[ei],
+            getattr(self, f"{pref}_cores_sc")[ei],
+            getattr(self, f"{pref}_oidx")[ei],
+            getattr(self, f"{pref}_oval")[ei],
+            [getattr(self, f"{pref}_p{pi}")[ei] for pi in range(num_p)],
+            [getattr(self, f"{pref}_s{pi}")[ei] for pi in range(num_p)],
+        )
 
     def _reconstruct_one(self, pref: str, ei: int, dtype: torch.dtype) -> torch.Tensor:
         meta = self._meta[pref]
@@ -390,24 +533,22 @@ class UltronXFusedMoEExperts(nn.Module):
         mean_w = getattr(self, f"{pref}_mean").to(dtype)
         u = getattr(self, f"{pref}_u").to(dtype)
         v = getattr(self, f"{pref}_v").to(dtype)
-        cq = getattr(self, f"{pref}_cores_q")[ei].to(dtype)
-        csc = getattr(self, f"{pref}_cores_sc")[ei].to(dtype).unsqueeze(1)
+        cq_r, csc_r, oidx, oval_r, p_list, s_list = self._get_expert_slice(pref, ei)
+        cq = cq_r.to(dtype)
+        csc = csc_r.to(dtype).unsqueeze(1)
         w = mean_w + ((u @ (cq * csc)) @ v)
-        num_p = int(meta["num_planes"])
-        if num_p > 0:
-            p_list = [getattr(self, f"{pref}_p{pi}")[ei] for pi in range(num_p)]
-            s_list = [getattr(self, f"{pref}_s{pi}")[ei] for pi in range(num_p)]
+        if int(meta["num_planes"]) > 0:
             lut = self._lut if self._lut.device == w.device else self._lut.to(w.device)
             rot = _unpack_ternary_planes(p_list, s_list, (m, n), int(meta["group_size"]), lut)
             w = w + _block_hadamard(rot, max_block=int(meta["hadamard_block"])).to(dtype)
-        oidx = getattr(self, f"{pref}_oidx")[ei]
         if oidx.numel() > 0:
-            oval = getattr(self, f"{pref}_oval")[ei].to(dtype)
-            w.reshape(-1).index_add_(0, oidx.to(torch.long), oval)
+            w.reshape(-1).index_add_(0, oidx.to(torch.long), oval_r.to(dtype))
         return w
 
     def _reconstruct_batch(self, pref: str, hit_ids: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
         """Vectorized Tensor-Core batched reconstruction of all active experts (K << num_experts) in parallel."""
+        if self._use_cache:
+            return torch.stack([self._reconstruct_one(pref, int(e.item()), dtype) for e in hit_ids], dim=0)
         meta = self._meta[pref]
         k = int(hit_ids.numel())
         m, n = int(meta["shape"][1]), int(meta["shape"][2])
@@ -433,26 +574,6 @@ class UltronXFusedMoEExperts(nn.Module):
             w_batch.reshape(k, -1).scatter_add_(1, oidx.to(torch.long), oval)
         return w_batch
 
-    def _sparse_outlier_gemv(
-        self,
-        x_e: torch.Tensor,
-        oidx: torch.Tensor,
-        oval: torch.Tensor,
-        out_features: int,
-        in_features: int,
-    ) -> torch.Tensor:
-        t_e = int(x_e.shape[0])
-        out = torch.zeros((t_e, out_features), dtype=x_e.dtype, device=x_e.device)
-        if oidx.numel() == 0:
-            return out
-        idx_l = oidx.to(torch.long)
-        rows = torch.div(idx_l, in_features, rounding_mode="floor")
-        cols = idx_l - rows * in_features
-        x_sel = x_e.index_select(1, cols)
-        prod = x_sel * oval.to(x_e.dtype).unsqueeze(0)
-        out.index_add_(1, rows, prod)
-        return out
-
     def _factored_proj(
         self,
         pref: str,
@@ -467,19 +588,15 @@ class UltronXFusedMoEExperts(nn.Module):
         dt = x_e.dtype
         m, n = int(meta["shape"][1]), int(meta["shape"][2])
         u = getattr(self, f"{pref}_u").to(dt)
-        cq = getattr(self, f"{pref}_cores_q")[ei].to(dt)
-        csc = getattr(self, f"{pref}_cores_sc")[ei].to(dt).unsqueeze(1)
+        cq_r, csc_r, oidx, oval_r, p_list, s_list = self._get_expert_slice(pref, ei)
+        cq = cq_r.to(dt)
+        csc = csc_r.to(dt).unsqueeze(1)
         y = y_mean_e + F.linear(F.linear(xv_e, cq * csc), u)
 
-        oidx = getattr(self, f"{pref}_oidx")[ei]
         if oidx.numel() > 0:
-            oval = getattr(self, f"{pref}_oval")[ei]
-            y = y + self._sparse_outlier_gemv(x_e, oidx, oval, m, n)
+            y = y + _sparse_outlier_gemv_fn(x_e, oidx, oval_r, m, n)
 
-        num_p = int(meta["num_planes"])
-        if num_p > 0 and x_rot_e is not None:
-            p_list = [getattr(self, f"{pref}_p{pi}")[ei] for pi in range(num_p)]
-            s_list = [getattr(self, f"{pref}_s{pi}")[ei] for pi in range(num_p)]
+        if int(meta["num_planes"]) > 0 and x_rot_e is not None:
             try:
                 from ultronforge.kernels.triton_base3 import base3_packed_gemv
 
@@ -551,6 +668,138 @@ class UltronXFusedMoEExperts(nn.Module):
                 cur_h = cur_h * top_k_weights[token_idx, top_k_pos, None]
                 final_hidden_states.index_add_(0, token_idx, cur_h.to(final_hidden_states.dtype))
         return final_hidden_states
+
+
+class UltronXDeltaMoESharedBank(nn.Module):
+    """Shared-Subspace DeltaMoE Bank for Universal 2D Separated-Expert MoE (Mixtral / DeepSeek / Qwen3-MoE / Kimi)."""
+
+    def __init__(
+        self,
+        pack: dict[str, Any],
+        lut: torch.Tensor,
+        *,
+        expert_cache_fraction: float = 1.0,
+    ) -> None:
+        super().__init__()
+        meta = pack["meta"]
+        self.meta = meta
+        self.num_experts = int(meta["shape"][0])
+        self.out_features = int(meta["shape"][1])
+        self.in_features = int(meta["shape"][2])
+        self.num_planes = int(meta["num_planes"])
+        self.group_size = int(meta["group_size"])
+        self.hadamard_block = int(meta["hadamard_block"])
+        self._lut = lut
+        self._use_cache = 0.0 < float(expert_cache_fraction) < 1.0
+        target_dev = pack["mean_fp16"].device
+
+        self.register_buffer("mean_w", pack["mean_fp16"], persistent=False)
+        self.register_buffer("shared_u", pack["shared_u"], persistent=False)
+        self.register_buffer("shared_v", pack["shared_v"], persistent=False)
+        if self._use_cache:
+            self._cache = _ExpertLRUCache(
+                {
+                    "cores_q": pack["cores_q"],
+                    "cores_sc": pack["cores_sc"],
+                    "outlier_idx": pack["outlier_idx"],
+                    "outlier_val": pack["outlier_val"],
+                    "planes_packed": pack["planes_packed"],
+                    "planes_scale": pack["planes_scale"],
+                },
+                num_experts=self.num_experts,
+                max_cached_experts=max(1, int(round(self.num_experts * float(expert_cache_fraction)))),
+                device=target_dev,
+            )
+        else:
+            self._cache = None
+            self.register_buffer("cores_q", pack["cores_q"], persistent=False)
+            self.register_buffer("cores_sc", pack["cores_sc"], persistent=False)
+            self.register_buffer("oidx", pack["outlier_idx"], persistent=False)
+            self.register_buffer("oval", pack["outlier_val"], persistent=False)
+            for pi, (p, s) in enumerate(zip(pack["planes_packed"], pack["planes_scale"])):
+                self.register_buffer(f"p{pi}", p, persistent=False)
+                self.register_buffer(f"s{pi}", s, persistent=False)
+
+    def prefetch_experts(self, slot_ids: list[int]) -> None:
+        if self._cache is not None:
+            self._cache.prefetch_async(slot_ids)
+
+    def _get_slot_slice(self, slot_idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, list[torch.Tensor], list[torch.Tensor]]:
+        if self._cache is not None:
+            sl = self._cache.get(slot_idx)
+            return sl["cores_q"], sl["cores_sc"], sl["outlier_idx"], sl["outlier_val"], sl["planes_packed"], sl["planes_scale"]
+        return (
+            self.cores_q[slot_idx],
+            self.cores_sc[slot_idx],
+            self.oidx[slot_idx],
+            self.oval[slot_idx],
+            [getattr(self, f"p{pi}")[slot_idx] for pi in range(self.num_planes)],
+            [getattr(self, f"s{pi}")[slot_idx] for pi in range(self.num_planes)],
+        )
+
+    def reconstruct_expert(self, slot_idx: int, dtype: torch.dtype) -> torch.Tensor:
+        cq_r, csc_r, oidx, oval_r, p_list, s_list = self._get_slot_slice(slot_idx)
+        w = self.mean_w.to(dtype) + ((self.shared_u.to(dtype) @ (cq_r.to(dtype) * csc_r.to(dtype).unsqueeze(1))) @ self.shared_v.to(dtype))
+        if self.num_planes > 0:
+            lut = self._lut if self._lut.device == w.device else self._lut.to(w.device)
+            rot = _unpack_ternary_planes(p_list, s_list, (self.out_features, self.in_features), self.group_size, lut)
+            w = w + _block_hadamard(rot, max_block=self.hadamard_block).to(dtype)
+        if oidx.numel() > 0:
+            w.reshape(-1).index_add_(0, oidx.to(torch.long), oval_r.to(dtype))
+        return w
+
+    def forward_expert(self, slot_idx: int, x: torch.Tensor, bias: Optional[torch.Tensor] = None) -> torch.Tensor:
+        orig_shape = x.shape[:-1]
+        x2d = x.reshape(-1, self.in_features)
+        dt = x2d.dtype
+        if x2d.shape[0] <= 64:
+            cq_r, csc_r, oidx, oval_r, p_list, s_list = self._get_slot_slice(slot_idx)
+            y = F.linear(x2d, self.mean_w.to(dt))
+            xv = F.linear(x2d, self.shared_v.to(dt))
+            y = y + F.linear(F.linear(xv, cq_r.to(dt) * csc_r.to(dt).unsqueeze(1)), self.shared_u.to(dt))
+            if oidx.numel() > 0:
+                y = y + _sparse_outlier_gemv_fn(x2d, oidx, oval_r, self.out_features, self.in_features)
+            if self.num_planes > 0:
+                x_rot = _block_hadamard(x2d.float(), max_block=self.hadamard_block).to(dt)
+                try:
+                    from ultronforge.kernels.triton_base3 import base3_packed_gemv
+
+                    y = y + base3_packed_gemv(x_rot, p_list, s_list, self.out_features, self.group_size, lut=self._lut)
+                except Exception:
+                    lut = self._lut if self._lut.device == x2d.device else self._lut.to(x2d.device)
+                    t_mat = _unpack_ternary_planes(p_list, s_list, (self.out_features, self.in_features), self.group_size, lut).to(dt)
+                    y = y + F.linear(x_rot, t_mat)
+            if bias is not None:
+                y = y + bias.to(dt)
+        else:
+            w = self.reconstruct_expert(slot_idx, dt)
+            y = F.linear(x2d, w, bias.to(dt) if bias is not None else None)
+        return y.reshape(*orig_shape, self.out_features)
+
+
+class UltronXDeltaMoELinear(nn.Module):
+    """Lightweight per-expert nn.Linear drop-in backed by a shared UltronXDeltaMoESharedBank (0 duplicated shared bases!)."""
+
+    def __init__(
+        self,
+        bank: UltronXDeltaMoESharedBank,
+        slot_idx: int,
+        bias: Optional[torch.Tensor] = None,
+        *,
+        owns_bank: bool = False,
+    ) -> None:
+        super().__init__()
+        self.in_features = bank.in_features
+        self.out_features = bank.out_features
+        self.slot_idx = int(slot_idx)
+        # Store bank in a plain tuple so PyTorch only registers its buffers once (on slot 0)
+        self._bank_ref = (bank,)
+        if owns_bank:
+            self._owned_bank = bank
+        self.register_buffer("bias", bias, persistent=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self._bank_ref[0].forward_expert(self.slot_idx, x, self.bias)
 
 
 # ---------------------------------------------------------------------------
@@ -666,6 +915,31 @@ def unpack_ultron_x_state_dict(
                     oval = get_t(f"{ek}.ux_outlier_val").float()
                     out.reshape(-1).index_add_(0, oidx, oval)
                 state[f"{pref}{ei}{suf}"] = out.to(dtype=target_dtype, device="cpu")
+        elif codec == "ultron_x_deltamoE_2d":
+            stor_pref = meta["storage_prefix"]
+            prefix = meta["prefix"]
+            proj_suf = meta["proj_suffix"]
+            expert_indices = meta["expert_indices"]
+            m, n = int(meta["shape"][1]), int(meta["shape"][2])
+            mean_w = get_t(f"{stor_pref}.ux_mean_fp16").float()
+            u = get_t(f"{stor_pref}.ux_shared_u_q").float() * get_t(f"{stor_pref}.ux_shared_u_scale").float().unsqueeze(1)
+            v = get_t(f"{stor_pref}.ux_shared_v_q").float() * get_t(f"{stor_pref}.ux_shared_v_scale").float().unsqueeze(1)
+            cores_q = get_t(f"{stor_pref}.ux_cores_q")
+            cores_sc = get_t(f"{stor_pref}.ux_cores_scale")
+            oidx_all = get_t(f"{stor_pref}.ux_outlier_idx")
+            oval_all = get_t(f"{stor_pref}.ux_outlier_val")
+            p_all = [get_t(f"{stor_pref}.ux_plane{pi}_packed") for pi in range(meta["num_planes"])]
+            s_all = [get_t(f"{stor_pref}.ux_plane{pi}_scale") for pi in range(meta["num_planes"])]
+            for slot_idx, ei in enumerate(expert_indices):
+                c = cores_q[slot_idx].to(dev).float() * cores_sc[slot_idx].to(dev).float().unsqueeze(1)
+                w_e = mean_w + ((u @ c) @ v)
+                if meta["num_planes"] > 0:
+                    rot_r = _unpack_ternary_planes([p[slot_idx].to(dev) for p in p_all], [s[slot_idx].to(dev) for s in s_all], (m, n), meta["group_size"], lut)
+                    w_e = w_e + _block_hadamard(rot_r, max_block=meta["hadamard_block"])
+                oidx = oidx_all[slot_idx].to(device=dev, dtype=torch.long)
+                if oidx.numel() > 0:
+                    w_e.reshape(-1).index_add_(0, oidx, oval_all[slot_idx].to(dev).float())
+                state[f"{prefix}.{ei}.{proj_suf}"] = w_e.to(dtype=target_dtype, device="cpu")
     return state
 
 
@@ -704,14 +978,15 @@ def load_ultron_x_model(
     device: Optional[str] = None,
     torch_dtype: torch.dtype = torch.bfloat16,
     low_vram: bool = True,
+    expert_cache_fraction: float = 1.0,
     trust_remote_code: bool = False,
 ) -> tuple[Any, Any]:
     """Load an ULTRON-X checkpoint cleanly into PyTorch/Transformers.
 
     When `low_vram=True` (default):
       - Instantiates the model skeleton on `meta` device (0 GB RAM allocated!)
-      - Replaces MoE experts, dense projections, and N-gram tables with On-the-Fly ULTRON-X modules
-      - Keeps 100GB+ MoE models running inside ~8.5-12 GB VRAM + ~5 GB CPU RAM!
+      - Replaces 3D Fused MoE, 2D Separated-Expert MoE, dense projections, and N-gram tables with On-the-Fly ULTRON-X modules
+      - Optionally sets `expert_cache_fraction` (e.g. 0.30) to keep hot experts in GPU VRAM LRU cache while paging cold cores from pinned host RAM
     """
     from transformers import AutoConfig, AutoTokenizer
 
@@ -751,9 +1026,13 @@ def load_ultron_x_model(
                 _handles[hkey] = stack.enter_context(safe_open(str(sf_path), framework="pt", device=str(target_dev)))
             return _handles[hkey].get_tensor(k)
 
-        print(f"[ULTRON-X v2] Initializing zero-RAM meta skeleton ({model_cls.__name__})...", flush=True)
+        print(f"[ULTRON-X v3.1] Initializing zero-RAM meta skeleton ({model_cls.__name__})...", flush=True)
         with torch.device("meta"):
             model = _build_from_config()
+
+        use_expert_cache = 0.0 < float(expert_cache_fraction) < 1.0
+        expert_store_dev = torch.device("cpu") if use_expert_cache else dev
+        consumed_biases: set[str] = set()
 
         # 1. Group & install On-the-Fly Sharded N-Gram / PLE Embedding tables on CPU RAM (0 GB VRAM!)
         ngram_groups: dict[str, list[tuple[int, str, dict[str, Any]]]] = {}
@@ -816,22 +1095,81 @@ def load_ultron_x_model(
                     "mean_fp16": load_tensor(f"{k}.ux_mean_fp16", dev),
                     "shared_u": (u_q * u_sc).to(torch.float16).contiguous(),
                     "shared_v": (v_q * v_sc).to(torch.float16).contiguous(),
-                    "cores_q": load_tensor(f"{k}.ux_cores_q", dev),
-                    "cores_sc": load_tensor(f"{k}.ux_cores_scale", dev),
-                    "outlier_idx": load_tensor(f"{k}.ux_outlier_idx", dev),
-                    "outlier_val": load_tensor(f"{k}.ux_outlier_val", dev),
-                    "planes_packed": [load_tensor(f"{k}.ux_plane{pi}_packed", dev) for pi in range(meta["num_planes"])],
-                    "planes_scale": [load_tensor(f"{k}.ux_plane{pi}_scale", dev) for pi in range(meta["num_planes"])],
+                    "cores_q": load_tensor(f"{k}.ux_cores_q", expert_store_dev),
+                    "cores_sc": load_tensor(f"{k}.ux_cores_scale", expert_store_dev),
+                    "outlier_idx": load_tensor(f"{k}.ux_outlier_idx", expert_store_dev),
+                    "outlier_val": load_tensor(f"{k}.ux_outlier_val", expert_store_dev),
+                    "planes_packed": [load_tensor(f"{k}.ux_plane{pi}_packed", expert_store_dev) for pi in range(meta["num_planes"])],
+                    "planes_scale": [load_tensor(f"{k}.ux_plane{pi}_scale", expert_store_dev) for pi in range(meta["num_planes"])],
                 }
             num_exp = int(pair["gu"][1]["shape"][0])
-            setattr(parent, attr, UltronXFusedMoEExperts(num_exp, act_fn, packs["gu"], packs["dn"], lut_dev))
+            setattr(
+                parent,
+                attr,
+                UltronXFusedMoEExperts(
+                    num_exp,
+                    act_fn,
+                    packs["gu"],
+                    packs["dn"],
+                    lut_dev,
+                    expert_cache_fraction=expert_cache_fraction,
+                ),
+            )
             mounted_moe += 1
         if mounted_moe:
-            print(f"  [MoE 3D] Mounted {mounted_moe} On-the-Fly compressed MoE layers on {dev.type.upper()}", flush=True)
+            cache_note = f" (Zipfian LRU {int(round(expert_cache_fraction * 100))}%)" if use_expert_cache else ""
+            print(f"  [MoE 3D] Mounted {mounted_moe} On-the-Fly compressed MoE layers on {dev.type.upper()}{cache_note}", flush=True)
+
+        # 2b. Mount Universal 2D Separated-Expert DeltaMoE Banks (Mixtral / DeepSeek / Qwen3-MoE / Kimi)
+        mounted_moe_2d_groups = 0
+        mounted_moe_2d_linears = 0
+        for k, meta in manifest.items():
+            if meta["codec"] != "ultron_x_deltamoE_2d":
+                continue
+            stor_pref = meta["storage_prefix"]
+            prefix = meta["prefix"]
+            proj_suf = meta["proj_suffix"]
+            expert_indices = meta["expert_indices"]
+            u_q = load_tensor(f"{stor_pref}.ux_shared_u_q", dev).float()
+            u_sc = load_tensor(f"{stor_pref}.ux_shared_u_scale", dev).float().unsqueeze(1)
+            v_q = load_tensor(f"{stor_pref}.ux_shared_v_q", dev).float()
+            v_sc = load_tensor(f"{stor_pref}.ux_shared_v_scale", dev).float().unsqueeze(1)
+            bank_pack = {
+                "meta": meta,
+                "mean_fp16": load_tensor(f"{stor_pref}.ux_mean_fp16", dev),
+                "shared_u": (u_q * u_sc).to(torch.float16).contiguous(),
+                "shared_v": (v_q * v_sc).to(torch.float16).contiguous(),
+                "cores_q": load_tensor(f"{stor_pref}.ux_cores_q", expert_store_dev),
+                "cores_sc": load_tensor(f"{stor_pref}.ux_cores_scale", expert_store_dev),
+                "outlier_idx": load_tensor(f"{stor_pref}.ux_outlier_idx", expert_store_dev),
+                "outlier_val": load_tensor(f"{stor_pref}.ux_outlier_val", expert_store_dev),
+                "planes_packed": [load_tensor(f"{stor_pref}.ux_plane{pi}_packed", expert_store_dev) for pi in range(meta["num_planes"])],
+                "planes_scale": [load_tensor(f"{stor_pref}.ux_plane{pi}_scale", expert_store_dev) for pi in range(meta["num_planes"])],
+            }
+            bank = UltronXDeltaMoESharedBank(bank_pack, lut_dev, expert_cache_fraction=expert_cache_fraction)
+            owned_assigned = False
+            for slot_idx, ei in enumerate(expert_indices):
+                mod_path = f"{prefix}.{ei}.{proj_suf.removesuffix('.weight')}"
+                loc = _get_parent_and_attr(model, mod_path)
+                if loc is None:
+                    continue
+                parent, attr = loc
+                bias_k = f"{mod_path}.bias"
+                bias_t = None
+                if bias_k in wmap:
+                    bias_t = load_tensor(bias_k, dev).to(torch_dtype)
+                    consumed_biases.add(bias_k)
+                setattr(parent, attr, UltronXDeltaMoELinear(bank, slot_idx, bias_t, owns_bank=(not owned_assigned)))
+                owned_assigned = True
+                mounted_moe_2d_linears += 1
+            if owned_assigned:
+                mounted_moe_2d_groups += 1
+        if mounted_moe_2d_groups:
+            cache_note = f" (Zipfian LRU {int(round(expert_cache_fraction * 100))}%)" if use_expert_cache else ""
+            print(f"  [MoE 2D] Mounted {mounted_moe_2d_groups} DeltaMoE banks ({mounted_moe_2d_linears} expert projections) on {dev.type.upper()}{cache_note}", flush=True)
 
         # 3. Install On-the-Fly UltronXLinear modules for compressed dense layers
         mounted_dense = 0
-        consumed_biases: set[str] = set()
         for k, meta in manifest.items():
             if meta["codec"] != "ultron_x_dense" or not k.endswith(".weight"):
                 continue
@@ -907,7 +1245,7 @@ def load_ultron_x_model(
     if dev.type == "cuda":
         torch.cuda.empty_cache()
         alloc_gb = torch.cuda.memory_allocated(dev) / (1024**3)
-        print(f"[ULTRON-X v2 Ready] Live GPU VRAM Used: {alloc_gb:.2f} GB!", flush=True)
+        print(f"[ULTRON-X v3.1 Ready] Live GPU VRAM Used: {alloc_gb:.2f} GB!", flush=True)
     return model, tok
 
 
@@ -957,7 +1295,7 @@ def run_quick_intelligence_suite(
 
 
 def write_ultron_x_hf_loader(output_dir: str | Path) -> Path:
-    """Write the standalone `ultron_x_loader.py` v2.0 On-the-Fly Low-VRAM runtime into an ULTRON-X checkpoint folder."""
+    """Write the standalone `ultron_x_loader.py` v3.1 On-the-Fly Low-VRAM runtime into an ULTRON-X checkpoint folder."""
     out = Path(output_dir) / "ultron_x_loader.py"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(ULTRON_X_LOADER_SOURCE, encoding="utf-8")

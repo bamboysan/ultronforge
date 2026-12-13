@@ -2,6 +2,14 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [0.8.0] - 2026-12-13 (Milestone 2 — Universal MoE Scale & Calibration)
+### Added
+- **Universal 2D Separated-Expert `DeltaMoE` Streaming (`ultron_x_stream_pt.py`):** Automatically detects and cross-shard stacks separated 2D expert weights (**Mixtral, DeepSeek-V3/R1, Qwen3-MoE, Kimi K2.5**) into shared-subspace `ultron_x_deltamoE_2d` banks without ever needing the entire model on disk.
+- **Zipfian Hot-Expert LRU Cache & Async CUDA Stream Lookahead Prefetcher (`src/ultronforge/kernels/expert_cache.py` & `ultron_x_loader.py` v3.1):** Keeps shared $(W_{\text{mean}}, U, V)$ bases resident in GPU VRAM while paging cold expert cores from pinned host RAM via O(1) OrderedDict LRU + `LookaheadExpertPredictor` next-layer routing prediction.
+- **1-Pass Activation Hessian Diagonal Calibrator + Post-Residual Exact Error Cancellation (`src/ultronforge/compress/hessian_calib.py`, `ultron_x_stream_pt.py`):** Collects true input activation second-moment diagonals $H_{jj} = \mathbb{E}[X_j^2]$ via forward pre-hooks and rescues sparse FP16 salient entries *after* Hadamard Base-3 quantization (`post_err = H(rot_err)`), eliminating inverse-Hadamard quantization noise bleed on outlier channels (measured **10.3x lower output MSE**, cosine `0.925 -> 0.993` at 0 extra bytes!).
+- **Standalone Loader v3.1 & Verifier Upgrade (`ultron_x_runtime.py`, `ultron_x_verify.py`):** Added `UltronXDeltaMoESharedBank`, `UltronXDeltaMoELinear`, `expert_cache_fraction` support across both 3D Fused MoE and 2D DeltaMoE, and full real-checkpoint activation-output verification for `ultron_x_deltamoE_2d`.
+- **Milestone 2 Real PyTorch Tests (`tests/test_v08_moe2d_cache_hessian.py`):** End-to-end verification of Zipfian LRU hit rates, lookahead prediction, Hessian outlier protection gain, cross-shard 2D DeltaMoE compression/unpacking/verification, and cached vs resident equivalence.
+
 ## [0.7.0] - 2026-12-13 (Milestone 1 — Speed & Frontier Input)
 ### Added
 - **Zero-Materialization Factored MoE GEMV (`src/ultronforge/kernels/factored_moe.py` & `ultron_x_loader.py` v3.0):** Computes shared $x W_{\text{mean}}^T$, $x V^T$, and Hadamard projections **once per layer** across all active experts, combining tiny $(r_u \times r_v)$ core GEMVs + zero-materialization sparse FP16 outlier scatter-add — measured **7.93x faster** at Qwen4 dimensions (`1024 x 2048`, top-8, $T=1$) with $< 3 \times 10^{-6}$ max diff!

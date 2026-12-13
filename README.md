@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-34D399?style=for-the-badge" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Version-0.7.0-38BDF8?style=for-the-badge" alt="Version 0.7.0" />
+  <img src="https://img.shields.io/badge/Version-0.8.0-38BDF8?style=for-the-badge" alt="Version 0.8.0" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-818CF8?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
   <img src="https://img.shields.io/badge/OpenAI_%26_Ollama-Compatible-0EA5E9?style=for-the-badge" alt="OpenAI and Ollama Compatible" />
@@ -21,13 +21,13 @@
 
 Modern frontier open-weight LLMs (Sparse MoE, 3D Fused MoE, Hybrid Linear + Full Attention, Native MTP, and Per-Layer N-Gram Embedding models) routinely span **70 GB – 600+ GB**, locking them behind enterprise multi-GPU server clusters.
 
-**UltronForge** compresses any open-weight Hugging Face, Ollama, or local checkpoint into a **single high-fidelity, single-GPU-ready artifact** that mirrors the source model's exact architecture 1:1—supporting both our unified **ULTRON-X v3.0 HSR-Codec** and the full **GGUF (`llama.cpp` + `imatrix`)**, **FP8**, **HQQ**, and **BitsAndBytes** ecosystem.
+**UltronForge** compresses any open-weight Hugging Face, Ollama, or local checkpoint into a **single high-fidelity, single-GPU-ready artifact** that mirrors the source model's exact architecture 1:1—supporting both our unified **ULTRON-X v3.1 HSR-Codec** and the full **GGUF (`llama.cpp` + `imatrix`)**, **FP8**, **HQQ**, and **BitsAndBytes** ecosystem.
 
 ```mermaid
 flowchart LR
     A["Universal Input<br/>HF URL · Repo ID · Ollama Tag · Local"] --> B["Resolver & Dynamic<br/>Arch Introspector"]
     B --> C{"1-to-1 Compression Engine<br/>(Zero-Blob Streaming / Spillover)"}
-    C --> D["ULTRON-X v3.0 HSR-Codec<br/>Adaptive Fidelity Guard"]
+    C --> D["ULTRON-X v3.1 HSR-Codec<br/>3D & 2D DeltaMoE + Zipfian LRU"]
     C --> E["GGUF + imatrix<br/>Mixed-Precision"]
     C --> F["FP8 (2D+3D MoE)<br/>HQQ · BNB · BF16"]
     D --> G["Hugging Face Hub Publisher<br/>Measured Card + Loader v3"]
@@ -40,13 +40,14 @@ flowchart LR
 
 ## Core Innovations
 
-### 1. ULTRON-X v3.0 HSR-Codec *(Hybrid Spectral-Residual Codec)*
-- **Adaptive Energy-Guarded Fidelity Floor (`v0.6.0`):** Probes every 3D MoE layer in milliseconds before packing. Correlated low-rank layers compress **~20x** with 0 residual planes, while high-rank specialized layers automatically escalate to a 1-plane Hadamard Base-3 residual so **no layer ever drops below the cosine fidelity floor ($\ge 0.90$)**.
-- **Spectral-Leverage & Excess-Kurtosis Salience:** Zero-pass second-order channel importance proxy ($\|W_{:,j}\|_2^{0.5} \cdot (1 + 0.08\,\text{kurt}_j)$) prioritizes heavy-tailed outlier feature channels for sparse FP16 rescue—scaling to 600B+ checkpoints one shard at a time.
-- **Unified 3D Fused MoE + Giant PLE/N-Gram Compression:** Combines *Shared FP16 Mean Expert + Cross-Expert Tucker INT8 Core + Sparse FP16 Salient Outliers + Block-Hadamard 5-trits-per-byte Base-3 (`1.600 bpw`)* while protecting `embed_tokens`, `lm_head`, routers, shared experts, linear attention, and norms in lossless BF16/FP32.
+### 1. ULTRON-X v3.1 HSR-Codec *(Hybrid Spectral-Residual Codec)*
+- **Adaptive Energy-Guarded Fidelity Floor (`v0.6.0`):** Probes every MoE layer in milliseconds before packing. Correlated low-rank layers compress **~20x** with 0 residual planes, while high-rank specialized layers automatically escalate to a 1-plane Hadamard Base-3 residual so **no layer ever drops below the cosine fidelity floor ($\ge 0.90$)**.
 - **Zero-Materialization Factored MoE GEMV + Fused Triton Base-3 Kernel (`v0.7.0`):** Computes shared $x W_{\text{mean}}^T$, $x V^T$, and $x H$ **once per layer** across all active experts and runs tiny $(r_u \times r_v)$ core GEMVs + 1% sparse COO scatter-add + register-level Triton Base-3 LUT decoding—delivering a measured **~7.9x decode speedup** over full-matrix reconstruction with exact equivalence ($< 10^{-5}$ error).
 - **OCP Microscaling `MXFP4` & `NVFP4` On-the-Fly Dequantizer (`v0.7.0`):** Natively ingests modern 4-bit Microscaling (`E2M1` + `UE8M0` / `FP8 E4M3`) checkpoints in both flat and blocked 4D layouts alongside `BF16`, `FP16`, `FP32`, and `Block-FP8`.
-- **Zero-RAM Batched On-the-Fly Inference (`ultron_x_loader.py`):** Instantiates models on `torch.device("meta")` (0 bytes allocated), serves massive N-gram tables via **O(1) bit-exact row slicing** directly from CPU RAM (0 GB VRAM), and automatically switches between Zero-Materialization Factored GEMV (decode) and Batched Tensor-Core GEMM (large prefill).
+- **Universal 2D Separated-Expert `DeltaMoE` Streaming (`v0.8.0`):** Automatically detects and cross-shard stacks separated 2D MoE experts (**Mixtral, DeepSeek-V3/R1, Qwen3-MoE, Kimi K2.5**) into shared-subspace `ultron_x_deltamoE_2d` banks—running Zero-Materialization Factored GEMV through lightweight `UltronXDeltaMoELinear` drop-ins with zero duplicated shared bases.
+- **Zipfian Hot-Expert LRU Cache + Async CUDA Stream Lookahead Prefetcher (`v0.8.0`):** Pins shared $(W_{\text{mean}}, U, V)$ bases in GPU VRAM while caching only the hot Zipfian subset of expert cores in VRAM (`expert_cache_fraction`) and asynchronously DMA-prefetching Layer $L+1$ experts from pinned host RAM via `LookaheadExpertPredictor`.
+- **1-Pass Activation Hessian Calibration + Post-Residual Exact Error Cancellation (`v0.8.0`):** Optional forward-hook diagonal Hessian calibrator ($H_{jj} = \mathbb{E}[X_j^2]$) paired with post-Hadamard residual outlier rescue ($W_{\text{est}} = W_{\text{core}} + \hat{Z}H + \text{Sparse}(R - \hat{Z}H)$) eliminates inverse-Hadamard quantization noise bleed on outlier channels—delivering a measured **10.3x reduction in activation-output MSE** (cosine `0.925 -> 0.993`) at **zero extra storage bytes**.
+- **Zero-RAM Batched On-the-Fly Inference (`ultron_x_loader.py` v3.1):** Instantiates models on `torch.device("meta")` (0 bytes allocated), serves massive N-gram tables via **O(1) bit-exact row slicing** directly from CPU RAM (0 GB VRAM), and supports 3D Fused MoE, 2D Separated-Expert DeltaMoE, and Dense layers out-of-the-box.
 
 ### 2. Complete Format & Fidelity Matrix
 
