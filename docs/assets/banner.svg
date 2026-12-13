@@ -55,7 +55,7 @@
   <!-- Wordmark & Tagline -->
   <text x="252" y="138" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="56" font-weight="800" letter-spacing="-1.5" fill="url(#accentText)">ULTRONFORGE</text>
   <rect x="692" y="99" width="76" height="28" rx="14" fill="#0F293D" stroke="#38BDF8" stroke-opacity="0.55"/>
-  <text x="730" y="118" text-anchor="middle" font-family="JetBrains Mono, Consolas, monospace" font-size="13" font-weight="700" fill="#38BDF8">v0.9.0</text>
+  <text x="730" y="118" text-anchor="middle" font-family="JetBrains Mono, Consolas, monospace" font-size="13" font-weight="700" fill="#38BDF8">v1.0.0</text>
 
   <text x="254" y="176" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="19" font-weight="500" fill="#CBD5E1">
     Universal 1-to-1 High-Fidelity Open-Source LLM Compression &amp; Low-VRAM Runtime
@@ -64,7 +64,7 @@
   <!-- Feature Pills -->
   <g transform="translate(254, 200)" font-family="JetBrains Mono, Consolas, monospace" font-size="12" font-weight="600">
     <rect x="0" y="0" width="166" height="30" rx="8" fill="#0D2235" stroke="#38BDF8" stroke-opacity="0.4"/>
-    <text x="83" y="19" text-anchor="middle" fill="#7DD3FC">ULTRON-X v3.1 HSR</text>
+    <text x="83" y="19" text-anchor="middle" fill="#7DD3FC">ULTRON-X v4.0 HSR</text>
 
     <rect x="178" y="0" width="154" height="30" rx="8" fill="#181938" stroke="#818CF8" stroke-opacity="0.4"/>
     <text x="255" y="19" text-anchor="middle" fill="#C7D2FE">GGUF + imatrix</text>

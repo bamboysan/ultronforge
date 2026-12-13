@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-34D399?style=for-the-badge" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Version-0.9.0-38BDF8?style=for-the-badge" alt="Version 0.9.0" />
+  <img src="https://img.shields.io/badge/Version-1.0.0-38BDF8?style=for-the-badge" alt="Version 1.0.0" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-818CF8?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
   <img src="https://img.shields.io/badge/OpenAI_%26_Ollama-Compatible-0EA5E9?style=for-the-badge" alt="OpenAI and Ollama Compatible" />
@@ -21,13 +21,13 @@
 
 Modern frontier open-weight LLMs (Sparse MoE, 3D Fused MoE, Hybrid Linear + Full Attention, Native MTP, and Per-Layer N-Gram Embedding models) routinely span **70 GB – 600+ GB**, locking them behind enterprise multi-GPU server clusters.
 
-**UltronForge** compresses any open-weight Hugging Face, Ollama, or local checkpoint into a **single high-fidelity, single-GPU-ready artifact** that mirrors the source model's exact architecture 1:1—supporting both our unified **ULTRON-X v3.1 HSR-Codec** and the full **GGUF (`llama.cpp` + `imatrix`)**, **FP8**, **HQQ**, and **BitsAndBytes** ecosystem.
+**UltronForge** compresses any open-weight Hugging Face, Ollama, or local checkpoint into a **single high-fidelity, single-GPU-ready artifact** that mirrors the source model's exact architecture 1:1—supporting both our unified **ULTRON-X v4.0 HSR-Codec** and the full **GGUF (`llama.cpp` + `imatrix`)**, **FP8**, **HQQ**, and **BitsAndBytes** ecosystem.
 
 ```mermaid
 flowchart LR
     A["Universal Input<br/>HF URL · Repo ID · Ollama Tag · Local"] --> B["Resolver & Dynamic<br/>Arch Introspector"]
     B --> C{"1-to-1 Compression Engine<br/>(Zero-Blob Streaming / Spillover)"}
-    C --> D["ULTRON-X v3.1 HSR-Codec<br/>3D & 2D DeltaMoE + Zipfian LRU"]
+    C --> D["ULTRON-X v4.0 HSR-Codec<br/>3D & 2D DeltaMoE + Zipfian LRU"]
     C --> E["GGUF + imatrix<br/>Mixed-Precision"]
     C --> F["FP8 (2D+3D MoE)<br/>HQQ · BNB · BF16"]
     D --> G["Hugging Face Hub Publisher<br/>Measured Card + Loader v3"]
@@ -40,7 +40,7 @@ flowchart LR
 
 ## Core Innovations
 
-### 1. ULTRON-X v3.1 HSR-Codec *(Hybrid Spectral-Residual Codec)*
+### 1. ULTRON-X v4.0 HSR-Codec *(Hybrid Spectral-Residual Codec)*
 - **Adaptive Energy-Guarded Fidelity Floor (`v0.6.0`):** Probes every MoE layer in milliseconds before packing. Correlated low-rank layers compress **~20x** with 0 residual planes, while high-rank specialized layers automatically escalate to a 1-plane Hadamard Base-3 residual so **no layer ever drops below the cosine fidelity floor ($\ge 0.90$)**.
 - **Zero-Materialization Factored MoE GEMV + Fused Triton Base-3 Kernel (`v0.7.0`):** Computes shared $x W_{\text{mean}}^T$, $x V^T$, and $x H$ **once per layer** across all active experts and runs tiny $(r_u \times r_v)$ core GEMVs + 1% sparse COO scatter-add + register-level Triton Base-3 LUT decoding—delivering a measured **~7.9x decode speedup** over full-matrix reconstruction with exact equivalence ($< 10^{-5}$ error).
 - **OCP Microscaling `MXFP4` & `NVFP4` On-the-Fly Dequantizer (`v0.7.0`):** Natively ingests modern 4-bit Microscaling (`E2M1` + `UE8M0` / `FP8 E4M3`) checkpoints in both flat and blocked 4D layouts alongside `BF16`, `FP16`, `FP32`, and `Block-FP8`.
@@ -164,9 +164,24 @@ pytest -v
 
 ---
 
-## Documentation & Community
+## Documentation, Whitepaper & Community
 
-- [CHANGELOG.md](CHANGELOG.md) — Release history and engineering milestones
+- [docs/WHITEPAPER.md](docs/WHITEPAPER.md) — **ULTRON-X v4.0 Technical Whitepaper** (math derivations, benchmarks & BibTeX)
+- [docs/VLLM_INTEGRATION.md](docs/VLLM_INTEGRATION.md) — **Production Serving Guide** (`ultronforge serve`, `vLLM` plugin, OpenAI/Ollama SDK, HTTPS Tunnel)
+- [docs/LAUNCH_PLAYBOOK.md](docs/LAUNCH_PLAYBOOK.md) — **Global Launch Playbook & Open-Core Blueprint**
+- [CHANGELOG.md](CHANGELOG.md) — Release history and engineering milestones (`v0.4.0` → `v1.0.0`)
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Contribution guidelines and development workflow
 - [SECURITY.md](SECURITY.md) — Security architecture and vulnerability reporting
 - [LICENSE](LICENSE) — MIT License
+
+### Citation
+
+```bibtex
+@software{ultronforge2026,
+  title   = {UltronForge: Sub-2-Bit Cross-Expert Factored MoE Compression and Zero-Materialization Runtime},
+  author  = {UltronForge Contributors},
+  year    = {2026},
+  version = {1.0.0},
+  url     = {https://github.com/bamboysan/ultronforge}
+}
+```

@@ -2,6 +2,16 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [1.0.0] - 2026-12-13 (Milestone 4 — Global Open-Source Launch Release)
+### Added
+- **`vLLM` Quantization Plugin Bridge (`src/ultronforge/serve/vllm_plugin.py`):** Provides `UltronXQuantConfig`, Zero-Materialization `UltronXLinearMethod` & `UltronXMoEMethod`, `register_ultron_x_vllm_plugin()`, and `get_vllm_launch_command()` for production `vLLM` deployments with clean fallback when `vllm` is absent.
+- **Studio UI v1.0.0 Benchmark Arena Integration (`src/ultronforge/web/static/index.html`):** Upgraded Research Lab with live 1-click **Run 3-Arch Benchmark Arena** (`POST /api/bench/arena`) displaying side-by-side Dense, 2D MoE, and 3D MoE+PLE Pareto tables plus `ultronforge bench --arena` CLI chip.
+- **Global Open-Source Launch Documentation Package:**
+  - `docs/WHITEPAPER.md` — Full ULTRON-X v4.0 Technical Whitepaper with algebraic derivations, measured PyTorch benchmarks, honest limitations, and BibTeX citation.
+  - `docs/VLLM_INTEGRATION.md` — Production serving guide for `ultronforge serve`, `vLLM` plugin, Zipfian LRU caching, and Cloudflare Quick Tunneling.
+  - `docs/LAUNCH_PLAYBOOK.md` — Community launch kit (Hacker News, `r/LocalLLaMA`, X/Twitter, 20-second demo storyboard) and Open-Core commercialization blueprint.
+- **Milestone 4 Release Tests (`tests/test_v10_release.py`):** Verifies `vLLM` plugin linear/MoE execution equivalence, Studio v1.0.0 Benchmark Arena controls, and launch documentation completeness & global cleanliness.
+
 ## [0.9.0] - 2026-12-13 (Milestone 3 — Public Benchmark Arena)
 ### Added
 - **Automated Public Benchmark Arena (`src/ultronforge/eval/arena.py` & `ultronforge bench` CLI):**
