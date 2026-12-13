@@ -216,6 +216,34 @@ def prove(seed: int = typer.Option(42, help="Random seed for reproducible numeri
 
 
 @app.command()
+def verify(
+    original_dir: Path = typer.Argument(..., exists=True, help="Original full-precision checkpoint directory."),
+    compressed_dir: Path = typer.Argument(..., exists=True, help="ULTRON-X compressed checkpoint directory."),
+    max_tensors: int = typer.Option(12, "--max-tensors", help="Max tensors audited per codec type (0 = all)."),
+) -> None:
+    """Audit real numerical & activation-output fidelity between an original and ULTRON-X compressed checkpoint."""
+    from ultronforge.compress.ultron_x_verify import verify_ultron_x_checkpoint
+
+    rep = verify_ultron_x_checkpoint(original_dir, compressed_dir, max_tensors_per_codec=max_tensors)
+    console.print_json(json.dumps(rep, indent=2))
+
+
+@app.command()
+def serve(
+    model: str = typer.Argument(..., help="Local ULTRON-X folder, .gguf file, or Hugging Face Repo ID."),
+    host: str = typer.Option("0.0.0.0", help="Server bind host."),
+    port: int = typer.Option(8000, help="Server bind port."),
+    tunnel: bool = typer.Option(False, "--tunnel", help="Expose an instant public HTTPS URL via Cloudflare Quick Tunnel."),
+    api_key: Optional[str] = typer.Option(None, "--api-key", help="Optional Bearer API key for endpoint authentication."),
+    trust_remote_code: bool = typer.Option(False, "--trust-remote-code", help="Explicit opt-in for custom repo Python code."),
+) -> None:
+    """Serve any ULTRON-X, GGUF, or Hugging Face model via OpenAI & Ollama-compatible API (+ optional public HTTPS tunnel)."""
+    from ultronforge.serve.server import serve_model
+
+    serve_model(model, host=host, port=port, tunnel=tunnel, api_key=api_key, trust_remote_code=trust_remote_code)
+
+
+@app.command()
 def studio(
     host: str = typer.Option("127.0.0.1", help="Bind host (localhost recommended for IDE file access)."),
     port: int = typer.Option(8765, help="Bind port."),

@@ -106,6 +106,20 @@ def _quant_int8_rows_pt(mat: Any) -> tuple[Any, Any]:
     return q, sc.squeeze(-1).to(torch.float16)
 
 
+def _spectral_leverage_salience_pt(w_ref: Any, rem: Any) -> Any:
+    """Zero-pass second-order channel salience proxy combining column leverage norm + excess kurtosis.
+
+    Prioritizes heavy-tailed outlier feature channels (high norm & high kurtosis) for FP16 sparse rescue
+    without requiring a full-model calibration pass — scales cleanly to 600B+ streaming checkpoints.
+    """
+    col_sq = (w_ref ** 2).mean(dim=0)
+    col_norm = torch.sqrt(col_sq.clamp(min=1e-12))
+    norm_scale = (col_norm / (col_norm.median() + 1e-8)).clamp(0.25, 4.0).pow(0.5)
+    col_kurt = ((w_ref ** 4).mean(dim=0) / (col_sq ** 2 + 1e-12) - 3.0).clamp(0.0, 20.0)
+    chan_imp = norm_scale * (1.0 + 0.08 * col_kurt)
+    return rem.abs() * chan_imp.unsqueeze(0)
+
+
 def _compress_3d_fused_moe_pt(
     tensor_3d: Any,
     *,
@@ -176,7 +190,8 @@ def _compress_3d_fused_moe_pt(
     planes_scales = [torch.empty((e_cnt, num_groups), dtype=torch.float16) for _ in range(num_planes)]
 
     for ei in range(e_cnt):
-        d = tensor_3d[ei].to(device=dev, dtype=torch.float32) - mean_dev
+        w_e = tensor_3d[ei].to(device=dev, dtype=torch.float32)
+        d = w_e - mean_dev
         core = (u_rec.T @ d) @ v_rec.T  # (r_u, r_v)
         cq, csc = _quant_int8_rows_pt(core)
         cores_q[ei] = cq.cpu()
@@ -186,8 +201,9 @@ def _compress_3d_fused_moe_pt(
         rem = d - core_rec
 
         if k_out > 0:
+            sal = _spectral_leverage_salience_pt(w_e, rem).reshape(-1)
             flat = rem.reshape(-1)
-            _, idx = torch.topk(flat.abs(), k=k_out, sorted=False)
+            _, idx = torch.topk(sal, k=k_out, sorted=False)
             vals = flat[idx].to(torch.float16)
             out_idx_all[ei] = idx.to(torch.int32).cpu()
             out_val_all[ei] = vals.cpu()
@@ -264,8 +280,9 @@ def _compress_2d_dense_pt(
 
     k_out = max(1, int(round(m * n * salient_fraction))) if salient_fraction > 0 else 0
     if k_out > 0:
+        sal = _spectral_leverage_salience_pt(w, rem).reshape(-1)
         flat = rem.reshape(-1)
-        _, idx = torch.topk(flat.abs(), k=k_out, sorted=False)
+        _, idx = torch.topk(sal, k=k_out, sorted=False)
         vals = flat[idx].to(torch.float16)
         out_idx = idx.to(torch.int32).cpu()
         out_val = vals.cpu()
@@ -319,7 +336,7 @@ def _compress_ngram_table_pt(
 
     m, n = int(tensor_2d.shape[0]), int(tensor_2d.shape[1])
     dev = torch.device(device)
-    g = min(group_size, max(1, n)) if (n % group_size == 0) else min(group_size, max(1, m * n))
+    g = math.gcd(n, min(group_size, max(1, n))) or 1
 
     # Fast exact chunked path when row width divides cleanly by group_size (standard hidden_size=2048, g=128)
     if n % g == 0 and m > 5000:
@@ -590,7 +607,12 @@ def stream_compress_hf_to_ultron_x(
         )
 
     cfg_out = dict(raw_cfg)
-    cfg_out["ultron_x_codec"] = {"version": "1.0", "mode": mode_u, "group_size": group_size}
+    cfg_out["ultron_x_codec"] = {
+        "version": "3.0",
+        "mode": mode_u,
+        "group_size": group_size,
+        "salience": "spectral_leverage_kurtosis",
+    }
     (staging_dir / "config.json").write_text(json.dumps(cfg_out, indent=2), encoding="utf-8")
     write_ultron_x_hf_loader(staging_dir)
 

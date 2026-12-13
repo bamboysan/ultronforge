@@ -866,10 +866,12 @@ if PUB_CFG.get("push_to_hub") and PUB_CFG.get("hub_repo_id"):
     hub_id = PUB_CFG["hub_repo_id"]
     api.create_repo(repo_id=hub_id, private=bool(PUB_CFG.get("private", False)), exist_ok=True)
     print(f"\\n[HF Hub] Publishing staging folder -> https://huggingface.co/{{hub_id}} ...", flush=True)
-    if PUB_CFG.get("use_large_folder_upload", True) and hasattr(api, "upload_large_folder"):
-        api.upload_large_folder(folder_path=str(STAGING_DIR), repo_id=hub_id, repo_type="model")
-    else:
-        api.upload_folder(folder_path=str(STAGING_DIR), repo_id=hub_id, commit_message=PUB_CFG.get("commit_message", "Upload UltronForge release"))
+    api.upload_folder(
+        folder_path=str(STAGING_DIR),
+        repo_id=hub_id,
+        repo_type="model",
+        commit_message=PUB_CFG.get("commit_message", "Upload UltronForge release"),
+    )
     print(f"[HF Hub] Published successfully: https://huggingface.co/{{hub_id}}", flush=True)
 '''
 
@@ -1009,18 +1011,18 @@ def generate_universal_colab_launcher(
     github_repo: str = "bamboysan/ultronforge",
     github_branch: str = "main",
 ) -> nbformat.NotebookNode:
-    """Create the interactive universal 3-cell Google Colab notebook backed by the private GitHub repository."""
-    md = f"""# UltronForge — Universal 1-to-1 Cloud/Colab Compression Runner
+    """Create the interactive global open-source Google Colab notebook (Compress -> Publish -> Verify -> Serve+Tunnel)."""
+    md = f"""# UltronForge — Universal 1-to-1 Open-Source LLM Compression, Verification & Serving Platform
 
-Runs directly from your **private GitHub repository** (`{github_repo}`).
+Runs directly from GitHub (`{github_repo}`) with support for **ULTRON-X v3.0 HSR-Codec**, **GGUF (`llama.cpp` + `imatrix`)**, **FP8**, **HQQ**, **BitsAndBytes**, optional **External Cloud Storage Spillover** (e.g. Google Drive), **Fidelity Verification**, and an **OpenAI & Ollama-Compatible API Server with Instant Public HTTPS Tunnel**.
 
 ### Setup Secrets in Google Colab (Left Sidebar Key Icon)
-1. `GITHUB_TOKEN`: GitHub Personal Access Token (`repo` scope) to clone your private repository.
-2. `HF_TOKEN`: Hugging Face Token (`Write` scope) to upload the compressed model to Hugging Face Hub.
+1. `HF_TOKEN`: Hugging Face Token (`Write` scope) for gated model access and publishing compressed models to Hugging Face Hub.
+2. `GITHUB_TOKEN` *(only required if cloning a private fork/repository; leave unset for public repositories)*.
 
-Select **Runtime → Change runtime type → GPU**, fill in Cell 2 (`MODEL_INPUT`, `OUTPUT_FORMAT`, `HF_REPO_ID`), then click **Runtime → Run all**.
+Select **Runtime → Change runtime type → GPU**, configure **Cell 2**, then run **Cells 1 → 3** (and optionally **Cell 4** to verify intelligence or **Cell 5** to launch an OpenAI/Ollama-compatible Tunnel API).
 """
-    c1 = f'''# @title 1. Clone / Update Private GitHub Repository & Install UltronForge
+    c1 = f'''# @title 1. Clone / Update UltronForge from GitHub & Install GPU Dependencies
 import importlib, os, subprocess, sys
 from pathlib import Path
 
@@ -1065,31 +1067,33 @@ if src_dir not in sys.path:
 importlib.invalidate_caches()
 print(f"[UltronForge] Ready from github.com/{{GITHUB_REPO}} ({{GITHUB_BRANCH}})", flush=True)
 '''
-    c2 = '''# @title 2. Configure 1 Input Model -> 1 Compressed Output & Hugging Face Destination
+    c2 = '''# @title 2. Configure 1 Input Model -> 1 Output Format (ULTRON-X / GGUF / FP8), Storage Spillover & HF Hub
 import os, re
 
 MODEL_INPUT = ""  # @param {type:"string"}
-OUTPUT_FORMAT = "ULTRON_X_SUB10GB"  # @param ["ULTRON_X_SUB10GB", "ULTRON_X_EXTREME", "ULTRON_X_ULTRA", "AUTO", "FULL_BF16", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "Q8_0", "Q6_K", "Q5_K_M", "Q4_K_M", "IQ4_NL", "IQ4_XS", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M"]
-STORAGE_MODE = "auto"  # @param ["auto", "streaming_shard_by_shard", "external_mount_spillover", "local_workspace"]
+OUTPUT_FORMAT = "ULTRON_X_SUB10GB"  # @param ["ULTRON_X_SUB10GB", "ULTRON_X_EXTREME", "ULTRON_X_ULTRA", "Q4_K_M", "IQ4_XS", "IQ4_NL", "Q5_K_M", "Q6_K", "Q8_0", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "FULL_BF16", "AUTO"]
+STORAGE_MODE = "auto"  # @param ["auto", "external_mount_spillover", "streaming_shard_by_shard", "local_workspace"]
+MOUNT_EXTERNAL_STORAGE = False  # @param {type:"boolean"}
+EXTERNAL_STORAGE_PATH = "/content/drive/MyDrive/UltronForge_Workspace"  # @param {type:"string"}
 HF_REPO_ID = ""  # @param {type:"string"}
 PRIVATE_HF_REPO = False  # @param {type:"boolean"}
 TRUST_REMOTE_CODE = False  # @param {type:"boolean"}
-MOUNT_GOOGLE_DRIVE = False  # @param {type:"boolean"}
 
 if not MODEL_INPUT.strip():
-    raise ValueError("Fill in MODEL_INPUT with any Hugging Face URL, Repo ID, or ollama command.")
+    raise ValueError("Fill in MODEL_INPUT with any Hugging Face URL, Repo ID, 'ollama run ...' command, or local path.")
 
 _hf_id = HF_REPO_ID.strip()
 if _hf_id:
     if _hf_id.count("/") != 1 or ":" in _hf_id or not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$", _hf_id):
         raise ValueError(f"Invalid HF_REPO_ID '{_hf_id}'. Use 'username/repo-name' (exactly ONE '/' and NO ':').")
 
-if MOUNT_GOOGLE_DRIVE or STORAGE_MODE == "external_mount_spillover":
+if MOUNT_EXTERNAL_STORAGE or STORAGE_MODE == "external_mount_spillover":
     try:
         from google.colab import drive
         drive.mount("/content/drive")
+        print(f"[Storage] External volume mounted -> {EXTERNAL_STORAGE_PATH}", flush=True)
     except Exception as e:
-        print(f"[Storage] Drive mount skipped: {e}", flush=True)
+        print(f"[Storage] External volume mount skipped: {e}", flush=True)
 
 if not os.environ.get("HF_TOKEN"):
     try:
@@ -1110,7 +1114,6 @@ src_dir = str((REPO_DIR / "src").resolve())
 if src_dir not in sys.path:
     sys.path.insert(0, src_dir)
 
-# Reload runner module so git pull updates take effect immediately without restarting runtime
 for _mod in list(sys.modules):
     if _mod == "ultronforge" or _mod.startswith("ultronforge."):
         del sys.modules[_mod]
@@ -1125,13 +1128,13 @@ hub_target = HF_REPO_ID.strip() or None
 recipe = ForgeRecipe(
     name=slug,
     source=ModelSourceSpec(input=MODEL_INPUT.strip(), trust_remote_code=TRUST_REMOTE_CODE),
-    storage=StorageConfig(mode=STORAGE_MODE),
+    storage=StorageConfig(mode=STORAGE_MODE, external_mount_path=EXTERNAL_STORAGE_PATH.strip() or "/content/drive/MyDrive/UltronForge_Workspace"),
     publish=PublishConfig(push_to_hub=bool(hub_target), hub_repo_id=hub_target, private=PRIVATE_HF_REPO),
 )
 recipe.compress.quantization = QuantizationConfig(target_format=OUTPUT_FORMAT)
 
-# Runs directly in-process so ALL tqdm download bars, shard progress, ETA & HF upload bars stream LIVE!
 summary = run_compression_pipeline(recipe)
+LAST_ARTIFACT_PATH = summary.get("output", {}).get("path", "")
 
 print("\\n" + "=" * 72, flush=True)
 print("ULTRONFORGE COMPRESSION & PUBLISH COMPLETE", flush=True)
@@ -1139,7 +1142,7 @@ print("=" * 72, flush=True)
 out_info = summary.get("output", {})
 print(f"Format       : {out_info.get('format')}", flush=True)
 print(f"Final Size   : {out_info.get('size_gb')} GB (Compression: {out_info.get('compression_ratio', 'N/A')}x)", flush=True)
-print(f"Local Folder : {out_info.get('path')}", flush=True)
+print(f"Local Output : {out_info.get('path')}", flush=True)
 if hub_target:
     print(f"Hugging Face : https://huggingface.co/{hub_target}", flush=True)
     print(f"\\n[Download Command] Run on any machine/server:", flush=True)
@@ -1149,6 +1152,9 @@ if hub_target:
         print(f"  import sys; sys.path.insert(0, './{slug}')", flush=True)
         print(f"  from ultron_x_loader import load_ultron_x_model", flush=True)
         print(f"  model, tokenizer = load_ultron_x_model('./{slug}')", flush=True)
+    elif str(out_info.get("path", "")).endswith(".gguf"):
+        print(f"\\n[Run with llama.cpp / Ollama]:", flush=True)
+        print(f"  llama-cli -hf {hub_target}:{out_info.get('format')}", flush=True)
 print("=" * 72, flush=True)
 '''
     c4 = '''# @title 4. Verify Intelligence: Real Fidelity Audit + Low-VRAM On-the-Fly Chat Test
@@ -1170,11 +1176,13 @@ for _m in list(sys.modules):
 importlib.invalidate_caches()
 
 slug = MODEL_INPUT.strip().split("/")[-1].split(":")[0].replace(" ", "_")
-work_root = (Path("/content/ultron_work") if Path("/content").exists() else Path("./runs/workspace")) / slug
-orig_dir = work_root / "source_checkpoint"
-comp_dir = work_root / "publish_staging"
+ext_base = Path(EXTERNAL_STORAGE_PATH.strip() or "/content/drive/MyDrive/UltronForge_Workspace")
+local_base = Path("/content/ultron_work") if Path("/content").exists() else Path("./runs/workspace")
+comp_dir = Path(LAST_ARTIFACT_PATH) if ("LAST_ARTIFACT_PATH" in globals() and LAST_ARTIFACT_PATH and Path(LAST_ARTIFACT_PATH).is_dir()) else (local_base / slug / f"publish_staging_{OUTPUT_FORMAT.lower()}")
+if not comp_dir.exists() and (ext_base / slug / f"publish_staging_{OUTPUT_FORMAT.lower()}").exists():
+    comp_dir = ext_base / slug / f"publish_staging_{OUTPUT_FORMAT.lower()}"
+orig_dir = next((p / slug / "source_checkpoint" for p in (local_base, ext_base) if (p / slug / "source_checkpoint").exists()), None)
 
-# Refresh latest v2 On-the-Fly loader into staging (and optionally push the 15 KB loader file to HF Hub)
 from ultronforge.compress.ultron_x_runtime import write_ultron_x_hf_loader
 if (comp_dir / "ultron_x_manifest.json").exists():
     loader_file = write_ultron_x_hf_loader(comp_dir)
@@ -1185,18 +1193,17 @@ if (comp_dir / "ultron_x_manifest.json").exists():
             path_in_repo="ultron_x_loader.py",
             repo_id=HF_REPO_ID.strip(),
             repo_type="model",
-            commit_message="Update ultron_x_loader.py to v2.0 On-the-Fly Low-VRAM Inference",
+            commit_message="Update ultron_x_loader.py to v3.0 Batched On-the-Fly Low-VRAM Inference",
         )
-        print(f"[HF Hub] Updated ultron_x_loader.py v2.0 -> https://huggingface.co/{HF_REPO_ID.strip()}", flush=True)
+        print(f"[HF Hub] Updated ultron_x_loader.py -> https://huggingface.co/{HF_REPO_ID.strip()}", flush=True)
 
-if RUN_FIDELITY_AUDIT and orig_dir.exists() and (comp_dir / "ultron_x_manifest.json").exists():
+if RUN_FIDELITY_AUDIT and orig_dir is not None and (comp_dir / "ultron_x_manifest.json").exists():
     from ultronforge.compress.ultron_x_verify import verify_ultron_x_checkpoint
     print("\\n[Audit] Measuring real activation-output Cosine Similarity & SQNR (Original vs Compressed)...", flush=True)
     report = verify_ultron_x_checkpoint(orig_dir, comp_dir, max_tensors_per_codec=12)
     print(json.dumps(report, indent=2), flush=True)
 
 if RUN_LIVE_CHAT_TEST and (comp_dir / "ultron_x_manifest.json").exists():
-    # Ensure transformers supports the target architecture (e.g. Qwen4Moe requires latest transformers)
     cfg_raw = json.loads((comp_dir / "config.json").read_text(encoding="utf-8"))
     archs = cfg_raw.get("architectures") or []
     import transformers
@@ -1228,8 +1235,45 @@ if RUN_LIVE_CHAT_TEST and (comp_dir / "ultron_x_manifest.json").exists():
             out = model.generate(**inp, max_new_tokens=256, do_sample=False)
         print("\\n--- [Custom Prompt] ---\\n" + tokenizer.decode(out[0][inp["input_ids"].shape[1]:], skip_special_tokens=True), flush=True)
 '''
+    c5 = '''# @title 5. (Optional) Serve Compressed Model as OpenAI & Ollama-Compatible API + Instant Public HTTPS Tunnel
+import importlib, sys
+from pathlib import Path
+
+SERVE_TARGET = ""  # @param {type:"string"}
+PORT = 8000  # @param {type:"integer"}
+ENABLE_PUBLIC_TUNNEL = True  # @param {type:"boolean"}
+API_KEY = ""  # @param {type:"string"}
+
+REPO_DIR = Path("/content/ultronforge") if Path("/content").exists() else Path("./ultronforge_cloud")
+src_dir = str((REPO_DIR / "src").resolve())
+if src_dir not in sys.path:
+    sys.path.insert(0, src_dir)
+importlib.invalidate_caches()
+
+from ultronforge.serve.server import serve_model
+
+target = SERVE_TARGET.strip()
+if not target:
+    if "LAST_ARTIFACT_PATH" in globals() and LAST_ARTIFACT_PATH and Path(LAST_ARTIFACT_PATH).exists():
+        target = LAST_ARTIFACT_PATH
+    elif "HF_REPO_ID" in globals() and HF_REPO_ID.strip():
+        target = HF_REPO_ID.strip()
+    else:
+        raise ValueError("Set SERVE_TARGET to a local compressed folder, .gguf file, or Hugging Face repo ID.")
+
+print(f"[UltronForge Serve] Launching OpenAI & Ollama-Compatible API for: {target}", flush=True)
+serve_model(
+    target,
+    host="0.0.0.0",
+    port=int(PORT),
+    tunnel=bool(ENABLE_PUBLIC_TUNNEL),
+    api_key=API_KEY.strip() or None,
+    trust_remote_code=bool(globals().get("TRUST_REMOTE_CODE", False)),
+    low_vram=True,
+)
+'''
     nb = new_notebook(
-        cells=[new_markdown_cell(md), new_code_cell(c1), new_code_cell(c2), new_code_cell(c3), new_code_cell(c4)],
+        cells=[new_markdown_cell(md), new_code_cell(c1), new_code_cell(c2), new_code_cell(c3), new_code_cell(c4), new_code_cell(c5)],
         metadata={"kernelspec": {"name": "python3", "display_name": "Python 3"}, "accelerator": "GPU"},
     )
     out = Path(output_path)

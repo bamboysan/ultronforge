@@ -330,14 +330,14 @@ def test_phase1_recipes_cloud_notebooks_ast_hf_card_and_hardware_agnostic_audit(
         ForgeRecipe.model_validate({
             "name": "bad_repo_test",
             "source": {"input": "org/model"},
-            "publish": {"push_to_hub": True, "hub_repo_id": "Bamboyid/Ultron-forge/Qwen4:35b"},
+            "publish": {"push_to_hub": True, "hub_repo_id": "example-user/nested-org/model:35b"},
         })
     ok_rec = ForgeRecipe.model_validate({
         "name": "good_repo_test",
         "source": {"input": "org/model"},
-        "publish": {"push_to_hub": True, "hub_repo_id": "Bamboyid/Ultron-forge-Qwen4-35B"},
+        "publish": {"push_to_hub": True, "hub_repo_id": "example-user/ultron-compressed-model"},
     })
-    assert ok_rec.publish.hub_repo_id == "Bamboyid/Ultron-forge-Qwen4-35B"
+    assert ok_rec.publish.hub_repo_id == "example-user/ultron-compressed-model"
 
     forbidden_device_phrases = ["laptop 14", "ram 14 gb", "colab l4", "nvidia l4"]
     forbidden_preset_models = ["qwen/", "deepseek-ai/", "meta-llama/", "moonshotai/"]

@@ -391,11 +391,11 @@
           <div class="grid-2" style="margin-bottom:10px;">
             <div class="fld">
               <label>Target Hugging Face Repo (<code>username/nama-repo</code>)</label>
-              <input type="text" id="cHubRepo" placeholder="Bamboyid/nama-model-baru" oninput="validateHubInput()" onchange="syncToYaml()" />
+              <input type="text" id="cHubRepo" placeholder="username/compressed-model-name" oninput="validateHubInput()" onchange="syncToYaml()" />
               <div id="hubHint" class="hint"></div>
             </div>
             <div class="fld">
-              <label>Private GitHub Engine (untuk Colab Runner)</label>
+              <label>GitHub Engine Repository (Open-Source / Private)</label>
               <input type="text" id="cGhRepo" value="bamboysan/ultronforge" onchange="syncToYaml()" />
             </div>
           </div>

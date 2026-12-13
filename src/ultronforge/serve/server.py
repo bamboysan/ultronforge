@@ -1,0 +1,512 @@
+"""Universal OpenAI-Compatible & Ollama-Compatible Inference Server + Instant HTTPS Tunnel.
+
+Serves ANY UltronForge output (ULTRON-X Low-VRAM On-the-Fly checkpoints, GGUF via llama-server,
+or standard Hugging Face / FP8 / BNB / HQQ checkpoints) locally or in Cloud/Colab with:
+  - OpenAI REST API: GET /v1/models, POST /v1/chat/completions (streaming SSE & JSON), POST /v1/completions
+  - Ollama REST API: GET /api/tags, POST /api/chat, POST /api/generate
+  - Zero-signup Cloudflare Quick Tunnel (`cloudflared`) for instant public HTTPS URLs
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any, Callable, Iterator, Optional
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from ultronforge import __version__
+
+
+# ---------------------------------------------------------------------------
+# Request / Response Schemas (OpenAI & Ollama Compatible)
+# ---------------------------------------------------------------------------
+
+class ChatMessage(BaseModel):
+    role: str
+    content: Any
+
+
+class ChatCompletionRequest(BaseModel):
+    model: str = "ultronforge-model"
+    messages: list[ChatMessage]
+    temperature: float = Field(0.7, ge=0.0, le=2.0)
+    top_p: float = Field(0.95, ge=0.0, le=1.0)
+    max_tokens: int = Field(512, ge=1, le=32768)
+    stream: bool = False
+
+
+class CompletionRequest(BaseModel):
+    model: str = "ultronforge-model"
+    prompt: str
+    temperature: float = Field(0.7, ge=0.0, le=2.0)
+    top_p: float = Field(0.95, ge=0.0, le=1.0)
+    max_tokens: int = Field(512, ge=1, le=32768)
+    stream: bool = False
+
+
+class OllamaChatRequest(BaseModel):
+    model: str = "ultronforge-model"
+    messages: list[ChatMessage]
+    stream: bool = False
+    options: dict[str, Any] = Field(default_factory=dict)
+
+
+class OllamaGenerateRequest(BaseModel):
+    model: str = "ultronforge-model"
+    prompt: str
+    stream: bool = False
+    options: dict[str, Any] = Field(default_factory=dict)
+
+
+def _flatten_content(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text", "")))
+            elif isinstance(item, str):
+                parts.append(item)
+        return "\n".join(parts)
+    return str(content)
+
+
+# ---------------------------------------------------------------------------
+# Backend Adapter (ULTRON-X Low-VRAM / Transformers / Mockable for tests)
+# ---------------------------------------------------------------------------
+
+class InferenceBackend:
+    """Thread-safe text generation adapter backing OpenAI and Ollama endpoints."""
+
+    def __init__(
+        self,
+        model_id: str,
+        generate_fn: Callable[[list[dict[str, str]], float, float, int], tuple[str, int, int]],
+        stream_fn: Optional[Callable[[list[dict[str, str]], float, float, int], Iterator[str]]] = None,
+    ) -> None:
+        self.model_id = model_id
+        self._generate_fn = generate_fn
+        self._stream_fn = stream_fn
+        self._lock = threading.Lock()
+
+    def generate(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float = 0.7,
+        top_p: float = 0.95,
+        max_tokens: int = 512,
+    ) -> tuple[str, int, int]:
+        with self._lock:
+            return self._generate_fn(messages, temperature, top_p, max_tokens)
+
+    def stream_tokens(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float = 0.7,
+        top_p: float = 0.95,
+        max_tokens: int = 512,
+    ) -> Iterator[str]:
+        if self._stream_fn is not None:
+            with self._lock:
+                yield from self._stream_fn(messages, temperature, top_p, max_tokens)
+        else:
+            text, _, _ = self.generate(messages, temperature=temperature, top_p=top_p, max_tokens=max_tokens)
+            for tok in re.findall(r"\S+\s*|\n", text) or [text]:
+                yield tok
+
+
+def build_torch_backend(
+    model_path_or_repo: str | Path,
+    *,
+    model_alias: Optional[str] = None,
+    trust_remote_code: bool = False,
+    low_vram: bool = True,
+) -> InferenceBackend:
+    """Load an ULTRON-X or standard Hugging Face checkpoint into an InferenceBackend."""
+    import torch
+    from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, TextIteratorStreamer
+
+    target = Path(str(model_path_or_repo))
+    if not target.exists():
+        # Download from Hugging Face Hub cleanly
+        from huggingface_hub import snapshot_download
+
+        cache_dir = Path("/content/ultron_serve_cache") if Path("/content").exists() else Path("./runs/serve_cache")
+        slug = str(model_path_or_repo).replace("/", "__")
+        target = Path(snapshot_download(repo_id=str(model_path_or_repo), local_dir=str(cache_dir / slug), max_workers=2))
+
+    model_name = model_alias or target.name
+    if (target / "ultron_x_manifest.json").exists():
+        from ultronforge.compress.ultron_x_runtime import write_ultron_x_hf_loader
+
+        write_ultron_x_hf_loader(target)
+        if str(target) not in sys.path:
+            sys.path.insert(0, str(target))
+        if "ultron_x_loader" in sys.modules:
+            del sys.modules["ultron_x_loader"]
+        from ultron_x_loader import load_ultron_x_model  # type: ignore[import-not-found]
+
+        model, tokenizer = load_ultron_x_model(target, low_vram=low_vram, trust_remote_code=trust_remote_code)
+    else:
+        cfg = AutoConfig.from_pretrained(str(target), trust_remote_code=trust_remote_code)
+        tokenizer = AutoTokenizer.from_pretrained(str(target), trust_remote_code=trust_remote_code)
+        import transformers
+
+        archs = getattr(cfg, "architectures", None) or []
+        model_cls = getattr(transformers, archs[0], AutoModelForCausalLM) if archs else AutoModelForCausalLM
+        model = model_cls.from_pretrained(str(target), torch_dtype="auto", device_map="auto", trust_remote_code=trust_remote_code)
+        model.eval()
+
+    dev = next((p.device for p in model.parameters() if p.device.type != "meta"), torch.device("cpu"))
+    eos = tokenizer.eos_token_id
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else (eos[0] if isinstance(eos, list) else eos)
+
+    def _prepare_inputs(messages: list[dict[str, str]]) -> tuple[dict[str, Any], int]:
+        if hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
+            prompt_text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        else:
+            prompt_text = "\n".join(f"{m['role'].capitalize()}: {m['content']}" for m in messages) + "\nAssistant:"
+        inp = tokenizer(prompt_text, return_tensors="pt")
+        inp.pop("token_type_ids", None)
+        prompt_len = int(inp["input_ids"].shape[1])
+        return {k: v.to(dev) for k, v in inp.items()}, prompt_len
+
+    def _gen_fn(messages: list[dict[str, str]], temperature: float, top_p: float, max_tokens: int) -> tuple[str, int, int]:
+        inp, p_len = _prepare_inputs(messages)
+        do_sample = temperature > 1e-4
+        gen_kwargs: dict[str, Any] = {
+            "max_new_tokens": max_tokens,
+            "do_sample": do_sample,
+            "pad_token_id": pad_id,
+        }
+        if do_sample:
+            gen_kwargs["temperature"] = temperature
+            gen_kwargs["top_p"] = top_p
+        with torch.no_grad():
+            out_ids = model.generate(**inp, **gen_kwargs)
+        gen_tokens = out_ids[0][p_len:]
+        text = tokenizer.decode(gen_tokens, skip_special_tokens=True)
+        return text, p_len, int(gen_tokens.numel())
+
+    def _stream_fn(messages: list[dict[str, str]], temperature: float, top_p: float, max_tokens: int) -> Iterator[str]:
+        inp, _ = _prepare_inputs(messages)
+        streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
+        do_sample = temperature > 1e-4
+        gen_kwargs: dict[str, Any] = {
+            **inp,
+            "max_new_tokens": max_tokens,
+            "do_sample": do_sample,
+            "pad_token_id": pad_id,
+            "streamer": streamer,
+        }
+        if do_sample:
+            gen_kwargs["temperature"] = temperature
+            gen_kwargs["top_p"] = top_p
+        th = threading.Thread(target=lambda: _run_no_grad(model.generate, gen_kwargs), daemon=True)
+        th.start()
+        for piece in streamer:
+            if piece:
+                yield piece
+        th.join(timeout=5.0)
+
+    def _run_no_grad(fn: Any, kw: dict[str, Any]) -> None:
+        with torch.no_grad():
+            fn(**kw)
+
+    return InferenceBackend(model_id=model_name, generate_fn=_gen_fn, stream_fn=_stream_fn)
+
+
+# ---------------------------------------------------------------------------
+# FastAPI OpenAI & Ollama-Compatible Application Factory
+# ---------------------------------------------------------------------------
+
+def create_openai_app(backend: InferenceBackend, *, api_key: Optional[str] = None) -> FastAPI:
+    """Create a FastAPI app exposing OpenAI (/v1/*) and Ollama (/api/*) compatible endpoints."""
+    app = FastAPI(title="UltronForge Universal Inference API", version=__version__)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    def _verify_auth(authorization: Optional[str] = Header(default=None)) -> None:
+        if not api_key:
+            return
+        expected = f"Bearer {api_key}"
+        if authorization != expected:
+            raise HTTPException(status_code=401, detail="Invalid or missing Bearer API key.")
+
+    @app.get("/health")
+    def health() -> dict[str, Any]:
+        return {"status": "ok", "engine": "UltronForge", "version": __version__, "model": backend.model_id}
+
+    @app.get("/v1/models", dependencies=[Depends(_verify_auth)])
+    def list_models() -> dict[str, Any]:
+        return {
+            "object": "list",
+            "data": [
+                {
+                    "id": backend.model_id,
+                    "object": "model",
+                    "created": int(time.time()),
+                    "owned_by": "ultronforge",
+                }
+            ],
+        }
+
+    @app.post("/v1/chat/completions", dependencies=[Depends(_verify_auth)])
+    def chat_completions(req: ChatCompletionRequest) -> Any:
+        msgs = [{"role": m.role, "content": _flatten_content(m.content)} for m in req.messages]
+        cid = f"chatcmpl-{uuid.uuid4().hex[:16]}"
+        created = int(time.time())
+        model_name = req.model or backend.model_id
+
+        if req.stream:
+            def _sse() -> Iterator[str]:
+                for tok in backend.stream_tokens(msgs, temperature=req.temperature, top_p=req.top_p, max_tokens=req.max_tokens):
+                    chunk = {
+                        "id": cid,
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": model_name,
+                        "choices": [{"index": 0, "delta": {"content": tok}, "finish_reason": None}],
+                    }
+                    yield f"data: {json.dumps(chunk)}\n\n"
+                end_chunk = {
+                    "id": cid,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model_name,
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                }
+                yield f"data: {json.dumps(end_chunk)}\n\n"
+                yield "data: [DONE]\n\n"
+
+            return StreamingResponse(_sse(), media_type="text/event-stream")
+
+        text, p_toks, c_toks = backend.generate(msgs, temperature=req.temperature, top_p=req.top_p, max_tokens=req.max_tokens)
+        return {
+            "id": cid,
+            "object": "chat.completion",
+            "created": created,
+            "model": model_name,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": p_toks, "completion_tokens": c_toks, "total_tokens": p_toks + c_toks},
+        }
+
+    @app.post("/v1/completions", dependencies=[Depends(_verify_auth)])
+    def completions(req: CompletionRequest) -> Any:
+        msgs = [{"role": "user", "content": req.prompt}]
+        cid = f"cmpl-{uuid.uuid4().hex[:16]}"
+        created = int(time.time())
+        text, p_toks, c_toks = backend.generate(msgs, temperature=req.temperature, top_p=req.top_p, max_tokens=req.max_tokens)
+        return {
+            "id": cid,
+            "object": "text_completion",
+            "created": created,
+            "model": req.model or backend.model_id,
+            "choices": [{"index": 0, "text": text, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": p_toks, "completion_tokens": c_toks, "total_tokens": p_toks + c_toks},
+        }
+
+    # --- Ollama-Compatible Endpoints (for OpenWebUI / Ollama clients) ---
+    @app.get("/api/tags")
+    def ollama_tags() -> dict[str, Any]:
+        return {
+            "models": [
+                {
+                    "name": backend.model_id,
+                    "model": backend.model_id,
+                    "details": {"family": "ultronforge", "format": "ultron-x"},
+                }
+            ]
+        }
+
+    @app.post("/api/chat")
+    def ollama_chat(req: OllamaChatRequest) -> Any:
+        msgs = [{"role": m.role, "content": _flatten_content(m.content)} for m in req.messages]
+        temp = float(req.options.get("temperature", 0.7))
+        top_p = float(req.options.get("top_p", 0.95))
+        max_toks = int(req.options.get("num_predict", 512))
+        if req.stream:
+            def _ndjson() -> Iterator[str]:
+                for tok in backend.stream_tokens(msgs, temperature=temp, top_p=top_p, max_tokens=max_toks):
+                    yield json.dumps({"model": backend.model_id, "message": {"role": "assistant", "content": tok}, "done": False}) + "\n"
+                yield json.dumps({"model": backend.model_id, "message": {"role": "assistant", "content": ""}, "done": True}) + "\n"
+
+            return StreamingResponse(_ndjson(), media_type="application/x-ndjson")
+        text, _, _ = backend.generate(msgs, temperature=temp, top_p=top_p, max_tokens=max_toks)
+        return {"model": backend.model_id, "message": {"role": "assistant", "content": text}, "done": True}
+
+    @app.post("/api/generate")
+    def ollama_generate(req: OllamaGenerateRequest) -> Any:
+        msgs = [{"role": "user", "content": req.prompt}]
+        temp = float(req.options.get("temperature", 0.7))
+        top_p = float(req.options.get("top_p", 0.95))
+        max_toks = int(req.options.get("num_predict", 512))
+        text, _, _ = backend.generate(msgs, temperature=temp, top_p=top_p, max_tokens=max_toks)
+        return {"model": backend.model_id, "response": text, "done": True}
+
+    return app
+
+
+# ---------------------------------------------------------------------------
+# Instant Zero-Signup Public HTTPS Tunnel (Cloudflare Quick Tunnel)
+# ---------------------------------------------------------------------------
+
+def _ensure_cloudflared() -> Path:
+    existing = shutil.which("cloudflared")
+    if existing:
+        return Path(existing)
+    bin_dir = Path("/content/bin") if Path("/content").exists() else (Path.home() / ".ultronforge" / "bin")
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    sys_name = platform.system().lower()
+    arch = platform.machine().lower()
+    if sys_name == "windows":
+        fname, url = "cloudflared.exe", "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+    elif sys_name == "darwin":
+        fname = "cloudflared"
+        url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz" if "arm" in arch else "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-amd64.tgz"
+    else:
+        fname = "cloudflared"
+        url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64" if ("aarch64" in arch or "arm64" in arch) else "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
+    target = bin_dir / fname
+    if not target.exists():
+        print(f"[Tunnel] Downloading cloudflared -> {target}...", flush=True)
+        urllib.request.urlretrieve(url, str(target))
+        if sys_name != "windows":
+            target.chmod(target.stat().st_mode | stat.S_IEXEC)
+    return target
+
+
+def launch_tunnel_subprocess(port: int, *, timeout_sec: float = 25.0) -> tuple[subprocess.Popen[str], Optional[str]]:
+    """Launch a free zero-signup Cloudflare Quick Tunnel pointing to http://127.0.0.1:<port>."""
+    cf_bin = _ensure_cloudflared()
+    proc = subprocess.Popen(
+        [str(cf_bin), "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    url_re = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+    public_url: Optional[str] = None
+    deadline = time.time() + timeout_sec
+    assert proc.stdout is not None
+    while time.time() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.1)
+            continue
+        m = url_re.search(line)
+        if m:
+            public_url = m.group(0)
+            break
+    return proc, public_url
+
+
+def _find_gguf_file(model_path_or_repo: str | Path) -> Optional[Path]:
+    p = Path(str(model_path_or_repo))
+    if p.is_file() and p.suffix.lower() == ".gguf":
+        return p
+    if p.is_dir():
+        ggufs = sorted(p.glob("*.gguf"))
+        if ggufs:
+            return ggufs[0]
+    return None
+
+
+def _start_and_announce_tunnel(port: int, api_key: Optional[str]) -> Optional[subprocess.Popen[str]]:
+    tunnel_proc, pub_url = launch_tunnel_subprocess(port)
+    if pub_url:
+        print("\n" + "=" * 72, flush=True)
+        print("ULTRONFORGE PUBLIC OPENAI & OLLAMA-COMPATIBLE TUNNEL LIVE", flush=True)
+        print("=" * 72, flush=True)
+        print(f"OpenAI Base URL : {pub_url}/v1", flush=True)
+        print(f"Ollama Base URL : {pub_url}", flush=True)
+        print(f"Health Check    : {pub_url}/health", flush=True)
+        if api_key:
+            print("API Key         : (configured via --api-key)", flush=True)
+        print("=" * 72 + "\n", flush=True)
+    else:
+        print("[Tunnel] Warning: Could not detect trycloudflare URL within timeout; serving locally.", flush=True)
+    return tunnel_proc
+
+
+def serve_model(
+    model_path_or_repo: str | Path,
+    *,
+    host: str = "0.0.0.0",
+    port: int = 8000,
+    tunnel: bool = False,
+    api_key: Optional[str] = None,
+    trust_remote_code: bool = False,
+    low_vram: bool = True,
+    ctx_size: int = 4096,
+) -> None:
+    """Serve any ULTRON-X, GGUF, or Hugging Face model via OpenAI/Ollama-compatible API (+ optional public Tunnel)."""
+    gguf_file = _find_gguf_file(model_path_or_repo)
+    tunnel_proc: Optional[subprocess.Popen[str]] = None
+
+    try:
+        if gguf_file is not None:
+            # Native high-speed GGUF OpenAI-compatible serving via llama-server!
+            llama_srv = shutil.which("llama-server")
+            if not llama_srv:
+                cand = Path("/content/llama.cpp/build/bin/llama-server")
+                if cand.exists():
+                    llama_srv = str(cand)
+                else:
+                    llama_dir = Path("/content/llama.cpp")
+                    if not llama_dir.exists():
+                        subprocess.run(["git", "clone", "--depth", "1", "https://github.com/ggerganov/llama.cpp", str(llama_dir)], check=True)
+                    cuda_on = "-DGGML_CUDA=ON" if shutil.which("nvidia-smi") else "-DGGML_CUDA=OFF"
+                    subprocess.run(["cmake", "-S", str(llama_dir), "-B", f"{llama_dir}/build", cuda_on, "-DLLAMA_CURL=OFF"], check=True)
+                    subprocess.run(["cmake", "--build", f"{llama_dir}/build", "--config", "Release", "-j", "4", "--target", "llama-server"], check=True)
+                    llama_srv = str(cand)
+
+            if tunnel:
+                tunnel_proc = _start_and_announce_tunnel(port, api_key)
+            cmd = [llama_srv, "-m", str(gguf_file), "--host", host, "--port", str(port), "-c", str(ctx_size), "-ngl", "99"]
+            if api_key:
+                cmd.extend(["--api-key", api_key])
+            print(f"[Serve GGUF] Starting llama-server on http://{host}:{port} -> {gguf_file.name}", flush=True)
+            subprocess.run(cmd, check=True)
+        else:
+            import uvicorn
+
+            backend = build_torch_backend(
+                model_path_or_repo,
+                trust_remote_code=trust_remote_code,
+                low_vram=low_vram,
+            )
+            api_app = create_openai_app(backend, api_key=api_key)
+            if tunnel:
+                tunnel_proc = _start_and_announce_tunnel(port, api_key)
+            print(f"[Serve] Starting OpenAI & Ollama-Compatible API on http://{host}:{port} (model={backend.model_id})", flush=True)
+            uvicorn.run(api_app, host=host, port=port, log_level="info")
+    finally:
+        if tunnel_proc is not None and tunnel_proc.poll() is None:
+            tunnel_proc.terminate()

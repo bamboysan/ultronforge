@@ -87,6 +87,14 @@ def _dequant_fp8_torch(w: Any, scale_inv: Any) -> Any:
     sf = scale_inv.float()
     if sf.ndim == 0 or sf.numel() == 1:
         return wf * sf.reshape(-1)[0]
+    if wf.ndim == 3:
+        if sf.ndim == 1 and sf.shape[0] == wf.shape[0]:
+            return wf * sf.reshape(-1, 1, 1)
+        if sf.ndim == 3:
+            _, r, c = wf.shape
+            _, sr, sc = sf.shape
+            bh, bw = max(1, math.ceil(r / sr)), max(1, math.ceil(c / sc))
+            return wf * sf.repeat_interleave(bh, dim=1).repeat_interleave(bw, dim=2)[:, :r, :c]
     r, c = wf.shape
     sr, sc = sf.shape
     bh, bw = max(1, math.ceil(r / sr)), max(1, math.ceil(c / sc))
@@ -166,30 +174,41 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
     # Dynamic DiskGuard: choose storage mode AFTER knowing exact checkpoint size
     free_now = probe_free_disk_gb(active_root)
     storage_mode = req_storage if req_storage != "auto" else "local_workspace"
-    if source_dir is None and req_storage == "auto" and weight_index is not None and profile.source_disk_gb * 2.1 > free_now:
-        if ext_mount.parent.exists() and probe_free_disk_gb(ext_mount) > profile.source_disk_gb * 2.2:
+    needs_full_copy = not (target_fmt.startswith("ULTRON_X_") or target_fmt in ("FP8_E4M3", "FP8_E5M2", "FULL_BF16", "FULL_FP16"))
+    disk_multiplier = 2.15 if needs_full_copy else 1.25
+    if source_dir is None and req_storage == "auto" and profile.source_disk_gb * disk_multiplier > free_now:
+        if ext_mount.parent.exists() and probe_free_disk_gb(ext_mount) > profile.source_disk_gb * disk_multiplier:
             active_root = ext_mount / recipe.name
             active_root.mkdir(parents=True, exist_ok=True)
             os.environ["HF_HOME"] = str(active_root / "hf_cache")
             storage_mode = "external_mount_spillover"
-            print(f"[DiskGuard] Switched to External Spillover -> {active_root}", flush=True)
-        else:
+            print(f"[DiskGuard] Switched to External Volume Spillover -> {active_root} (free: {probe_free_disk_gb(active_root):.1f} GB)", flush=True)
+        elif not needs_full_copy:
             storage_mode = "streaming_shard_by_shard"
             print("[DiskGuard] Switched to Zero-Blob Shard-by-Shard Streaming (crash-safe low disk mode).", flush=True)
+        else:
+            print(
+                f"[DiskGuard] Warning: local free disk ({free_now:.1f} GB) is tight for full GGUF/quant conversion (~{profile.source_disk_gb * disk_multiplier:.1f} GB peak). "
+                "Mount an external volume (e.g. Google Drive) and enable `external_mount_spillover` if needed.",
+                flush=True,
+            )
 
-    staging_dir = active_root / "publish_staging"
+    # Format-isolated staging directory so outputs from different formats (ULTRON-X vs GGUF vs FP8) NEVER contaminate each other!
+    staging_dir = active_root / f"publish_staging_{target_fmt.lower()}"
     staging_dir.mkdir(parents=True, exist_ok=True)
     state = ResumeCheckpointState(active_root / "resume_state.json")
     out_dtype = torch.bfloat16 if qcfg.full_dtype == "bfloat16" else torch.float16
     produced_artifact: dict[str, Any] = {}
 
-    # Reuse an already-downloaded local source_checkpoint in active_root if all expected shards are present
-    cached_src = active_root / "source_checkpoint"
-    if source_dir is None and cached_src.exists() and (cached_src / "config.json").exists():
-        expected_shards = sorted(set(weight_index["weight_map"].values())) if weight_index else ["model.safetensors"]
-        if expected_shards and all((cached_src / sf).exists() for sf in expected_shards):
-            source_dir = cached_src
-            print(f"[Cache] Reusing already-downloaded local checkpoint -> {source_dir} (0 GB re-download!)", flush=True)
+    # Reuse an already-downloaded local source_checkpoint in active_root (or local_base/ext_mount) if all expected shards are present
+    for cand_root in (active_root, local_base / recipe.name, ext_mount / recipe.name):
+        cached_src = cand_root / "source_checkpoint"
+        if source_dir is None and cached_src.exists() and (cached_src / "config.json").exists():
+            expected_shards = sorted(set(weight_index["weight_map"].values())) if weight_index else ["model.safetensors"]
+            if expected_shards and all((cached_src / sf).exists() for sf in expected_shards):
+                source_dir = cached_src
+                print(f"[Cache] Reusing already-downloaded local checkpoint -> {source_dir} (0 GB re-download!)", flush=True)
+                break
 
     # --- PATH A0: ULTRON-X Zero-Blob Shard-by-Shard GPU Streaming (supports 3D fused MoE like Qwen4 & 2D Dense!) ---
     if target_fmt.startswith("ULTRON_X_"):
@@ -213,46 +232,55 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
             purge_blob_fn=_purge_file_and_blob,
         )
 
-    # --- PATH A: Direct Zero-Blob Shard-by-Shard Streaming for FP8 / FULL_BF16 / FULL_FP16 ---
-    elif target_fmt in ("FP8_E4M3", "FP8_E5M2", "FULL_BF16", "FULL_FP16") and weight_index is not None and source_dir is None:
+    # --- PATH A: Direct Zero-Blob Shard-by-Shard Streaming for FP8 / FULL_BF16 / FULL_FP16 (Remote HF & Local/Cached!) ---
+    elif target_fmt in ("FP8_E4M3", "FP8_E5M2", "FULL_BF16", "FULL_FP16"):
         is_fp8_target = target_fmt.startswith("FP8_")
         fp8_dt = torch.float8_e4m3fn if target_fmt == "FP8_E4M3" else torch.float8_e5m2
-        if not state.is_stage_done("single_output_done"):
-            meta_tmp = active_root / "_meta_tmp"
-            _download_with_retry(
-                snapshot_download,
-                repo_id=repo_id,
-                revision=revision,
-                token=token,
-                local_dir=str(meta_tmp),
-                max_workers=2,
-                ignore_patterns=["*.safetensors", "*.bin", "*.pt", "*.pth"],
-            )
-            for f in meta_tmp.iterdir():
-                if f.is_file():
-                    shutil.copy2(f, staging_dir / f.name)
-            shutil.rmtree(meta_tmp, ignore_errors=True)
-
-            wmap = weight_index["weight_map"]
-            by_shard: dict[str, list[str]] = {}
-            for k, sf in wmap.items():
-                by_shard.setdefault(sf, []).append(k)
+        stage_key = f"single_output_{target_fmt.lower()}"
+        if not state.is_stage_done(stage_key):
+            if source_dir is not None:
+                for f in source_dir.iterdir():
+                    if f.is_file() and f.suffix.lower() not in (".safetensors", ".gguf", ".bin", ".pt", ".pth") and f.name != "model.safetensors.index.json":
+                        shutil.copy2(f, staging_dir / f.name)
+                shards = sorted(set(weight_index["weight_map"].values())) if weight_index else [p.name for p in sorted(source_dir.glob("*.safetensors"))]
+            else:
+                meta_tmp = active_root / "_meta_tmp"
+                _download_with_retry(
+                    snapshot_download,
+                    repo_id=repo_id,
+                    revision=revision,
+                    token=token,
+                    local_dir=str(meta_tmp),
+                    max_workers=2,
+                    ignore_patterns=["*.safetensors", "*.gguf", "*.bin", "*.pt", "*.pth"],
+                )
+                for f in meta_tmp.iterdir():
+                    if f.is_file():
+                        shutil.copy2(f, staging_dir / f.name)
+                shutil.rmtree(meta_tmp, ignore_errors=True)
+                shards = sorted(set(weight_index["weight_map"].values())) if weight_index else ["model.safetensors"]
 
             eph = active_root / "_shard_tmp"
             eph.mkdir(parents=True, exist_ok=True)
             out_wmap: dict[str, str] = {}
             total_b = 0
-            shards = sorted(by_shard.keys())
+            total_in_b = 0
 
             for idx, sname in enumerate(shards, start=1):
                 out_sf = staging_dir / sname
-                if state.is_shard_done(sname) and out_sf.exists():
-                    for k in by_shard[sname]:
-                        if not k.endswith("_scale_inv"):
-                            out_wmap[k] = sname
+                shard_tag = f"{target_fmt.lower()}_{sname}"
+                if state.is_shard_done(shard_tag) and out_sf.exists():
+                    with safe_open(str(out_sf), framework="pt", device="cpu") as ef:
+                        for ek in ef.keys():
+                            out_wmap[ek] = sname
+                    total_b += out_sf.stat().st_size
                     continue
                 print(f"[Stream {idx}/{len(shards)}] {sname} -> {target_fmt} (free: {probe_free_disk_gb(active_root):.1f} GB)...", flush=True)
-                raw_p = Path(_download_with_retry(hf_hub_download, repo_id=repo_id, filename=sname, revision=revision, token=token, local_dir=str(eph)))
+                if source_dir is not None:
+                    raw_p = source_dir / sname
+                else:
+                    raw_p = Path(_download_with_retry(hf_hub_download, repo_id=repo_id, filename=sname, revision=revision, token=token, local_dir=str(eph)))
+                total_in_b += raw_p.stat().st_size
                 out_t: dict[str, Any] = {}
                 with safe_open(str(raw_p), framework="pt", device="cpu") as f:
                     skeys = list(f.keys())
@@ -260,33 +288,48 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
                         if k.endswith("_scale_inv"):
                             continue
                         t = f.get_tensor(k)
-                        if f"{k}_scale_inv" in skeys and t.ndim == 2:
+                        if f"{k}_scale_inv" in skeys and t.ndim in (2, 3):
                             t = _dequant_fp8_torch(t, f.get_tensor(f"{k}_scale_inv"))
-                        is_prot = any(p in k.lower() for p in ("embed", "lm_head", "norm", ".gate.weight", "mtp"))
-                        if is_fp8_target and t.ndim == 2 and not is_prot:
-                            sc = t.float().abs().max().clamp(min=1e-6) / 448.0
-                            qt = (t.float() / sc).clamp(-448.0, 448.0).to(fp8_dt).contiguous()
+                        low = k.lower()
+                        is_aux_ngram = (t.ndim == 2 and t.numel() >= 1_000_000 and any(p in low for p in ("ngram_embedding", "ple_embedding", "engram")))
+                        is_fused_moe_3d = (t.ndim == 3 and t.shape[0] >= 4 and "expert" in low)
+                        is_prot = (not is_aux_ngram and not is_fused_moe_3d) and any(
+                            p in low for p in ("embed", "lm_head", "norm", ".gate.weight", "router", "mtp")
+                        )
+                        if is_fp8_target and (t.ndim == 2 or is_fused_moe_3d) and not is_prot:
+                            if is_fused_moe_3d:
+                                # Per-expert FP8 scaling for high fidelity on 3D fused MoE tensors
+                                tf = t.float()
+                                sc = tf.abs().amax(dim=(1, 2), keepdim=True).clamp(min=1e-6) / 448.0
+                                qt = (tf / sc).clamp(-448.0, 448.0).to(fp8_dt).contiguous()
+                                sc_out = sc.reshape(-1).to(torch.float32).contiguous()
+                            else:
+                                sc = t.float().abs().max().clamp(min=1e-6) / 448.0
+                                qt = (t.float() / sc).clamp(-448.0, 448.0).to(fp8_dt).contiguous()
+                                sc_out = sc.to(torch.float32).contiguous()
                             out_t[k] = qt
-                            out_t[f"{k}_scale_inv"] = sc.to(torch.float32).contiguous()
+                            out_t[f"{k}_scale_inv"] = sc_out
                             out_wmap[k] = sname
                             out_wmap[f"{k}_scale_inv"] = sname
-                            total_b += qt.numel() + 4
+                            total_b += qt.numel() + sc_out.numel() * 4
                         else:
-                            ot = t.to(dtype=out_dtype).contiguous()
+                            ot = t.to(dtype=out_dtype).contiguous() if (t.is_floating_point() and t.ndim >= 2) else t.contiguous()
                             out_t[k] = ot
                             out_wmap[k] = sname
                             total_b += ot.numel() * ot.element_size()
                 save_file(out_t, str(out_sf), metadata={"format": "pt", "compressed_by": "UltronForge"})
                 del out_t
-                _purge_file_and_blob(raw_p)
-                shutil.rmtree(active_root / "hf_cache" / "hub", ignore_errors=True)
-                state.mark_shard_done(sname)
+                if source_dir is None:
+                    _purge_file_and_blob(raw_p)
+                    shutil.rmtree(active_root / "hf_cache" / "hub", ignore_errors=True)
+                state.mark_shard_done(shard_tag)
                 gc.collect()
 
             shutil.rmtree(eph, ignore_errors=True)
-            (staging_dir / "model.safetensors.index.json").write_text(
-                json.dumps({"metadata": {"total_size": total_b}, "weight_map": out_wmap}, indent=2)
-            )
+            if len(shards) > 1:
+                (staging_dir / "model.safetensors.index.json").write_text(
+                    json.dumps({"metadata": {"total_size": total_b}, "weight_map": out_wmap}, indent=2)
+                )
             cfg_out = dict(raw_cfg)
             if is_fp8_target:
                 cfg_out["quantization_config"] = {"quant_method": "fp8", "activation_scheme": "dynamic", "fmt": "e4m3" if target_fmt == "FP8_E4M3" else "e5m2"}
@@ -294,10 +337,11 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
                 cfg_out.pop("quantization_config", None)
                 cfg_out["torch_dtype"] = qcfg.full_dtype
             (staging_dir / "config.json").write_text(json.dumps(cfg_out, indent=2))
-            state.mark_stage_done("single_output_done", str(staging_dir))
+            state.mark_stage_done(stage_key, str(staging_dir))
 
         sz_gb = sum(p.stat().st_size for p in staging_dir.glob("*.safetensors")) / (1024**3)
-        produced_artifact = {"format": target_fmt, "path": str(staging_dir), "size_gb": round(sz_gb, 3)}
+        ratio = round(profile.source_disk_gb / max(sz_gb, 1e-4), 2) if profile.source_disk_gb > 0 else None
+        produced_artifact = {"format": target_fmt, "path": str(staging_dir), "size_gb": round(sz_gb, 3), "compression_ratio": ratio}
 
     else:
         # --- PATH B: Local / Full-Checkpoint Acquisition -> Single Target Output (GGUF / HQQ / BNB / Full) ---
@@ -320,7 +364,38 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
                 )
             )
 
-        if target_fmt in ("BNB_NF4", "BNB_INT8") or target_fmt.startswith("HQQ_"):
+        if target_fmt in ("AWQ_INT4", "GPTQ_INT4"):
+            from transformers import AutoTokenizer
+
+            tok = AutoTokenizer.from_pretrained(str(source_dir), trust_remote_code=trust_rc)
+            if target_fmt == "AWQ_INT4":
+                try:
+                    from awq import AutoAWQForCausalLM  # type: ignore[import-not-found]
+                except ImportError as exc:
+                    raise RuntimeError(
+                        "AWQ_INT4 requires `autoawq` (`pip install autoawq`). "
+                        "Alternatively select `ULTRON_X_SUB10GB`, `ULTRON_X_EXTREME`, `FP8_E4M3`, `BNB_NF4`, or a GGUF format."
+                    ) from exc
+                awq_model = AutoAWQForCausalLM.from_pretrained(str(source_dir), trust_remote_code=trust_rc)
+                awq_model.quantize(tok, quant_config={"zero_point": True, "q_group_size": qcfg.group_size, "w_bit": 4, "version": "GEMM"})
+                awq_model.save_quantized(str(staging_dir))
+                tok.save_pretrained(str(staging_dir))
+                del awq_model
+            else:
+                try:
+                    from transformers import AutoModelForCausalLM, GPTQConfig
+                except ImportError as exc:
+                    raise RuntimeError("GPTQ_INT4 requires `auto-gptq` / `gptqmodel` installed.") from exc
+                gptq_cfg = GPTQConfig(bits=4, group_size=qcfg.group_size, dataset=list(BALANCED_CALIBRATION_CORPUS), tokenizer=tok)
+                m = AutoModelForCausalLM.from_pretrained(str(source_dir), quantization_config=gptq_cfg, device_map="auto", trust_remote_code=trust_rc)
+                m.save_pretrained(str(staging_dir), safe_serialization=True)
+                tok.save_pretrained(str(staging_dir))
+                del m
+            sz_gb = sum(p.stat().st_size for p in staging_dir.rglob("*") if p.is_file()) / (1024**3)
+            ratio = round(profile.source_disk_gb / max(sz_gb, 1e-4), 2) if profile.source_disk_gb > 0 else None
+            produced_artifact = {"format": target_fmt, "path": str(staging_dir), "size_gb": round(sz_gb, 3), "compression_ratio": ratio}
+
+        elif target_fmt in ("BNB_NF4", "BNB_INT8") or target_fmt.startswith("HQQ_"):
             from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
             tok = AutoTokenizer.from_pretrained(str(source_dir), trust_remote_code=trust_rc)
@@ -435,10 +510,11 @@ def run_compression_pipeline(recipe: ForgeRecipe, *, hf_token: Optional[str] = N
                     inter_gguf.unlink()
 
             sz_gb = out_gguf.stat().st_size / (1024**3)
-            produced_artifact = {"format": target_fmt, "path": str(out_gguf), "size_gb": round(sz_gb, 3)}
+            ratio = round(profile.source_disk_gb / max(sz_gb, 1e-4), 2) if profile.source_disk_gb > 0 else None
+            produced_artifact = {"format": target_fmt, "path": str(out_gguf), "size_gb": round(sz_gb, 3), "compression_ratio": ratio}
 
-    # Write clean 1-Output HF Model Card & Manifest
-    write_publish_bundle_metadata(staging_dir, recipe, resolved_base_repo=repo_id)
+    # Write clean 1-Output HF Model Card & Manifest with ACTUAL measured size
+    write_publish_bundle_metadata(staging_dir, recipe, resolved_base_repo=repo_id, actual_artifact=produced_artifact)
     summary = {
         "name": recipe.name,
         "source_repo": repo_id,
@@ -472,6 +548,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser.add_argument("--input", type=str, default=None, help="HF URL, Repo ID, 'ollama run ...', or local path.")
     parser.add_argument("--format", type=str, default="Q4_K_M", help="Single target output format (e.g. Q4_K_M, IQ4_XS, FP8_E4M3, Q8_0, FULL_BF16).")
     parser.add_argument("--storage", type=str, default="auto", choices=["auto", "local_workspace", "external_mount_spillover", "streaming_shard_by_shard"])
+    parser.add_argument("--external-dir", type=str, default="/content/drive/MyDrive/UltronForge_Workspace", help="Optional mounted external storage path for large-model spillover.")
     parser.add_argument("--name", type=str, default=None, help="Output model run name.")
     parser.add_argument("--push-to-hub", type=str, default=None, help="Hugging Face target repo_id ('username/repo-name').")
     parser.add_argument("--private", action="store_true", help="Create private Hugging Face repository.")
@@ -485,7 +562,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         recipe = ForgeRecipe(
             name=slug,
             source=ModelSourceSpec(input=args.input, trust_remote_code=args.trust_remote_code),
-            storage=StorageConfig(mode=args.storage),  # type: ignore[arg-type]
+            storage=StorageConfig(mode=args.storage, external_mount_path=args.external_dir),  # type: ignore[arg-type]
             publish=PublishConfig(push_to_hub=bool(args.push_to_hub), hub_repo_id=args.push_to_hub, private=args.private),
         )
         recipe.compress.quantization = QuantizationConfig(target_format=args.format)

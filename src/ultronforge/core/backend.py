@@ -1,4 +1,4 @@
-"""Dual NumPy / PyTorch tensor utility backend for local CPU & Colab L4 GPU parity."""
+"""Dual NumPy / PyTorch tensor utility backend for local CPU & Cloud GPU parity."""
 
 from __future__ import annotations
 

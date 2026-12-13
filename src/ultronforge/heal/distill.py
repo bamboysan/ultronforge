@@ -1,4 +1,4 @@
-"""Self-Healing QLoRA & Multi-Teacher Offline Top-K Logit Distillation (Zero-OOM on Colab L4)."""
+"""Self-Healing QLoRA & Multi-Teacher Offline Top-K Logit Distillation (Low-VRAM Streaming)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from ultronforge.core.backend import safe_log_softmax, safe_softmax
 class TopKLogitCache:
     """Compact offline teacher probability cache: stores Top-K token IDs & log-probs per sequence position.
 
-    Allows distilling from 2-10 huge specialist teachers sequentially on a single 22.5 GB Colab L4 GPU
+    Allows distilling from 2-10 huge specialist teachers sequentially on a single workstation or cloud GPU
     without ever keeping two teacher models in VRAM simultaneously!
     """
 

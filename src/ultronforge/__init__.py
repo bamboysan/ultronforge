@@ -1,6 +1,6 @@
 """UltronForge: Universal 1-to-1 High-Fidelity LLM Compression & Hugging Face Hub Publishing Platform."""
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 from ultronforge.config import ForgeRecipe
 

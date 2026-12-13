@@ -152,11 +152,6 @@ class ResourceEstimate:
     def estimated_total_minutes(self) -> float:
         return round(self.estimated_download_minutes + 2.0 + self.effective_output_params_b * 0.55, 1)
 
-    @property
-    def runs_on_local_14gb_after_gguf(self) -> bool:
-        ggufs = list(self.output_gguf_sizes_gb.values())
-        return bool(ggufs and min(ggufs) <= 11.4)
-
     def to_dict(self) -> dict[str, Any]:
         return {
             "profile": self.profile,
@@ -285,8 +280,8 @@ def estimate_recipe_resources(recipe: ForgeRecipe) -> ResourceEstimate:
     elif recipe.compress.rotation_mode == "online_quarot_experimental":
         notes.append("Experimental online QuaRot rotation selected: requires Hadamard-aware runtime kernels.")
 
-    if recipe.publish.push_to_hub and recipe.publish.use_large_folder_upload:
-        notes.append("Resumable multi-worker Hugging Face `upload_large_folder` configured for reliable large-artifact publishing.")
+    if recipe.publish.push_to_hub:
+        notes.append("Direct Hugging Face Hub `upload_folder` publishing configured for reliable large-artifact releases.")
 
     feasibility = "READY"
     if calib_vram > float(prof["vram_gb"]) * 1.15 and norm_prof != "auto":

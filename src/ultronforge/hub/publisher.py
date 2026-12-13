@@ -18,6 +18,7 @@ def generate_hf_model_card(
     resolved_base_repo: Optional[str] = None,
     eval_report: Optional[dict[str, Any]] = None,
     parity_metrics: Optional[dict[str, Any]] = None,
+    actual_artifact: Optional[dict[str, Any]] = None,
 ) -> str:
     """Generate a publication-grade Hugging Face Model Card (`README.md`) with YAML frontmatter."""
     base_repo = resolved_base_repo or recipe.get_primary_source().input
@@ -45,28 +46,38 @@ def generate_hf_model_card(
 
     tag_lines = "\n".join(f"  - {t}" for t in tags)
 
-    # 1-to-1 Artifact Table
+    # 1-to-1 Artifact Table (prefer exact measured size from runner when available!)
+    measured_gb = float(actual_artifact["size_gb"]) if (actual_artifact and actual_artifact.get("size_gb")) else None
+    measured_ratio = actual_artifact.get("compression_ratio") if actual_artifact else None
+    size_col_hdr = "Measured Size" if measured_gb is not None else "Est. Size"
+    ratio_tag = f" ({measured_ratio}x smaller)" if measured_ratio else ""
+
     art_rows = []
     if target_fmt.startswith("ULTRON_X_"):
-        sz = est.artifact_sizes_gb.get(target_fmt, 0.0)
+        sz = measured_gb if measured_gb is not None else est.artifact_sizes_gb.get(target_fmt, 0.0)
+        prefix = "" if measured_gb is not None else "~"
         art_rows.append(
-            f"| `./` (Repo Root + `ultron_x_loader.py`) | **ULTRON-X HSR-Codec (`{target_fmt}`)** | ~{sz:.2f} GB | Standalone `ultron_x_loader.py` + PyTorch / `transformers` |"
+            f"| `./` (Repo Root + `ultron_x_loader.py`) | **ULTRON-X HSR-Codec (`{target_fmt}`)** | {prefix}{sz:.2f} GB{ratio_tag} | On-the-Fly Low-VRAM `ultron_x_loader.py` / `ultronforge serve` |"
         )
     elif qcfg.export_full_safetensors:
+        sz = measured_gb if measured_gb is not None else est.full_artifact_gb
+        prefix = "" if measured_gb is not None else "~"
         art_rows.append(
-            f"| `./` (Repo Root) | Full Compressed Safetensors (`{qcfg.full_dtype.upper()}`) | ~{est.full_artifact_gb:.2f} GB | Drop-in `transformers` / `vLLM` / `SGLang` |"
+            f"| `./` (Repo Root) | Full Compressed Safetensors (`{qcfg.full_dtype.upper()}`) | {prefix}{sz:.2f} GB{ratio_tag} | Drop-in `transformers` / `vLLM` / `SGLang` |"
         )
     else:
         for gq in qcfg.gpu_quants:
-            sz = est.artifact_sizes_gb.get(gq.upper(), 0.0)
+            sz = measured_gb if measured_gb is not None else est.artifact_sizes_gb.get(gq.upper(), 0.0)
+            prefix = "" if measured_gb is not None else "~"
             art_rows.append(
-                f"| `./` (Repo Root) | GPU Quant (`{gq.upper()}`) | ~{sz:.2f} GB | High-throughput GPU serving (`vLLM` / `SGLang` / `transformers`) |"
+                f"| `./` (Repo Root) | GPU Quant (`{gq.upper()}`) | {prefix}{sz:.2f} GB{ratio_tag} | High-throughput GPU serving (`vLLM` / `SGLang` / `transformers`) |"
             )
         for gg in qcfg.gguf_quants:
-            sz = est.artifact_sizes_gb.get(gg.upper(), 0.0)
+            sz = measured_gb if measured_gb is not None else est.artifact_sizes_gb.get(gg.upper(), 0.0)
+            prefix = "" if measured_gb is not None else "~"
             imat = " + `imatrix` Mixed-Precision" if qcfg.use_imatrix and gg.upper() not in ("F16", "BF16") else ""
             art_rows.append(
-                f"| `{recipe.name}-{gg.upper()}.gguf` | GGUF `{gg.upper()}`{imat} | ~{sz:.2f} GB | `llama.cpp` / Ollama / LM Studio |"
+                f"| `{recipe.name}-{gg.upper()}.gguf` | GGUF `{gg.upper()}`{imat} | {prefix}{sz:.2f} GB{ratio_tag} | `llama.cpp` / Ollama / LM Studio |"
             )
     if arch.mtp_mode == "attach_draft":
         art_rows.append(
@@ -122,6 +133,11 @@ model, tokenizer = load_ultron_x_model("./{recipe.name}")
 inputs = tokenizer("Hello! Explain quantum computing simply:", return_tensors="pt").to(model.device)
 out = model.generate(**inputs, max_new_tokens=128)
 print(tokenizer.decode(out[0], skip_special_tokens=True))
+```
+
+### 3. OpenAI & Ollama-Compatible API Server + Tunnel
+```bash
+ultronforge serve ./{recipe.name} --port 8000 --tunnel
 ```"""
     elif qcfg.gguf_quants:
         gg_tag = qcfg.gguf_quants[0]
@@ -182,7 +198,7 @@ All compression steps prioritize exact intelligence and logit-distribution fidel
 
 ## Available Artifact
 
-| Path | Format | Est. Size | Recommended Runtime |
+| Path | Format | {size_col_hdr} | Recommended Runtime |
 | :--- | :--- | :---: | :--- |
 {artifact_table}
 {parity_section}{eval_section}
@@ -202,6 +218,7 @@ def write_publish_bundle_metadata(
     resolved_base_repo: Optional[str] = None,
     eval_report: Optional[dict[str, Any]] = None,
     parity_metrics: Optional[dict[str, Any]] = None,
+    actual_artifact: Optional[dict[str, Any]] = None,
 ) -> dict[str, str]:
     """Write `README.md` (HF Model Card) and `ultron_manifest.json` into a publish staging directory."""
     out = Path(output_dir)
@@ -211,6 +228,7 @@ def write_publish_bundle_metadata(
         resolved_base_repo=resolved_base_repo,
         eval_report=eval_report,
         parity_metrics=parity_metrics,
+        actual_artifact=actual_artifact,
     )
     readme_path = out / "README.md"
     readme_path.write_text(card, encoding="utf-8")
