@@ -1196,6 +1196,20 @@ if not os.environ.get("HF_TOKEN"):
         pass
 
 REPO_DIR = Path("/content/ultronforge") if Path("/content").exists() else Path("./ultronforge_cloud")
+if not (REPO_DIR / "src" / "ultronforge").exists():
+    print("[Auto-Setup] Fresh runtime detected -> cloning & installing UltronForge automatically...", flush=True)
+    _gh_tok = os.environ.get("GITHUB_TOKEN")
+    if not _gh_tok:
+        try:
+            from google.colab import userdata
+            _gh_tok = userdata.get("GITHUB_TOKEN")
+        except Exception:
+            _gh_tok = None
+    _gh_repo = str(globals().get("GITHUB_REPO", "bamboysan/ultronforge"))
+    _gh_branch = str(globals().get("GITHUB_BRANCH", "main"))
+    _auth = f"{_gh_tok}@" if _gh_tok else ""
+    subprocess.run(["git", "clone", "--depth", "1", "-b", _gh_branch, f"https://{_auth}github.com/{_gh_repo}.git", str(REPO_DIR)], check=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", f"{REPO_DIR}[gpu]"], check=True)
 src_dir = str((REPO_DIR / "src").resolve())
 if src_dir not in sys.path:
     sys.path.insert(0, src_dir)
@@ -1357,7 +1371,7 @@ if RUN_LIVE_CHAT_TEST or RUN_QUANTITATIVE_BENCH or CUSTOM_PROMPT.strip():
         print(f"\\n--- [Custom Prompt ({n_c/dt_c:.1f} tok/s)] ---\\n{ans_c}", flush=True)
 '''
     c5 = '''# @title 5. Standalone: Download & Serve ANY Hugging Face / ULTRON-X / GGUF Model -> Public HTTPS Tunnel (Runs directly after Cell 1!)
-import importlib, os, sys
+import importlib, os, subprocess, sys
 from pathlib import Path
 
 MODEL_TO_SERVE = ""  # @param {type:"string"}
@@ -1387,6 +1401,20 @@ if not os.environ.get("HF_TOKEN"):
         pass
 
 REPO_DIR = Path("/content/ultronforge") if Path("/content").exists() else Path("./ultronforge_cloud")
+if not (REPO_DIR / "src" / "ultronforge").exists():
+    print("[Auto-Setup] Fresh runtime detected -> cloning & installing UltronForge automatically...", flush=True)
+    _gh_tok = os.environ.get("GITHUB_TOKEN")
+    if not _gh_tok:
+        try:
+            from google.colab import userdata
+            _gh_tok = userdata.get("GITHUB_TOKEN")
+        except Exception:
+            _gh_tok = None
+    _gh_repo = str(globals().get("GITHUB_REPO", "bamboysan/ultronforge"))
+    _gh_branch = str(globals().get("GITHUB_BRANCH", "main"))
+    _auth = f"{_gh_tok}@" if _gh_tok else ""
+    subprocess.run(["git", "clone", "--depth", "1", "-b", _gh_branch, f"https://{_auth}github.com/{_gh_repo}.git", str(REPO_DIR)], check=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", f"{REPO_DIR}[gpu]"], check=True)
 src_dir = str((REPO_DIR / "src").resolve())
 if src_dir not in sys.path:
     sys.path.insert(0, src_dir)
@@ -1488,7 +1516,7 @@ importlib.invalidate_caches()
 print("[UltronForge Quick Serve] Ready! Paste your Hugging Face model link in Cell 2.", flush=True)
 '''
     c2 = '''# @title 2. Download Model from Hugging Face & Launch Public OpenAI / Ollama HTTPS Tunnel
-import importlib, os, sys
+import importlib, os, subprocess, sys
 from pathlib import Path
 
 MODEL_TO_SERVE = ""  # @param {type:"string"}
@@ -1520,6 +1548,20 @@ if not os.environ.get("HF_TOKEN"):
         pass
 
 REPO_DIR = Path("/content/ultronforge") if Path("/content").exists() else Path("./ultronforge_cloud")
+if not (REPO_DIR / "src" / "ultronforge").exists():
+    print("[Auto-Setup] Fresh runtime detected -> cloning & installing UltronForge automatically...", flush=True)
+    _gh_tok = os.environ.get("GITHUB_TOKEN")
+    if not _gh_tok:
+        try:
+            from google.colab import userdata
+            _gh_tok = userdata.get("GITHUB_TOKEN")
+        except Exception:
+            _gh_tok = None
+    _gh_repo = str(globals().get("GITHUB_REPO", "bamboysan/ultronforge"))
+    _gh_branch = str(globals().get("GITHUB_BRANCH", "main"))
+    _auth = f"{_gh_tok}@" if _gh_tok else ""
+    subprocess.run(["git", "clone", "--depth", "1", "-b", _gh_branch, f"https://{_auth}github.com/{_gh_repo}.git", str(REPO_DIR)], check=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", f"{REPO_DIR}[gpu]"], check=True)
 src_dir = str((REPO_DIR / "src").resolve())
 if src_dir not in sys.path:
     sys.path.insert(0, src_dir)
