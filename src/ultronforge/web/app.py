@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import shlex
 import subprocess
 import sys
+import threading
+import time
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Query, UploadFile
+from fastapi import FastAPI, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
@@ -83,10 +87,13 @@ def index() -> HTMLResponse:
 
 @app.get("/api/system")
 def api_system() -> dict[str, Any]:
+    from ultronforge.kernels.cuda_ext import get_kernel_backend_status
+
     return {
         "version": __version__,
         "workspace": str(BASE_DIR),
         "local_capabilities": get_runtime_capabilities(),
+        "kernel_backend": get_kernel_backend_status(),
         "hardware_profiles": HARDWARE_PROFILES,
         "quantization_catalog": get_full_quantization_catalog(),
     }
@@ -441,3 +448,170 @@ async def api_upload_report(file: UploadFile) -> JSONResponse:
     out_path = out_dir / "eval_report.json"
     out_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     return JSONResponse({"status": "ok", "saved_to": str(out_path.relative_to(BASE_DIR)).replace("\\", "/"), "report": data})
+
+
+# ---------------------------------------------------------------------------
+# Live WebSocket Streaming Job Runner (/api/jobs/start + /ws/jobs/{job_id})
+# ---------------------------------------------------------------------------
+
+_LIVE_JOBS: dict[str, dict[str, Any]] = {}
+_JOBS_LOCK = threading.Lock()
+
+
+class LiveJobRequest(BaseModel):
+    command: str
+
+
+@app.post("/api/jobs/start")
+def api_start_live_job(req: LiveJobRequest) -> dict[str, Any]:
+    """Start an allowlisted UltronForge CLI job in the background with live WebSocket log streaming."""
+    tokens = shlex.split(req.command.strip())
+    if not tokens:
+        raise HTTPException(status_code=400, detail="Empty command.")
+    if tokens[0] == "ultronforge":
+        tokens = tokens[1:]
+    if not tokens or tokens[0] not in ALLOWED_CLI_COMMANDS:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Live jobs only permit allowlisted subcommands: {sorted(ALLOWED_CLI_COMMANDS)}",
+        )
+    if any(t in (";", "&&", "||", "|", ">", "<") for t in tokens):
+        raise HTTPException(status_code=403, detail="Shell chaining operators are not allowed.")
+
+    job_id = f"job-{uuid.uuid4().hex[:10]}"
+    full_cmd = [sys.executable, "-m", "ultronforge.cli", *tokens]
+    job_rec: dict[str, Any] = {
+        "job_id": job_id,
+        "command": "ultronforge " + " ".join(tokens),
+        "status": "running",
+        "exit_code": None,
+        "lines": [],
+        "started_at": time.time(),
+    }
+    with _JOBS_LOCK:
+        _LIVE_JOBS[job_id] = job_rec
+
+    def _runner() -> None:
+        try:
+            proc = subprocess.Popen(
+                full_cmd,
+                cwd=str(BASE_DIR),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                with _JOBS_LOCK:
+                    job_rec["lines"].append(line.rstrip("\r\n"))
+            rc = proc.wait()
+            with _JOBS_LOCK:
+                job_rec["exit_code"] = rc
+                job_rec["status"] = "completed" if rc == 0 else "failed"
+        except Exception as exc:
+            with _JOBS_LOCK:
+                job_rec["lines"].append(f"[Error] {exc}")
+                job_rec["exit_code"] = 1
+                job_rec["status"] = "failed"
+
+    threading.Thread(target=_runner, daemon=True).start()
+    return {"job_id": job_id, "command": job_rec["command"], "status": "running", "ws_url": f"/ws/jobs/{job_id}"}
+
+
+@app.get("/api/jobs/{job_id}")
+def api_get_job_status(job_id: str) -> dict[str, Any]:
+    with _JOBS_LOCK:
+        job = _LIVE_JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        return {
+            "job_id": job["job_id"],
+            "command": job["command"],
+            "status": job["status"],
+            "exit_code": job["exit_code"],
+            "line_count": len(job["lines"]),
+            "lines": list(job["lines"]),
+        }
+
+
+@app.websocket("/ws/jobs/{job_id}")
+async def ws_stream_job(websocket: WebSocket, job_id: str) -> None:
+    await websocket.accept()
+    cursor = 0
+    try:
+        while True:
+            with _JOBS_LOCK:
+                job = _LIVE_JOBS.get(job_id)
+                if job is None:
+                    await websocket.send_json({"type": "error", "message": "Job not found."})
+                    await websocket.close(code=1008)
+                    return
+                new_lines = job["lines"][cursor:]
+                cursor += len(new_lines)
+                status = job["status"]
+                exit_code = job["exit_code"]
+
+            for ln in new_lines:
+                await websocket.send_json({"type": "log", "line": ln})
+
+            if status != "running":
+                await websocket.send_json({"type": "done", "status": status, "exit_code": exit_code})
+                await websocket.close()
+                return
+            await asyncio.sleep(0.1)
+    except WebSocketDisconnect:
+        return
+
+
+# ---------------------------------------------------------------------------
+# Built-In Studio Chat Playground Proxy (/api/chat/proxy)
+# ---------------------------------------------------------------------------
+
+class ChatProxyRequest(BaseModel):
+    base_url: str = "http://127.0.0.1:8000/v1"
+    api_key: str = ""
+    model: str = "ultronforge-model"
+    messages: list[dict[str, str]]
+    temperature: float = 0.7
+    max_tokens: int = 512
+
+
+@app.post("/api/chat/proxy")
+def api_chat_proxy(req: ChatProxyRequest) -> dict[str, Any]:
+    """Forward Studio Chat Playground prompts to any OpenAI-compatible UltronForge / vLLM / llama-server endpoint."""
+    import httpx
+
+    base = req.base_url.strip().rstrip("/")
+    if not (base.startswith("http://") or base.startswith("https://")):
+        raise HTTPException(status_code=400, detail="base_url must start with http:// or https://")
+    url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    if req.api_key.strip():
+        headers["Authorization"] = f"Bearer {req.api_key.strip()}"
+
+    t0 = time.perf_counter()
+    try:
+        with httpx.Client(timeout=120.0) as client:
+            r = client.post(
+                url,
+                headers=headers,
+                json={
+                    "model": req.model or "ultronforge-model",
+                    "messages": req.messages,
+                    "temperature": req.temperature,
+                    "max_tokens": req.max_tokens,
+                    "stream": False,
+                },
+            )
+            r.raise_for_status()
+            body = r.json()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Upstream inference server error: {exc}") from exc
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    content = body.get("choices", [{}])[0].get("message", {}).get("content", "")
+    usage = body.get("usage", {})
+    c_toks = int(usage.get("completion_tokens", max(1, len(content.split()))))
+    tok_s = round(c_toks / max(elapsed_ms / 1000.0, 1e-4), 1)
+    return {"content": content, "usage": usage, "elapsed_ms": elapsed_ms, "tok_s": tok_s}

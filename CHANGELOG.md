@@ -2,6 +2,18 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [1.1.0] - 2026-12-13 (Architectural Overhaul #1–#4 & Editorial Monochrome UI)
+### Added
+- **Overhaul #1 — Real Standalone Loader Module (`src/ultronforge/compress/ultron_x_loader_standalone.py`):** Eliminated the 1,170-line giant string literal in `ultron_x_runtime.py`; the zero-dependency runtime is now a real, linted, directly-tested Python module copied verbatim into checkpoints via `shutil.copy2`.
+- **Overhaul #2 — One-Click Crash-Safe Auto-Hessian Calibration (`--auto-hessian-calib`):** Added `auto_calibrate_hessian_for_checkpoint()` in `hessian_calib.py` (resumable 1-pass forward-hook calibration with automatic out-of-core embedding-propagated fallback for giant 100GB–600GB+ checkpoints), wired into `runner.py`, Studio UI, and Colab Cell 2/3.
+- **Overhaul #3 — Native Fused CUDA C++ Extension & 3-Tier Auto-Dispatch (`src/ultronforge/kernels/csrc/ultron_x_fused.cu`, `cuda_ext.py`):** Warp-reduced register-level Base-3 LUT GEMV + zero-allocation COO FP16 sparse outlier `atomicAdd` kernel with automatic `CUDA C++ -> Triton -> PyTorch Factored` dispatch surfaced in `ultronforge info`.
+- **Overhaul #4 — Modular Editorial White & Black Studio UI + Live WebSocket Console + Built-In Chat Playground:** Split monolithic `index.html` into `styles.css`, `app.js`, and slim `index.html`; added real-time WebSocket CLI streaming (`/api/jobs/start` + `/ws/jobs/{job_id}`), Built-In Chat Playground (`/api/chat/proxy`), and bespoke B&W *Monolithic Compression Mark* logo + white/black GitHub banner & Pareto chart.
+- **v1.1.0 Overhaul Test Suite (`tests/test_v11_overhaul.py`):** 49/49 automated tests passing across PyTorch, FastAPI WebSockets, security auth, and brand assets.
+
+### Fixed
+- Locked down Ollama-compatible endpoints (`/api/tags`, `/api/chat`, `/api/generate`) with Bearer `--api-key` authentication matching `/v1/*`.
+- Fixed macOS `cloudflared` `.tgz` extraction via `tarfile`, local non-Colab `llama-server` build paths + Windows `.exe` binaries, trailing-slash URL slug parsing, and `FP8_E5M2` dynamic range clamping.
+
 ## [1.0.0] - 2026-12-13 (Milestone 4 — Global Open-Source Launch Release)
 ### Added
 - **`vLLM` Quantization Plugin Bridge (`src/ultronforge/serve/vllm_plugin.py`):** Provides `UltronXQuantConfig`, Zero-Materialization `UltronXLinearMethod` & `UltronXMoEMethod`, `register_ultron_x_vllm_plugin()`, and `get_vllm_launch_command()` for production `vLLM` deployments with clean fallback when `vllm` is absent.

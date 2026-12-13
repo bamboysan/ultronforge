@@ -980,7 +980,7 @@ from ultronforge.config import ForgeRecipe
 from ultronforge.runner import run_compression_pipeline
 
 recipe = ForgeRecipe.from_yaml(RECIPE_PATH)
-summary = run_compression_pipeline(recipe)
+summary = run_compression_pipeline(recipe, auto_hessian_calib=bool(globals().get("AUTO_HESSIAN_CALIB", False)))
 print("\\n[Done] Output:", summary.get("output"), flush=True)
 if recipe.publish.push_to_hub and recipe.publish.hub_repo_id:
     print(f"[Hugging Face] https://huggingface.co/{recipe.publish.hub_repo_id}", flush=True)
@@ -1077,6 +1077,7 @@ MOUNT_EXTERNAL_STORAGE = False  # @param {type:"boolean"}
 EXTERNAL_STORAGE_PATH = "/content/drive/MyDrive/UltronForge_Workspace"  # @param {type:"string"}
 HF_REPO_ID = ""  # @param {type:"string"}
 PRIVATE_HF_REPO = False  # @param {type:"boolean"}
+AUTO_HESSIAN_CALIB = False  # @param {type:"boolean"}
 TRUST_REMOTE_CODE = False  # @param {type:"boolean"}
 
 if not MODEL_INPUT.strip():
@@ -1133,7 +1134,7 @@ recipe = ForgeRecipe(
 )
 recipe.compress.quantization = QuantizationConfig(target_format=OUTPUT_FORMAT)
 
-summary = run_compression_pipeline(recipe)
+summary = run_compression_pipeline(recipe, auto_hessian_calib=bool(globals().get("AUTO_HESSIAN_CALIB", False)))
 LAST_ARTIFACT_PATH = summary.get("output", {}).get("path", "")
 
 print("\\n" + "=" * 72, flush=True)

@@ -32,13 +32,17 @@ console = Console()
 
 @app.command()
 def info() -> None:
-    """Display local runtime capabilities and UltronForge version."""
+    """Display local runtime capabilities, fused kernel tier, and UltronForge version."""
+    from ultronforge.kernels.cuda_ext import get_kernel_backend_status
+
     caps = get_runtime_capabilities()
+    kstat = get_kernel_backend_status()
     console.print(
         Panel.fit(
             f"[bold cyan]UltronForge v{__version__}[/bold cyan]\n"
             f"Runtime Device: [green]{caps['device_name']}[/green]\n"
-            f"PyTorch: {caps['has_torch']} | CUDA: {caps['has_cuda']} | BF16: {caps['bf16_supported']}",
+            f"PyTorch: {caps['has_torch']} | CUDA: {caps['has_cuda']} | BF16: {caps['bf16_supported']}\n"
+            f"Kernel Tier: [bold]{kstat['active_tier']}[/bold] (CUDA C++: {kstat['cuda_cpp_ext_ready']} | Triton: {kstat['triton_cuda_ready']})",
             title="Runtime Capabilities",
         )
     )

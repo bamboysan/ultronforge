@@ -7,351 +7,8 @@
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <style>
-    :root {
-      --bg-canvas: #F8F8F9;
-      --bg-sidebar: #FFFFFF;
-      --bg-surface: #FFFFFF;
-      --bg-elevated: #F4F4F5;
-      --bg-input: #FAFAFA;
-      --bg-obsidian: #0A0A0A;
-      --bg-charcoal: #18181B;
-      --border: #E4E4E7;
-      --border-strong: #D4D4D8;
-      --border-ink: #0A0A0A;
-      --text-primary: #0A0A0A;
-      --text-secondary: #52525B;
-      --text-muted: #71717A;
-      --cyan: #0A0A0A;
-      --indigo: #27272A;
-      --emerald: #0A0A0A;
-      --amber: #3F3F46;
-      --rose: #B91C1C;
-      --violet: #18181B;
-      --radius-sm: 8px;
-      --radius-md: 12px;
-      --radius-lg: 16px;
-      --shadow-card: 0 1px 2px rgba(10, 10, 10, 0.04), 0 8px 24px rgba(10, 10, 10, 0.035);
-      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    }
-
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body { height: 100%; background: var(--bg-canvas); color: var(--text-primary); font-family: var(--font-sans); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
-    body {
-      background-image: radial-gradient(rgba(10, 10, 10, 0.065) 1px, transparent 1px);
-      background-size: 24px 24px;
-      overflow: hidden;
-    }
-
-    /* App Shell */
-    .shell { display: grid; grid-template-columns: 252px 1fr; height: 100vh; }
-
-    /* Sidebar (Pure White Architectural Rail) */
-    .sidebar {
-      background: var(--bg-sidebar);
-      border-right: 1px solid var(--border);
-      display: flex;
-      flex-direction: column;
-      padding: 20px 14px;
-      gap: 18px;
-      user-select: none;
-    }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      padding: 2px 6px 14px;
-      border-bottom: 1px solid var(--border);
-    }
-    .brand img { width: 40px; height: 40px; border-radius: 10px; flex-shrink: 0; box-shadow: 0 4px 12px rgba(10, 10, 10, 0.16); }
-    .brand-title { font-size: 17px; font-weight: 900; letter-spacing: -0.04em; color: #0A0A0A; }
-    .brand-sub { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); display: flex; align-items: center; gap: 6px; margin-top: 2px; }
-    .ver-pill { background: #0A0A0A; color: #FFFFFF; border-radius: 5px; padding: 1px 6px; font-size: 10px; font-weight: 700; letter-spacing: 0.02em; }
-
-    .nav-group-label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: var(--text-muted); padding: 0 10px; margin-bottom: 5px; }
-    .nav-list { display: flex; flex-direction: column; gap: 3px; }
-    .nav-item {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 9px 11px;
-      border-radius: var(--radius-sm);
-      color: var(--text-secondary);
-      font-weight: 500;
-      font-size: 13.5px;
-      cursor: pointer;
-      border: 1px solid transparent;
-      transition: all 0.14s ease;
-    }
-    .nav-item svg { width: 17px; height: 17px; flex-shrink: 0; opacity: 0.72; }
-    .nav-item:hover { background: var(--bg-elevated); color: #0A0A0A; }
-    .nav-item.active {
-      background: #0A0A0A;
-      border-color: #0A0A0A;
-      color: #FFFFFF;
-      font-weight: 600;
-      box-shadow: 0 4px 12px rgba(10, 10, 10, 0.14);
-    }
-    .nav-item.active svg { opacity: 1; color: #FFFFFF; }
-    .nav-badge { margin-left: auto; font-size: 9.5px; font-family: var(--font-mono); font-weight: 700; padding: 2px 6px; border-radius: 5px; background: #F4F4F5; color: #0A0A0A; border: 1px solid #E4E4E7; }
-    .nav-item.active .nav-badge { background: #27272A; color: #FFFFFF; border-color: #3F3F46; }
-
-    .sidebar-footer {
-      margin-top: auto;
-      padding: 13px;
-      background: #0A0A0A;
-      border: 1px solid #18181B;
-      border-radius: var(--radius-md);
-      font-size: 11.5px;
-      color: #FFFFFF;
-    }
-    .status-row { display: flex; align-items: center; gap: 7px; font-weight: 700; color: #FFFFFF; margin-bottom: 4px; }
-    .dot-live { width: 7px; height: 7px; border-radius: 50%; background: #FFFFFF; box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.2); }
-    .status-meta { color: #A1A1AA; font-family: var(--font-mono); font-size: 10.5px; line-height: 1.5; }
-
-    /* Main Column */
-    .main-col { display: flex; flex-direction: column; min-width: 0; height: 100vh; }
-    .topbar {
-      height: 60px;
-      padding: 0 26px;
-      border-bottom: 1px solid var(--border);
-      background: rgba(255, 255, 255, 0.9);
-      backdrop-filter: blur(12px);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      flex-shrink: 0;
-    }
-    .topbar-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
-    .page-title { font-size: 16px; font-weight: 800; letter-spacing: -0.025em; color: #0A0A0A; }
-    .page-chip { font-size: 11px; font-family: var(--font-mono); font-weight: 600; color: #3F3F46; background: #F4F4F5; border: 1px solid var(--border); border-radius: 6px; padding: 3px 9px; }
-    .topbar-actions { display: flex; align-items: center; gap: 8px; }
-
-    /* Monochrome Buttons */
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 7px;
-      padding: 8px 14px;
-      border-radius: var(--radius-sm);
-      font-family: var(--font-sans);
-      font-size: 12.5px;
-      font-weight: 600;
-      cursor: pointer;
-      border: 1px solid var(--border-strong);
-      background: #FFFFFF;
-      color: #0A0A0A;
-      transition: all 0.14s ease;
-      white-space: nowrap;
-    }
-    .btn svg { width: 15px; height: 15px; }
-    .btn:hover { background: #F4F4F5; border-color: #0A0A0A; transform: translateY(-1px); }
-    .btn:active { transform: translateY(0); }
-    .btn-primary {
-      background: #0A0A0A;
-      border-color: #0A0A0A;
-      color: #FFFFFF;
-      box-shadow: 0 2px 10px rgba(10, 10, 10, 0.16);
-    }
-    .btn-primary:hover { background: #27272A; border-color: #27272A; color: #FFFFFF; }
-    .btn-emerald {
-      background: #FFFFFF;
-      border: 1.5px solid #0A0A0A;
-      color: #0A0A0A;
-    }
-    .btn-emerald:hover { background: #0A0A0A; color: #FFFFFF; }
-    .btn-sm { padding: 6px 10px; font-size: 12px; }
-
-    /* Scrollable Views */
-    .content { flex: 1; overflow-y: auto; padding: 24px 26px 40px; }
-    .view { display: none; animation: fadeIn 0.16s ease; }
-    .view.active { display: block; }
-    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
-
-    /* Grid & Cards */
-    .forge-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(310px, 0.85fr); gap: 20px; align-items: start; }
-    .stack { display: flex; flex-direction: column; gap: 16px; }
-    .card {
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
-      padding: 20px 22px;
-      box-shadow: var(--shadow-card);
-    }
-    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-    .card-title { font-size: 14.5px; font-weight: 800; display: flex; align-items: center; gap: 9px; letter-spacing: -0.02em; color: #0A0A0A; }
-    .step-num { width: 22px; height: 22px; border-radius: 6px; background: #0A0A0A; color: #FFFFFF; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; font-family: var(--font-mono); }
-    .card-sub { font-size: 12.5px; color: var(--text-secondary); }
-
-    /* Form Controls */
-    .field { display: flex; flex-direction: column; gap: 6px; }
-    .field label { font-size: 12px; font-weight: 600; color: #27272A; display: flex; align-items: center; justify-content: space-between; }
-    input[type="text"], input[type="number"], select, textarea {
-      width: 100%;
-      background: var(--bg-input);
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius-sm);
-      color: #0A0A0A;
-      padding: 9px 12px;
-      font-family: var(--font-sans);
-      font-size: 13px;
-      outline: none;
-      transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
-    }
-    input[type="text"]:focus, input[type="number"]:focus, select:focus, textarea:focus {
-      background: #FFFFFF;
-      border-color: #0A0A0A;
-      box-shadow: 0 0 0 3px rgba(10, 10, 10, 0.08);
-    }
-    .mono { font-family: var(--font-mono); }
-    .input-row { display: flex; gap: 8px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
-
-    /* Inspection Telemetry Strip */
-    .arch-strip {
-      display: none;
-      margin-top: 14px;
-      padding: 12px;
-      background: #FAFAFA;
-      border: 1px solid #0A0A0A;
-      border-radius: var(--radius-md);
-    }
-    .arch-strip.visible { display: block; }
-    .metric-mini { background: #FFFFFF; border: 1px solid var(--border); border-radius: 10px; padding: 11px 13px; }
-    .metric-mini .k { font-size: 10px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.08em; }
-    .metric-mini .v { font-size: 13.5px; font-weight: 800; font-family: var(--font-mono); margin-top: 3px; color: #0A0A0A; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-    /* Format Selector Tabs & Cards */
-    .seg-tabs { display: inline-flex; background: #F4F4F5; border: 1px solid var(--border); border-radius: 9px; padding: 3px; gap: 3px; margin-bottom: 12px; }
-    .seg-tab {
-      padding: 6px 12px;
-      border-radius: 6px;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--text-secondary);
-      cursor: pointer;
-      border: none;
-      background: transparent;
-      transition: all 0.14s ease;
-    }
-    .seg-tab.active { background: #0A0A0A; color: #FFFFFF; box-shadow: 0 2px 6px rgba(10, 10, 10, 0.15); }
-
-    .fmt-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-    .fmt-card {
-      background: #FFFFFF;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 11px 12px;
-      cursor: pointer;
-      transition: all 0.14s ease;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-    .fmt-card:hover { border-color: #0A0A0A; background: #FAFAFA; }
-    .fmt-card.selected {
-      background: #0A0A0A;
-      border-color: #0A0A0A;
-      color: #FFFFFF;
-      box-shadow: 0 6px 18px rgba(10, 10, 10, 0.18);
-    }
-    .fmt-card .ft { font-family: var(--font-mono); font-size: 12.5px; font-weight: 700; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-    .fmt-card .fd { font-size: 11px; color: var(--text-secondary); }
-    .fmt-card.selected .fd { color: #A1A1AA; }
-    .tag { font-size: 9.5px; font-weight: 700; padding: 2px 6px; border-radius: 5px; font-family: var(--font-mono); text-transform: uppercase; letter-spacing: 0.03em; }
-    .tag-cyan, .tag-emerald, .tag-indigo, .tag-amber { background: #F4F4F5; color: #0A0A0A; border: 1px solid #E4E4E7; }
-    .fmt-card.selected .tag { background: #27272A; color: #FFFFFF; border-color: #3F3F46; }
-
-    /* Toggle Switch */
-    .toggle-row { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; background: #FAFAFA; border: 1px solid var(--border); border-radius: var(--radius-sm); }
-    .toggle-label { font-size: 12.5px; font-weight: 600; color: #0A0A0A; }
-    .toggle-desc { font-size: 11px; color: var(--text-muted); }
-    input[type="checkbox"] { width: 16px; height: 16px; accent-color: #0A0A0A; cursor: pointer; }
-
-    /* Telemetry Panel (Right Column — Inverted Obsidian Hero Card) */
-    .telemetry-sticky { position: sticky; top: 0; }
-    .ratio-hero {
-      background: #0A0A0A;
-      border: 1px solid #0A0A0A;
-      border-radius: var(--radius-md);
-      padding: 18px 16px;
-      text-align: center;
-      margin-bottom: 16px;
-      color: #FFFFFF;
-    }
-    .ratio-big { font-size: 36px; font-weight: 900; letter-spacing: -0.04em; color: #FFFFFF; line-height: 1.08; }
-    .ratio-caption { font-size: 11.5px; color: #A1A1AA; margin-top: 5px; font-family: var(--font-mono); }
-    .kv-list { display: flex; flex-direction: column; gap: 9px; margin-bottom: 16px; }
-    .kv { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; padding-bottom: 8px; border-bottom: 1px dashed #E4E4E7; }
-    .kv .k { color: var(--text-secondary); }
-    .kv .v { font-family: var(--font-mono); font-weight: 700; color: #0A0A0A; }
-
-    .code-box {
-      background: #0A0A0A;
-      border: 1px solid #18181B;
-      border-radius: var(--radius-sm);
-      padding: 12px 14px;
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      color: #F4F4F5;
-      white-space: pre-wrap;
-      word-break: break-word;
-      line-height: 1.58;
-      overflow-x: auto;
-    }
-
-    /* Validation Hint */
-    .hint { font-size: 11.5px; margin-top: 3px; min-height: 16px; }
-    .hint.ok { color: #0A0A0A; font-weight: 600; }
-    .hint.err { color: #B91C1C; font-weight: 600; }
-
-    /* Tables & Bars (ULTRON-X Lab — Editorial Precision) */
-    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-    th { text-align: left; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); padding: 9px 10px; border-bottom: 1.5px solid #0A0A0A; font-family: var(--font-mono); }
-    td { padding: 10px; border-bottom: 1px solid #E4E4E7; vertical-align: middle; color: #18181B; }
-    tr.highlight-row { background: #F4F4F5; }
-    tr.highlight-row td { font-weight: 600; color: #0A0A0A; }
-    .bar-track { height: 7px; background: #E4E4E7; border-radius: 99px; overflow: hidden; min-width: 90px; }
-    .bar-fill { height: 100%; border-radius: 99px; background: #0A0A0A; transition: width 0.35s ease; }
-
-    /* IDE Split Layout */
-    .ide-grid { display: grid; grid-template-columns: 240px minmax(0, 1fr) minmax(0, 0.95fr); gap: 14px; height: calc(100vh - 110px); }
-    .pane { background: #FFFFFF; border: 1px solid var(--border); border-radius: var(--radius-md); display: flex; flex-direction: column; overflow: hidden; box-shadow: var(--shadow-card); }
-    .pane-head { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 700; background: #FAFAFA; color: #0A0A0A; }
-    .pane-body { flex: 1; overflow: auto; padding: 10px 12px; }
-    .tree-item { padding: 5px 8px; border-radius: 6px; font-size: 12px; font-family: var(--font-mono); color: var(--text-secondary); cursor: pointer; display: flex; align-items: center; gap: 6px; }
-    .tree-item:hover { background: #F4F4F5; color: #0A0A0A; }
-    .tree-dir { font-weight: 800; color: #0A0A0A; margin-top: 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; padding: 4px 6px; }
-    .editor-area { width: 100%; height: 100%; background: #0A0A0A; border: none; color: #F4F4F5; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.62; padding: 14px; resize: none; outline: none; }
-
-    /* Console (Inverted Obsidian Terminal) */
-    .term-out { background: #0A0A0A; border: 1px solid #18181B; border-radius: var(--radius-md); padding: 16px; font-family: var(--font-mono); font-size: 12px; color: #F4F4F5; min-height: 360px; max-height: 55vh; overflow: auto; white-space: pre-wrap; line-height: 1.58; }
-    .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-    .chip { background: #FFFFFF; border: 1px solid var(--border-strong); color: #18181B; padding: 5px 11px; border-radius: 6px; font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; cursor: pointer; transition: all 0.14s; }
-    .chip:hover { border-color: #0A0A0A; background: #0A0A0A; color: #FFFFFF; }
-
-    /* Toast (Stark Obsidian Floating Notification) */
-    .toast {
-      position: fixed; bottom: 20px; right: 24px; z-index: 9999;
-      background: #0A0A0A; border: 1px solid #27272A; color: #FFFFFF;
-      padding: 11px 16px; border-radius: 10px; font-size: 13px; font-weight: 600;
-      box-shadow: 0 14px 32px rgba(10, 10, 10, 0.25); opacity: 0; transform: translateY(10px);
-      transition: all 0.2s ease; pointer-events: none;
-    }
-    .toast.show { opacity: 1; transform: translateY(0); }
-
-    @media (max-width: 1120px) {
-      .forge-grid { grid-template-columns: 1fr; }
-      .ide-grid { grid-template-columns: 1fr; height: auto; }
-      .fmt-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    }
-  </style>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
 <div class="shell">
@@ -361,7 +18,7 @@
       <img src="/static/logo.svg" alt="UltronForge Logo" />
       <div>
         <div class="brand-title">UltronForge</div>
-        <div class="brand-sub">Studio <span class="ver-pill" id="verPill">v1.0.0</span></div>
+        <div class="brand-sub">Studio <span class="ver-pill" id="verPill">v1.1.0</span></div>
       </div>
     </div>
 
@@ -375,7 +32,12 @@
         <div class="nav-item" data-view="lab" onclick="switchView('lab', this)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6"/><path d="M10 3v6.5L4.5 19a2 2 0 0 0 1.7 3h11.6a2 2 0 0 0 1.7-3L14 9.5V3"/></svg>
           <span>ULTRON-X Lab</span>
-          <span class="nav-badge">v3.0</span>
+          <span class="nav-badge">v4.0</span>
+        </div>
+        <div class="nav-item" data-view="chat" onclick="switchView('chat', this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Chat Playground</span>
+          <span class="nav-badge">LIVE</span>
         </div>
         <div class="nav-item" data-view="serve" onclick="switchView('serve', this)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
@@ -393,7 +55,7 @@
         </div>
         <div class="nav-item" data-view="console" onclick="switchView('console', this)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-          <span>CLI Console</span>
+          <span>Live CLI Console</span>
         </div>
         <div class="nav-item" data-view="artifacts" onclick="switchView('artifacts', this)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -432,7 +94,6 @@
       <section class="view active" id="view-forge">
         <div class="forge-grid">
           <div class="stack">
-            <!-- Step 1: Universal Source Input -->
             <div class="card">
               <div class="card-head">
                 <div class="card-title"><span class="step-num">1</span> Source Model Input</div>
@@ -446,31 +107,29 @@
               </div>
               <div class="arch-strip" id="archStrip">
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
-                  <span style="font-size:12px;font-weight:700;color:var(--cyan);" id="archResolved">Resolved Repository</span>
+                  <span style="font-size:12px;font-weight:700;color:#0A0A0A;" id="archResolved">Resolved Repository</span>
                   <span class="tag tag-emerald" id="archCompat">GGUF Ready</span>
                 </div>
                 <div class="grid-4" id="archMetrics"></div>
               </div>
             </div>
 
-            <!-- Step 2: Single Target Output Format -->
             <div class="card">
               <div class="card-head">
                 <div class="card-title"><span class="step-num">2</span> Target Output Format (Strict 1-to-1)</div>
                 <span class="tag tag-cyan" id="selectedFmtBadge">ULTRON_X_SUB10GB</span>
               </div>
               <div class="seg-tabs">
-                <button class="seg-tab active" onclick="switchFmtGroup('ultronx', this)">ULTRON-X v3.0 (Extreme)</button>
+                <button class="seg-tab active" onclick="switchFmtGroup('ultronx', this)">ULTRON-X v4.0 (Extreme)</button>
                 <button class="seg-tab" onclick="switchFmtGroup('gguf', this)">GGUF (Ollama / llama.cpp)</button>
                 <button class="seg-tab" onclick="switchFmtGroup('gpu', this)">FP8 / Native GPU</button>
               </div>
               <div class="fmt-grid" id="fmtGrid"></div>
             </div>
 
-            <!-- Step 3: Storage Spillover & Hugging Face Release -->
             <div class="card">
               <div class="card-head">
-                <div class="card-title"><span class="step-num">3</span> Storage Spillover &amp; Hugging Face Hub Release</div>
+                <div class="card-title"><span class="step-num">3</span> Storage Spillover, Calibration &amp; HF Hub Release</div>
               </div>
               <div class="grid-2" style="margin-bottom:12px;">
                 <div class="field">
@@ -494,28 +153,31 @@
                   <div class="hint" id="hubHint"></div>
                 </div>
                 <div class="field">
-                  <label>GitHub Engine Repository (Cloud Runner)</label>
+                  <label>GitHub Source Repo (for Cloud Notebook)</label>
                   <input type="text" id="ghRepo" class="mono" value="bamboysan/ultronforge" oninput="syncState()" />
                 </div>
               </div>
-              <div class="grid-3">
+              <div class="grid-2">
                 <label class="toggle-row">
-                  <div><div class="toggle-label">Publish to HF Hub</div><div class="toggle-desc">Auto-upload artifacts</div></div>
+                  <div><div class="toggle-label">Auto 1-Pass Hessian Calibration</div><div class="toggle-desc">10.3x lower MSE on outlier channels</div></div>
+                  <input type="checkbox" id="autoHessian" onchange="syncState()" />
+                </label>
+                <label class="toggle-row">
+                  <div><div class="toggle-label">Publish to HF Hub</div><div class="toggle-desc">Auto-upload complete artifact bundle</div></div>
                   <input type="checkbox" id="pushHub" checked onchange="syncState()" />
                 </label>
                 <label class="toggle-row">
-                  <div><div class="toggle-label">Private HF Repo</div><div class="toggle-desc">Restrict visibility</div></div>
+                  <div><div class="toggle-label">Private HF Repo</div><div class="toggle-desc">Restrict repository visibility</div></div>
                   <input type="checkbox" id="privateHub" onchange="syncState()" />
                 </label>
                 <label class="toggle-row">
-                  <div><div class="toggle-label">Trust Remote Code</div><div class="toggle-desc">Custom model repos</div></div>
+                  <div><div class="toggle-label">Trust Remote Code</div><div class="toggle-desc">Custom model architectures</div></div>
                   <input type="checkbox" id="trustRemote" onchange="syncState()" />
                 </label>
               </div>
             </div>
           </div>
 
-          <!-- RIGHT STICKY TELEMETRY DECK -->
           <div class="stack telemetry-sticky">
             <div class="card">
               <div class="card-head">
@@ -562,18 +224,18 @@
             </div>
             <div class="grid-3" style="margin-bottom:16px;">
               <div class="metric-mini">
-                <div class="k">Zero-Materialization Factored MoE</div>
-                <div class="v" style="color:var(--emerald);">7.93x Decode Speedup</div>
-                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Evaluates shared x·W_mean^T, x·V^T, and x·H once per layer + fused register-level Triton Base-3 LUT GEMV without ever materializing (M, N) weights.</div>
+                <div class="k">3-Tier Fused Kernel Dispatch</div>
+                <div class="v">7.93x Decode Speedup</div>
+                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Native CUDA C++ extension -> Fused Triton Base-3 -> Zero-Materialization PyTorch Factored MoE GEMV.</div>
               </div>
               <div class="metric-mini">
                 <div class="k">Post-Residual Hessian Cancellation</div>
-                <div class="v" style="color:var(--cyan);">10.3x Lower MSE (0 Extra Bytes)</div>
-                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">1-pass activation Hessian calibration cancels inverse-Hadamard noise bleed on outlier channels directly in weight space (cosine 0.925 -&gt; 0.993).</div>
+                <div class="v">10.3x Lower MSE (0 Bytes)</div>
+                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">1-pass activation Hessian calibration cancels inverse-Hadamard noise bleed on outlier channels (cosine 0.925 -&gt; 0.993).</div>
               </div>
               <div class="metric-mini">
-                <div class="k">Universal 2D/3D DeltaMoE + Zipfian LRU</div>
-                <div class="v" style="color:var(--indigo);">2.05 bpw (7.82x) Beats INT4</div>
+                <div class="k">Universal 2D/3D DeltaMoE + LRU</div>
+                <div class="v">2.05 bpw Beats INT4</div>
                 <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Cross-shard 2D &amp; 3D MoE shared subspaces + pinned-RAM async CUDA stream prefetching + OCP MXFP4/NVFP4 ingestion.</div>
               </div>
             </div>
@@ -584,14 +246,64 @@
         </div>
       </section>
 
-      <!-- ==================== VIEW 3: SERVE & TUNNEL ==================== -->
+      <!-- ==================== VIEW 3: BUILT-IN CHAT PLAYGROUND ==================== -->
+      <section class="view" id="view-chat">
+        <div class="chat-shell">
+          <div class="card stack">
+            <div class="card-head">
+              <div class="card-title">Endpoint Config</div>
+              <button class="btn btn-sm" onclick="clearChatHistory()">Clear</button>
+            </div>
+            <div class="field">
+              <label>OpenAI-Compatible Base URL</label>
+              <input type="text" id="chatBaseUrl" class="mono" value="http://127.0.0.1:8000/v1" />
+            </div>
+            <div class="field">
+              <label>Model ID</label>
+              <input type="text" id="chatModel" class="mono" value="ultronforge-model" />
+            </div>
+            <div class="field">
+              <label>API Key (Optional)</label>
+              <input type="text" id="chatApiKey" class="mono" placeholder="Bearer token if enabled" />
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label>Temp</label>
+                <input type="number" id="chatTemp" class="mono" value="0.7" step="0.1" min="0" max="2" />
+              </div>
+              <div class="field">
+                <label>Max Tokens</label>
+                <input type="number" id="chatMaxTok" class="mono" value="512" min="16" max="8192" />
+              </div>
+            </div>
+            <div class="field">
+              <label>System Prompt</label>
+              <textarea id="chatSysPrompt" rows="4" placeholder="Optional system instruction...">You are a helpful, concise AI assistant served by UltronForge.</textarea>
+            </div>
+          </div>
+
+          <div class="card chat-window">
+            <div class="card-head">
+              <div class="card-title">Live Model Chat Playground</div>
+              <span class="page-chip">Proxy -> /api/chat/proxy</span>
+            </div>
+            <div class="chat-messages" id="chatMessages"></div>
+            <div class="input-row">
+              <input type="text" id="chatInput" placeholder="Ask your compressed model anything... (Press Enter to send)" onkeydown="if(event.key==='Enter') sendChatPrompt()" />
+              <button class="btn btn-primary" id="btnSendChat" onclick="sendChatPrompt()">Send</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 4: SERVE & TUNNEL ==================== -->
       <section class="view" id="view-serve">
         <div class="forge-grid">
           <div class="card stack">
             <div class="card-head">
               <div>
-                <div class="card-title">OpenAI &amp; Ollama-Compatible API Server + Public HTTPS Tunnel</div>
-                <div class="card-sub">Serve ULTRON-X Low-VRAM checkpoints, GGUF files (llama-server), or Hugging Face models with zero-signup Cloudflare Quick Tunnels.</div>
+                <div class="card-title">OpenAI, Ollama &amp; vLLM API Server + Public HTTPS Tunnel</div>
+                <div class="card-sub">Serve ULTRON-X Low-VRAM checkpoints (with Zipfian LRU paging), GGUF files, or Hugging Face models with zero-signup Cloudflare Quick Tunnels.</div>
               </div>
             </div>
             <div class="field">
@@ -604,14 +316,18 @@
                 <input type="number" id="srvPort" class="mono" value="8000" oninput="updateServeSnippets()" />
               </div>
               <div class="field">
-                <label>Optional Bearer API Key</label>
-                <input type="text" id="srvKey" class="mono" placeholder="Leave blank for open local access" oninput="updateServeSnippets()" />
+                <label>Zipfian LRU Fraction (0.1–1.0)</label>
+                <input type="number" id="srvCacheFrac" class="mono" value="1.0" step="0.05" min="0.05" max="1.0" oninput="updateServeSnippets()" />
               </div>
-              <label class="toggle-row" style="align-self:end;">
-                <div><div class="toggle-label">Public HTTPS Tunnel</div><div class="toggle-desc">Cloudflare Quick Tunnel</div></div>
-                <input type="checkbox" id="srvTunnel" checked onchange="updateServeSnippets()" />
-              </label>
+              <div class="field">
+                <label>Bearer API Key (Optional)</label>
+                <input type="text" id="srvKey" class="mono" placeholder="Protects OpenAI + Ollama" oninput="updateServeSnippets()" />
+              </div>
             </div>
+            <label class="toggle-row">
+              <div><div class="toggle-label">Public HTTPS Tunnel</div><div class="toggle-desc">Zero-signup Cloudflare Quick Tunnel</div></div>
+              <input type="checkbox" id="srvTunnel" checked onchange="updateServeSnippets()" />
+            </label>
             <div class="field">
               <label>1. Launch Server Command (Local or Cloud GPU)</label>
               <div class="code-box" id="srvCliBox"></div>
@@ -625,12 +341,12 @@
           <div class="card stack">
             <div class="card-head"><div class="card-title">Supported API Surface</div></div>
             <div class="kv-list">
-              <div class="kv"><span class="k">OpenAI Chat (Streaming SSE)</span><span class="v" style="color:var(--emerald);">POST /v1/chat/completions</span></div>
+              <div class="kv"><span class="k">OpenAI Chat (Streaming SSE)</span><span class="v">POST /v1/chat/completions</span></div>
               <div class="kv"><span class="k">OpenAI Completions</span><span class="v">POST /v1/completions</span></div>
               <div class="kv"><span class="k">OpenAI Models List</span><span class="v">GET /v1/models</span></div>
-              <div class="kv"><span class="k">Ollama Chat &amp; Generate</span><span class="v" style="color:var(--cyan);">POST /api/chat</span></div>
+              <div class="kv"><span class="k">Ollama Chat &amp; Generate</span><span class="v">POST /api/chat</span></div>
               <div class="kv"><span class="k">Ollama Tags</span><span class="v">GET /api/tags</span></div>
-              <div class="kv"><span class="k">Health Telemetry</span><span class="v">GET /health</span></div>
+              <div class="kv"><span class="k">vLLM Plugin Bridge</span><span class="v">ultron_x</span></div>
             </div>
             <div class="field">
               <label>Quick cURL Verification</label>
@@ -640,7 +356,7 @@
         </div>
       </section>
 
-      <!-- ==================== VIEW 4: CODE & MODEL CARD IDE ==================== -->
+      <!-- ==================== VIEW 5: CODE & MODEL CARD IDE ==================== -->
       <section class="view" id="view-ide">
         <div class="ide-grid">
           <div class="pane">
@@ -675,14 +391,15 @@
         </div>
       </section>
 
-      <!-- ==================== VIEW 5: CLI CONSOLE ==================== -->
+      <!-- ==================== VIEW 6: LIVE WEBSOCKET CLI CONSOLE ==================== -->
       <section class="view" id="view-console">
         <div class="card stack">
           <div class="card-head">
             <div>
-              <div class="card-title">Sandboxed UltronForge CLI Console</div>
-              <div class="card-sub">Executes allowlisted <code>ultronforge</code> commands safely without shell injection.</div>
+              <div class="card-title">Live WebSocket UltronForge CLI Console</div>
+              <div class="card-sub">Streams allowlisted <code>ultronforge</code> jobs line-by-line in real time over <code>/ws/jobs/{job_id}</code>.</div>
             </div>
+            <span class="live-pill" id="wsStatusPill">IDLE</span>
           </div>
           <div class="chip-row">
             <span class="chip" onclick="runQuickCli('info')">ultronforge info</span>
@@ -694,13 +411,13 @@
           </div>
           <div class="input-row">
             <input type="text" id="cliInput" class="mono" placeholder="info | bench --arena | inspect <repo> | validate <recipe.yaml> | prove" onkeydown="if(event.key==='Enter') execCli()" />
-            <button class="btn btn-primary" onclick="execCli()">Run</button>
+            <button class="btn btn-primary" onclick="execCli()">Stream Run</button>
           </div>
-          <div class="term-out" id="termOut">UltronForge CLI Ready. Pick a command pill above or type any allowlisted subcommand.</div>
+          <div class="term-out" id="termOut">UltronForge Live Console Ready. Pick a command chip above or enter any allowlisted subcommand.</div>
         </div>
       </section>
 
-      <!-- ==================== VIEW 6: NOTEBOOKS & ARTIFACTS ==================== -->
+      <!-- ==================== VIEW 7: NOTEBOOKS & ARTIFACTS ==================== -->
       <section class="view" id="view-artifacts">
         <div class="card stack">
           <div class="card-head">
@@ -718,511 +435,6 @@
 </div>
 
 <div class="toast" id="toast"></div>
-
-<script>
-const FORMAT_CATALOG = {
-  ultronx: [
-    { id: 'ULTRON_X_SUB10GB', badge: 'Adaptive', cls: 'tag-emerald', desc: 'Adaptive Fidelity Guard (>=0.90 cos) · 8–11x compact' },
-    { id: 'ULTRON_X_EXTREME', badge: '1-Plane', cls: 'tag-cyan', desc: 'Shared DeltaMoE + Base-3 1.6bpw + Salient FP16' },
-    { id: 'ULTRON_X_ULTRA', badge: 'Twin-Plane', cls: 'tag-indigo', desc: 'Highest ULTRON-X fidelity · 3.2bpw Twin Base-3' },
-  ],
-  gguf: [
-    { id: 'Q4_K_M', badge: 'Popular', cls: 'tag-emerald', desc: 'Industry standard balanced 4-bit + imatrix' },
-    { id: 'IQ4_XS', badge: 'Compact 4b', cls: 'tag-cyan', desc: 'High-efficiency importance-weighted 4-bit' },
-    { id: 'IQ4_NL', badge: 'Non-Linear', cls: 'tag-cyan', desc: 'Non-linear 4-bit lookup table quantization' },
-    { id: 'IQ3_M', badge: 'Sweet Spot', cls: 'tag-indigo', desc: 'Strong 3-bit balance for single-GPU VRAM' },
-    { id: 'IQ3_XS', badge: 'Light 3b', cls: 'tag-indigo', desc: 'Ultra-compact 3-bit + sensitivity protection' },
-    { id: 'Q5_K_M', badge: 'High Fid', cls: 'tag-emerald', desc: 'Near-lossless 5-bit GGUF for Ollama / llama.cpp' },
-    { id: 'Q6_K', badge: 'Archival', cls: 'tag-emerald', desc: '6-bit near-FP16 perplexity retention' },
-    { id: 'Q8_0', badge: '8-bit', cls: 'tag-emerald', desc: 'Virtually lossless 8-bit GGUF' },
-    { id: 'IQ2_M', badge: 'Ultra 2b', cls: 'tag-amber', desc: 'Maximum GGUF compression (~2.7 bpw)' },
-  ],
-  gpu: [
-    { id: 'FP8_E4M3', badge: 'Near-Lossless', cls: 'tag-emerald', desc: '2x smaller · 3D MoE + vLLM / SGLang ready' },
-    { id: 'FP8_E5M2', badge: 'Wide Range', cls: 'tag-cyan', desc: 'FP8 extended exponent dynamic range' },
-    { id: 'HQQ_4BIT', badge: 'Zero-Calib', cls: 'tag-indigo', desc: 'Half-Quadratic 4-bit fast GPU quantization' },
-    { id: 'HQQ_3BIT', badge: '3-bit GPU', cls: 'tag-indigo', desc: 'Half-Quadratic 3-bit Transformers format' },
-    { id: 'BNB_NF4', badge: 'NF4', cls: 'tag-cyan', desc: 'BitsAndBytes 4-bit NormalFloat double-quant' },
-    { id: 'FULL_BF16', badge: 'Master', cls: 'tag-amber', desc: 'Lossless BF16 Safetensors mirror' },
-  ],
-};
-
-let state = {
-  format: 'ULTRON_X_SUB10GB',
-  fmtGroup: 'ultronx',
-  paramB: 8.0,
-  previewTab: 'card',
-  lastValidation: null,
-  activeFile: 'recipes/01_balanced_compression.yaml',
-};
-
-function showToast(msg) {
-  const t = document.getElementById('toast');
-  t.textContent = msg;
-  t.classList.add('show');
-  clearTimeout(window._toastTimer);
-  window._toastTimer = setTimeout(() => t.classList.remove('show'), 2800);
-}
-
-function switchView(name, el) {
-  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
-  document.getElementById('view-' + name).classList.add('active');
-  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
-  if (el) el.classList.add('active');
-  const titles = {
-    forge: 'Forge Pipeline',
-    lab: 'ULTRON-X v3.0 Research Lab',
-    serve: 'OpenAI & Ollama Serve + Tunnel',
-    ide: 'Code & Model Card Workbench',
-    console: 'CLI Console',
-    artifacts: 'Notebooks & Exports',
-  };
-  document.getElementById('topTitle').textContent = titles[name] || 'UltronForge';
-  if (name === 'ide') loadFileTree();
-  if (name === 'artifacts') loadArtifacts();
-  if (name === 'serve') updateServeSnippets();
-}
-
-function switchFmtGroup(group, btn) {
-  state.fmtGroup = group;
-  document.querySelectorAll('#view-forge .seg-tab').forEach(b => b.classList.remove('active'));
-  if (btn) btn.classList.add('active');
-  renderFormatGrid();
-}
-
-function renderFormatGrid() {
-  const grid = document.getElementById('fmtGrid');
-  const items = FORMAT_CATALOG[state.fmtGroup] || [];
-  grid.innerHTML = items.map(f => `
-    <div class="fmt-card ${state.format === f.id ? 'selected' : ''}" onclick="selectFormat('${f.id}')">
-      <div class="ft"><span>${f.id}</span><span class="tag ${f.cls}">${f.badge}</span></div>
-      <div class="fd">${f.desc}</div>
-    </div>
-  `).join('');
-}
-
-function selectFormat(fmt) {
-  state.format = fmt;
-  document.getElementById('selectedFmtBadge').textContent = fmt;
-  document.getElementById('kvFormat').textContent = fmt;
-  renderFormatGrid();
-  syncState();
-}
-
-function validateHubRepo() {
-  const val = document.getElementById('hubRepo').value.trim();
-  const hint = document.getElementById('hubHint');
-  if (!val) { hint.textContent = ''; hint.className = 'hint'; return true; }
-  const ok = val.split('/').length === 2 && !val.includes(':') && /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(val);
-  hint.textContent = ok ? 'Valid Hugging Face repo ID format.' : 'Use exact username/repo-name format (single "/", no ":").';
-  hint.className = 'hint ' + (ok ? 'ok' : 'err');
-  return ok;
-}
-
-function buildRecipePayload() {
-  const rawInput = document.getElementById('modelInput').value.trim() || 'org/your-model';
-  const slug = rawInput.split('/').pop().split(':')[0].replace(/[^a-zA-Z0-9_-]+/g, '_') || 'ultron_model';
-  const hubRepo = document.getElementById('hubRepo').value.trim();
-  const validHub = validateHubRepo() && hubRepo;
-  return {
-    name: slug,
-    description: `1-to-1 high-fidelity compressed release (${state.format}) forged with UltronForge.`,
-    source: {
-      input: rawInput,
-      trust_remote_code: document.getElementById('trustRemote').checked,
-      param_billions: state.paramB,
-    },
-    compress: { quantization: { target_format: state.format } },
-    storage: {
-      mode: document.getElementById('storageMode').value,
-      external_mount_path: document.getElementById('extMountPath').value.trim() || '/content/drive/MyDrive/UltronForge_Workspace',
-    },
-    publish: {
-      push_to_hub: document.getElementById('pushHub').checked && Boolean(validHub),
-      hub_repo_id: validHub ? hubRepo : null,
-      private: document.getElementById('privateHub').checked,
-    },
-    runtime: { github_repo: document.getElementById('ghRepo').value.trim() || 'bamboysan/ultronforge' },
-  };
-}
-
-let _syncTimer = null;
-function syncState() {
-  const inp = document.getElementById('modelInput').value.trim() || 'https://huggingface.co/org/model-name';
-  const stg = document.getElementById('storageMode').value;
-  const hub = document.getElementById('hubRepo').value.trim();
-  let cmd = `python -m ultronforge.runner --input "${inp}" --format ${state.format} --storage ${stg}`;
-  if (stg === 'external_mount_spillover') cmd += ` --external-dir "${document.getElementById('extMountPath').value.trim()}"`;
-  if (document.getElementById('pushHub').checked && hub) cmd += ` --push-to-hub "${hub}"`;
-  if (document.getElementById('privateHub').checked) cmd += ' --private';
-  if (document.getElementById('trustRemote').checked) cmd += ' --trust-remote-code';
-  document.getElementById('cliPreview').textContent = cmd;
-
-  clearTimeout(_syncTimer);
-  _syncTimer = setTimeout(fetchEstimate, 220);
-}
-
-async function fetchEstimate() {
-  try {
-    const res = await fetch('/api/estimate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildRecipePayload()),
-    });
-    if (!res.ok) return;
-    const data = await res.json();
-    const est = data.estimate;
-    const outGb = est.total_output_artifacts_gb || 0;
-    const fullGb = est.full_artifact_gb || 1;
-    const ratio = outGb > 0 ? (fullGb / outGb).toFixed(1) : '1.0';
-    document.getElementById('estSizeBig').textContent = `~${outGb.toFixed(2)} GB`;
-    document.getElementById('estRatioSub').textContent = `${ratio}x smaller vs ~${fullGb.toFixed(1)} GB BF16 source`;
-    document.getElementById('kvParams').textContent = `${est.effective_output_params_b.toFixed(2)}B (${est.active_params_b.toFixed(2)}B active)`;
-    document.getElementById('kvRam').textContent = `${est.streaming_peak_ram_gb.toFixed(2)} GB`;
-    document.getElementById('kvStorage').textContent = est.recommended_storage_mode;
-    document.getElementById('kvPeak').textContent = `${est.peak_workspace_gb.toFixed(1)} GB`;
-    document.getElementById('estStatus').textContent = est.feasibility;
-  } catch (e) {}
-}
-
-async function inspectModel() {
-  const raw = document.getElementById('modelInput').value.trim();
-  if (!raw) { showToast('Enter a Hugging Face URL, Repo ID, or Ollama command first.'); return; }
-  const btn = document.getElementById('btnInspect');
-  btn.disabled = true; btn.textContent = 'Inspecting...';
-  try {
-    const res = await fetch('/api/inspect', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model_input: raw, allow_network: true }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Inspection failed');
-    const p = data.profile;
-    state.paramB = p.estimated_params_b || 8.0;
-    document.getElementById('archStrip').classList.add('visible');
-    document.getElementById('archResolved').textContent = `${data.resolved.repo_or_path} (${data.resolved.source_kind})`;
-    document.getElementById('archCompat').textContent = `GGUF: ${p.gguf_compatibility}`;
-    document.getElementById('archMetrics').innerHTML = [
-      ['Model Type', p.model_type],
-      ['Topology', p.is_moe ? `MoE ${p.num_experts}E (top-${p.num_active_experts})` : 'Dense'],
-      ['Attention', p.attention_type],
-      ['Source Size', `~${p.source_disk_gb} GB (${p.num_shards} shards)`],
-    ].map(([k, v]) => `<div class="metric-mini"><div class="k">${k}</div><div class="v" title="${v}">${v}</div></div>`).join('');
-    if (p.requires_trust_remote_code) document.getElementById('trustRemote').checked = true;
-    showToast(`Inspected ${p.model_type} (~${p.source_disk_gb} GB)`);
-    syncState();
-  } catch (err) {
-    showToast(`Inspect error: ${err.message}`);
-  } finally {
-    btn.disabled = false; btn.textContent = 'Inspect';
-  }
-}
-
-async function compileNotebook(mode) {
-  if (!validateHubRepo()) { showToast('Fix Hugging Face repo ID format first.'); return; }
-  try {
-    const res = await fetch(`/api/colab/generate?mode=${mode}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildRecipePayload()),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Compile failed');
-    showToast(`Compiled ${data.notebook_filename} — downloading...`);
-    window.location.href = data.download_url;
-  } catch (err) {
-    showToast(`Error: ${err.message}`);
-  }
-}
-
-async function saveRecipeFile() {
-  const payload = buildRecipePayload();
-  try {
-    const estRes = await fetch('/api/estimate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-    const estData = await estRes.json();
-    const path = `recipes/${payload.name}.yaml`;
-    const wr = await fetch('/api/files/write', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path, content: estData.yaml }),
-    });
-    if (!wr.ok) throw new Error('Write failed');
-    showToast(`Saved ${path}`);
-  } catch (err) {
-    showToast(`Save error: ${err.message}`);
-  }
-}
-
-function copyCliCommand() {
-  navigator.clipboard.writeText(document.getElementById('cliPreview').textContent);
-  showToast('CLI command copied to clipboard!');
-}
-
-/* ==================== ULTRON-X LAB ==================== */
-async function runProof() {
-  const btn = document.getElementById('btnProve');
-  const box = document.getElementById('proofContainer');
-  btn.disabled = true; btn.textContent = 'Running Benchmark...';
-  box.innerHTML = 'Running live NumPy & Sparse MoE logit-parity matrix benchmarks...';
-  try {
-    const res = await fetch('/api/prove/ultron-x');
-    const data = await res.json();
-    const maxSqnr = Math.max(...data.dense_benchmark.map(r => Math.max(0, r.output_sqnr_db)), 25);
-    let html = `<div style="text-align:left;margin-bottom:18px;">
-      <div style="font-weight:700;margin-bottom:8px;color:var(--cyan);">Proof A — Heavy-Tailed Dense Projection (${data.elapsed_seconds}s)</div>
-      <table><thead><tr><th>Method</th><th>Effective BPW</th><th>Ratio</th><th>Output SQNR (dB)</th><th>Cosine</th></tr></thead><tbody>`;
-    for (const r of data.dense_benchmark) {
-      const pct = Math.max(4, Math.min(100, (Math.max(0, r.output_sqnr_db) / maxSqnr) * 100));
-      const hi = r.method.includes('ULTRON-X') ? 'highlight-row' : '';
-      html += `<tr class="${hi}"><td class="mono"><strong>${r.method}</strong></td><td class="mono">${r.effective_bpw}</td><td class="mono">${r.ratio_vs_bf16}x</td>
-        <td><div style="display:flex;align-items:center;gap:10px;"><div class="bar-track" style="width:120px;"><div class="bar-fill" style="width:${pct}%"></div></div><span class="mono">${r.output_sqnr_db} dB</span></div></td>
-        <td class="mono">${r.output_cosine.toFixed(5)}</td></tr>`;
-    }
-    html += `</tbody></table></div><div style="text-align:left;">
-      <div style="font-weight:700;margin-bottom:8px;color:var(--emerald);">Proof B — Sparse MoE Block + Top-4 Routing + Logit Parity (100GB+ Scale)</div>
-      <table><thead><tr><th>Method</th><th>Expert BPW</th><th>Projected Size</th><th>Logit KL ↓</th><th>Top-1 Agreement ↑</th></tr></thead><tbody>`;
-    for (const r of data.moe_benchmark) {
-      const hi = r.method.includes('ULTRON-X') ? 'highlight-row' : '';
-      html += `<tr class="${hi}"><td class="mono"><strong>${r.method}</strong></td><td class="mono">${r.expert_bpw}</td><td class="mono">${r.projected_114gb_to_gb} GB (${r.compression_ratio}x)</td>
-        <td class="mono">${r.logit_kl_div.toFixed(3)}</td>
-        <td><div style="display:flex;align-items:center;gap:10px;"><div class="bar-track" style="width:110px;"><div class="bar-fill" style="width:${r.top1_agreement_pct}%"></div></div><span class="mono">${r.top1_agreement_pct}%</span></div></td></tr>`;
-    }
-    html += '</tbody></table></div>';
-    box.innerHTML = html;
-    showToast(`Proof completed in ${data.elapsed_seconds}s`);
-  } catch (err) {
-    box.innerHTML = `Error running proof: ${err.message}`;
-  } finally {
-    btn.disabled = false; btn.textContent = 'Run Live Scientific Proof';
-  }
-}
-
-async function runBenchArena() {
-  const btn = document.getElementById('btnArena');
-  const box = document.getElementById('proofContainer');
-  btn.disabled = true; btn.textContent = 'Running 3-Arch PyTorch Arena...';
-  box.innerHTML = 'Running live CausalLM Perplexity, Logit KL-Divergence &amp; Top-1 benchmarks across Dense, 2D MoE &amp; 3D MoE+PLE...';
-  try {
-    const res = await fetch('/api/bench/arena', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ seed: 42 }),
-    });
-    const payload = await res.json();
-    if (!res.ok) throw new Error(payload.detail || 'Arena error');
-    const rep = payload.report;
-    const titles = {
-      dense_swiglu: '1. Frontier Dense Transformer (SwiGLU)',
-      moe_2d_separated: '2. 2D Separated-Expert MoE (16E top-2)',
-      moe_3d_fused_ple: '3. 3D Fused MoE + PLE N-Gram Hybrid (32E top-4)',
-    };
-    let html = `<div style="text-align:left;margin-bottom:12px;font-size:12px;color:var(--text-secondary);">
-      Completed in <strong>${rep.elapsed_seconds}s</strong> on <span class="mono">${rep.device_name}</span> (PyTorch ${rep.pytorch_version}) · Exported <span class="mono">${payload.artifacts.svg}</span>
-    </div>`;
-    for (const [key, title] of Object.entries(titles)) {
-      const rows = rep.architectures[key] || [];
-      html += `<div style="text-align:left;margin-bottom:16px;">
-        <div style="font-weight:700;margin-bottom:6px;color:var(--cyan);">${title}</div>
-        <table><thead><tr><th>Method</th><th>Eff. BPW</th><th>Ratio</th><th>PPL</th><th>Logit KL ↓</th><th>Top-1 ↑</th><th>Pareto</th></tr></thead><tbody>`;
-      for (const r of rows) {
-        const hi = r.method.startsWith('ULTRON_X') ? 'highlight-row' : '';
-        html += `<tr class="${hi}"><td class="mono"><strong>${r.method}</strong></td><td class="mono">${r.effective_bpw.toFixed(2)}</td><td class="mono">${r.ratio_vs_bf16.toFixed(2)}x</td>
-          <td class="mono">${r.ppl.toFixed(2)}</td><td class="mono">${r.kl_div.toFixed(5)}</td>
-          <td><div style="display:flex;align-items:center;gap:8px;"><div class="bar-track" style="width:90px;"><div class="bar-fill" style="width:${r.top1_agree_pct}%"></div></div><span class="mono">${r.top1_agree_pct.toFixed(1)}%</span></div></td>
-          <td class="mono" style="color:${r.is_pareto ? 'var(--emerald)' : 'var(--text-muted)'};">${r.is_pareto ? 'OPTIMAL' : '-'}</td></tr>`;
-      }
-      html += '</tbody></table></div>';
-    }
-    box.innerHTML = html;
-    showToast(`3-Arch Benchmark Arena completed in ${rep.elapsed_seconds}s`);
-  } catch (err) {
-    box.innerHTML = `Error running arena: ${err.message}`;
-  } finally {
-    btn.disabled = false; btn.textContent = 'Run 3-Arch Benchmark Arena';
-  }
-}
-
-/* ==================== SERVE & TUNNEL ==================== */
-function updateServeSnippets() {
-  const m = document.getElementById('srvModel').value.trim() || './my_model';
-  const port = document.getElementById('srvPort').value || '8000';
-  const key = document.getElementById('srvKey').value.trim();
-  const tun = document.getElementById('srvTunnel').checked;
-
-  let cli = `ultronforge serve "${m}" --port ${port}`;
-  if (tun) cli += ' --tunnel';
-  if (key) cli += ` --api-key "${key}"`;
-  document.getElementById('srvCliBox').textContent = cli;
-
-  const baseUrl = tun ? 'https://<your-tunnel>.trycloudflare.com/v1' : `http://127.0.0.1:${port}/v1`;
-  document.getElementById('srvPyBox').textContent =
-`from openai import OpenAI
-
-client = OpenAI(base_url="${baseUrl}", api_key="${key || 'not-needed'}")
-resp = client.chat.completions.create(
-    model="ultronforge-model",
-    messages=[{"role": "user", "content": "Explain how Sparse MoE compression works."}],
-)
-print(resp.choices[0].message.content)`;
-
-  const authHdr = key ? ` \\\n  -H "Authorization: Bearer ${key}"` : '';
-  document.getElementById('srvCurlBox').textContent =
-`curl ${baseUrl}/chat/completions \\
-  -H "Content-Type: application/json"${authHdr} \\
-  -d '{"model":"ultronforge-model","messages":[{"role":"user","content":"Hello!"}]}'`;
-}
-
-/* ==================== CODE & MODEL CARD IDE ==================== */
-async function loadFileTree() {
-  const el = document.getElementById('fileTree');
-  try {
-    const res = await fetch('/api/files/tree');
-    const data = await res.json();
-    let html = '';
-    function renderNodes(nodes, depth) {
-      for (const n of nodes) {
-        if (n.kind === 'dir') {
-          html += `<div class="tree-dir" style="padding-left:${6 + depth * 10}px">${n.name}/</div>`;
-          renderNodes(n.children || [], depth + 1);
-        } else {
-          html += `<div class="tree-item" style="padding-left:${10 + depth * 10}px" onclick="openFile('${n.path}')">${n.name}</div>`;
-        }
-      }
-    }
-    renderNodes(data.tree || [], 0);
-    el.innerHTML = html;
-  } catch (err) {
-    el.textContent = 'Failed to load tree.';
-  }
-}
-
-async function openFile(path) {
-  try {
-    const res = await fetch('/api/files/read?path=' + encodeURIComponent(path));
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Read error');
-    state.activeFile = data.path;
-    document.getElementById('activeFilePath').textContent = data.path + (data.writable ? '' : ' (read-only)');
-    document.getElementById('yamlEditor').value = data.content;
-    if (data.ext === '.yaml' || data.ext === '.yml') validateYamlEditor();
-  } catch (err) {
-    showToast(err.message);
-  }
-}
-
-let _valTimer = null;
-function debouncedValidate() {
-  clearTimeout(_valTimer);
-  _valTimer = setTimeout(validateYamlEditor, 350);
-}
-
-async function validateYamlEditor() {
-  const text = document.getElementById('yamlEditor').value;
-  if (!state.activeFile.endsWith('.yaml') && !state.activeFile.endsWith('.yml')) return;
-  try {
-    const res = await fetch('/api/yaml/validate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ yaml_text: text }),
-    });
-    state.lastValidation = await res.json();
-    renderIdePreview();
-  } catch (e) {}
-}
-
-function switchPreviewTab(tab, btn) {
-  state.previewTab = tab;
-  document.querySelectorAll('#view-ide .seg-tab').forEach(b => b.classList.remove('active'));
-  if (btn) btn.classList.add('active');
-  renderIdePreview();
-}
-
-function renderIdePreview() {
-  const pre = document.getElementById('idePreview');
-  const v = state.lastValidation;
-  if (!v) { pre.textContent = 'Open any YAML recipe to preview live HF Model Card & compiled Cloud Python.'; return; }
-  if (state.previewTab === 'card') pre.textContent = v.valid ? v.model_card : JSON.stringify(v.problems, null, 2);
-  else if (state.previewTab === 'script') pre.textContent = v.valid ? v.cloud_script : JSON.stringify(v.problems, null, 2);
-  else pre.textContent = v.valid ? 'Schema Valid — 0 errors.\n\n' + JSON.stringify(v.estimate, null, 2) : JSON.stringify(v.problems, null, 2);
-}
-
-async function saveCurrentFile() {
-  try {
-    const res = await fetch('/api/files/write', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: state.activeFile, content: document.getElementById('yamlEditor').value }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Save failed');
-    showToast(`Saved ${data.path}`);
-  } catch (err) {
-    showToast(err.message);
-  }
-}
-
-/* ==================== CLI CONSOLE ==================== */
-function runQuickCli(cmd) {
-  document.getElementById('cliInput').value = cmd;
-  execCli();
-}
-
-async function execCli() {
-  const cmd = document.getElementById('cliInput').value.trim();
-  if (!cmd) return;
-  const out = document.getElementById('termOut');
-  out.textContent = `$ ultronforge ${cmd}\nRunning...`;
-  try {
-    const res = await fetch('/api/cli/exec', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ command: cmd }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Command rejected');
-    out.textContent = `$ ${data.command}  (exit ${data.exit_code})\n\n${data.stdout || ''}${data.stderr ? '\n[stderr]\n' + data.stderr : ''}`;
-  } catch (err) {
-    out.textContent = `Error: ${err.message}`;
-  }
-}
-
-/* ==================== ARTIFACTS ==================== */
-async function loadArtifacts() {
-  const box = document.getElementById('notebooksList');
-  try {
-    const res = await fetch('/api/notebooks');
-    const data = await res.json();
-    const nbs = data.notebooks || [];
-    if (!nbs.length) { box.innerHTML = '<div class="card-sub">No compiled notebooks yet.</div>'; return; }
-    box.innerHTML = nbs.map(n => `
-      <div class="toggle-row">
-        <div>
-          <div class="toggle-label mono">${n.filename}</div>
-          <div class="toggle-desc">${n.path} · ${n.size_kb} KB</div>
-        </div>
-        <a class="btn btn-primary btn-sm" href="${n.download_url}" style="text-decoration:none;">Download .ipynb</a>
-      </div>
-    `).join('');
-  } catch (e) {}
-}
-
-/* ==================== BOOT ==================== */
-async function boot() {
-  renderFormatGrid();
-  syncState();
-  updateServeSnippets();
-  try {
-    const res = await fetch('/api/system');
-    const sys = await res.json();
-    document.getElementById('verPill').textContent = 'v' + sys.version;
-    const cap = sys.local_capabilities || {};
-    document.getElementById('rtDevice').textContent = cap.device_name || 'Local Runtime';
-    document.getElementById('rtMeta').textContent = `PyTorch: ${cap.has_torch ? 'Yes' : 'No'} · CUDA: ${cap.has_cuda ? 'Yes' : 'No'} · BF16: ${cap.bf16_supported ? 'Yes' : 'No'}`;
-  } catch (e) {}
-  openFile('recipes/01_balanced_compression.yaml');
-}
-boot();
-</script>
+<script src="/static/app.js"></script>
 </body>
 </html>

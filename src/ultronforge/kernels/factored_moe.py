@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from ultronforge.kernels.cuda_ext import fused_sparse_and_base3_gemv
 from ultronforge.kernels.triton_base3 import base3_packed_gemv
 
 
@@ -63,15 +64,20 @@ def factored_single_proj(
     xvc = F.linear(xv_e, c_e)  # (t_e, r_u)
     y = y_mean_e + F.linear(xvc, shared_u.to(dt))  # (t_e, M)
 
-    # 2. Zero-Materialization Sparse FP16 Outliers
-    if oidx.numel() > 0:
-        y = y + _sparse_outlier_gemv(x_e, oidx, oval, out_features, in_features)
-
-    # 3. Optional Fused Base-3 Hadamard Ternary Residual (Triton on CUDA, fallback on CPU)
-    if planes_packed and x_rot_e is not None:
-        y = y + base3_packed_gemv(x_rot_e, planes_packed, planes_scale or [], out_features, group_size, lut=lut)
-
-    return y
+    # 2 & 3. 3-Tier Fused Sparse FP16 Outliers + Base-3 Hadamard Ternary Residual (CUDA C++ -> Triton -> PyTorch)
+    return fused_sparse_and_base3_gemv(
+        y,
+        x_e,
+        oidx=oidx,
+        oval=oval,
+        out_features=out_features,
+        in_features=in_features,
+        x_rot=x_rot_e,
+        planes_packed=planes_packed,
+        planes_scale=planes_scale,
+        group_size=group_size,
+        lut=lut,
+    )
 
 
 def factored_moe_experts_forward(

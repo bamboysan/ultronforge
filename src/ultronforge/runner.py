@@ -106,6 +106,8 @@ def run_compression_pipeline(
     *,
     hf_token: Optional[str] = None,
     hessian_file: Optional[str | Path] = None,
+    auto_hessian_calib: bool = False,
+    hessian_samples: int = 16,
 ) -> dict[str, Any]:
     """Execute the strict 1-Input -> 1-Output high-fidelity compression & HF publishing pipeline."""
     os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
@@ -225,6 +227,16 @@ def run_compression_pipeline(
 
             act_hessians = load_activation_hessian(hessian_file)
             print(f"[ULTRON-X] Loaded Activation Hessian calibration ({len(act_hessians)} layers) -> {hessian_file}", flush=True)
+        elif auto_hessian_calib:
+            from ultronforge.compress.hessian_calib import auto_calibrate_hessian_for_checkpoint
+
+            calib_target = source_dir if source_dir is not None else repo_id
+            act_hessians = auto_calibrate_hessian_for_checkpoint(
+                calib_target,
+                save_path=active_root / "activation_hessian.safetensors",
+                max_samples=hessian_samples,
+                trust_remote_code=trust_rc,
+            )
 
         print(f"[ULTRON-X] Starting Zero-Blob Shard-by-Shard {target_fmt} HSR-Codec on {device.upper()}...", flush=True)
         produced_artifact = stream_compress_hf_to_ultron_x(
@@ -589,6 +601,8 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser.add_argument("--push-to-hub", type=str, default=None, help="Hugging Face target repo_id ('username/repo-name').")
     parser.add_argument("--private", action="store_true", help="Create private Hugging Face repository.")
     parser.add_argument("--hessian-file", type=str, default=None, help="Optional pre-calibrated activation Hessian .safetensors file for ULTRON-X.")
+    parser.add_argument("--auto-hessian-calib", action="store_true", help="Automatically run 1-pass activation Hessian calibration before ULTRON-X compression.")
+    parser.add_argument("--hessian-samples", type=int, default=16, help="Calibration sample count for --auto-hessian-calib.")
     parser.add_argument("--trust-remote-code", action="store_true", help="Explicit opt-in for custom repo Python code.")
     args = parser.parse_args(argv)
 
@@ -608,7 +622,12 @@ def main(argv: Optional[list[str]] = None) -> None:
     else:
         parser.error("Provide either --recipe <file.yaml> or --input <model_url_or_ollama>.")
 
-    run_compression_pipeline(recipe, hessian_file=args.hessian_file)
+    run_compression_pipeline(
+        recipe,
+        hessian_file=args.hessian_file,
+        auto_hessian_calib=args.auto_hessian_calib,
+        hessian_samples=args.hessian_samples,
+    )
 
 
 if __name__ == "__main__":

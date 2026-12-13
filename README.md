@@ -4,11 +4,11 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0A0A0A?style=for-the-badge" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Version-1.0.0-18181B?style=for-the-badge" alt="Version 1.0.0" />
+  <img src="https://img.shields.io/badge/Version-1.1.0-18181B?style=for-the-badge" alt="Version 1.1.0" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-27272A?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/PyTorch-2.2%2B-18181B?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
   <img src="https://img.shields.io/badge/OpenAI_%26_vLLM-Compatible-0A0A0A?style=for-the-badge" alt="OpenAI and vLLM Compatible" />
-  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-45%2F45_Passing-18181B?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
+  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-49%2F49_Passing-18181B?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
 </p>
 
 <p align="center">
@@ -42,7 +42,7 @@ flowchart LR
 
 ### 1. ULTRON-X v4.0 HSR-Codec *(Hybrid Spectral-Residual Codec)*
 - **Adaptive Energy-Guarded Fidelity Floor (`v0.6.0`):** Probes every MoE layer in milliseconds before packing. Correlated low-rank layers compress **~20x** with 0 residual planes, while high-rank specialized layers automatically escalate to a 1-plane Hadamard Base-3 residual so **no layer ever drops below the cosine fidelity floor ($\ge 0.90$)**.
-- **Zero-Materialization Factored MoE GEMV + Fused Triton Base-3 Kernel (`v0.7.0`):** Computes shared $x W_{\text{mean}}^T$, $x V^T$, and $x H$ **once per layer** across all active experts and runs tiny $(r_u \times r_v)$ core GEMVs + 1% sparse COO scatter-add + register-level Triton Base-3 LUT decoding—delivering a measured **~7.9x decode speedup** over full-matrix reconstruction with exact equivalence ($< 10^{-5}$ error).
+- **3-Tier Fused Kernel Engine (Native CUDA C++ -> Triton -> PyTorch Factored, `v1.1.0`):** Computes shared $x W_{\text{mean}}^T$, $x V^T$, and $x H$ **once per layer** across all active experts and dispatches through our JIT-compiled native CUDA C++ fused kernel (`ultron_x_fused.cu` — warp-reduced register-level Base-3 + atomicAdd COO sparse FP16 outliers) -> Fused Triton Base-3 -> Zero-Materialization PyTorch fallback (**7.93x decode speedup**, $< 10^{-5}$ error).
 - **OCP Microscaling `MXFP4` & `NVFP4` On-the-Fly Dequantizer (`v0.7.0`):** Natively ingests modern 4-bit Microscaling (`E2M1` + `UE8M0` / `FP8 E4M3`) checkpoints in both flat and blocked 4D layouts alongside `BF16`, `FP16`, `FP32`, and `Block-FP8`.
 - **Universal 2D Separated-Expert `DeltaMoE` Streaming (`v0.8.0`):** Automatically detects and cross-shard stacks separated 2D MoE experts (**Mixtral, DeepSeek-V3/R1, Qwen3-MoE, Kimi K2.5**) into shared-subspace `ultron_x_deltamoE_2d` banks—running Zero-Materialization Factored GEMV through lightweight `UltronXDeltaMoELinear` drop-ins with zero duplicated shared bases.
 - **Zipfian Hot-Expert LRU Cache + Async CUDA Stream Lookahead Prefetcher (`v0.8.0`):** Pins shared $(W_{\text{mean}}, U, V)$ bases in GPU VRAM while caching only the hot Zipfian subset of expert cores in VRAM (`expert_cache_fraction`) and asynchronously DMA-prefetching Layer $L+1$ experts from pinned host RAM via `LookaheadExpertPredictor`.
@@ -86,7 +86,7 @@ Measured head-to-head in live PyTorch across three frontier topologies (`ultronf
 
 ### 4. Production Infrastructure Features
 - **Crash-Safe DiskGuard & External Volume Spillover:** Automatically inspects exact checkpoint byte size prior to downloading, purges ephemeral blobs after every shard, isolates staging per format (`publish_staging_<format>`), and supports mounted external cloud/network volumes for massive GGUF conversions.
-- **Commercial-Grade Studio Web UI:** Sleek dark obsidian workbench (`ultronforge studio`) with live model architecture introspection, visual format selector, ULTRON-X Research Lab charts, YAML/Model-Card IDE, and sandboxed CLI console.
+- **Editorial White & Black Modular Studio Web UI (`v1.1.0`):** Modularized pure-white + obsidian-black workbench (`styles.css` + `app.js` + `index.html`) featuring live model architecture introspection, visual format selector, ULTRON-X Research Lab & 3-Architecture Benchmark Arena, **Built-In Model Chat Playground**, **Live WebSocket CLI Job Streaming** (`/ws/jobs/{id}`), and YAML/Model-Card IDE.
 - **Built-in OpenAI & Ollama-Compatible API Server + Public HTTPS Tunnel:** Serve **ULTRON-X**, **GGUF** (`llama-server`), or **Hugging Face** checkpoints via `/v1/chat/completions` (SSE streaming), `/v1/models`, `/api/chat`, and `/api/tags`—with one-click zero-signup Cloudflare Quick Tunneling (`--tunnel`).
 
 ---
@@ -130,10 +130,11 @@ ultronforge bench --model ./publish_staging_ultron_x_sub10gb --reference ./sourc
 # Run live head-to-head mathematical proof (ULTRON-X vs INT4, INT2, BitNet 1.58, ASVD)
 ultronforge prove
 
-# Compress 1-to-1 and publish directly to Hugging Face Hub (ULTRON-X, GGUF, or FP8)
+# Compress 1-to-1 with optional 1-pass Auto-Hessian calibration and publish directly to Hugging Face Hub
 python -m ultronforge.runner \
   --input "https://huggingface.co/org/model-name" \
   --format ULTRON_X_SUB10GB \
+  --auto-hessian-calib \
   --storage auto \
   --push-to-hub "username/my-compressed-model"
 

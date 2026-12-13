@@ -1,0 +1,181 @@
+"""UltronForge v1.1.0 Architectural Overhaul Tests (#1 #2 #3 #4):
+#1 Real standalone `ultron_x_loader_standalone.py` module (zero string literal duplication)
+#2 One-click crash-safe `auto_calibrate_hessian_for_checkpoint` (streaming + resume)
+#3 Native CUDA C++ `ultron_x_fused.cu` kernel source + 3-tier `fused_sparse_and_base3_gemv` equivalence
+#4 Modular Studio UI (`styles.css` + `app.js` + slim `index.html`), WebSocket live jobs & Chat Playground proxy
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+torch = pytest.importorskip("torch")
+import torch.nn.functional as F
+from safetensors.torch import save_file
+
+
+def test_overhaul_1_standalone_loader_real_module_and_copy(tmp_path: Path) -> None:
+    import ultronforge.compress.ultron_x_loader_standalone as standalone_mod
+    from ultronforge.compress.ultron_x_runtime import STANDALONE_LOADER_PATH, write_ultron_x_hf_loader
+
+    assert STANDALONE_LOADER_PATH.exists()
+    for sym in (
+        "UltronXLinear",
+        "UltronXShardedNgramEmbedding",
+        "UltronXFusedMoEExperts",
+        "UltronXDeltaMoESharedBank",
+        "UltronXDeltaMoELinear",
+        "unpack_ultron_x_state_dict",
+        "load_ultron_x_model",
+    ):
+        assert hasattr(standalone_mod, sym), f"Missing symbol {sym} in standalone module"
+
+    out = write_ultron_x_hf_loader(tmp_path)
+    assert out.exists()
+    assert out.read_bytes() == STANDALONE_LOADER_PATH.read_bytes()
+
+
+def test_overhaul_2_auto_hessian_calib_streaming_and_resume(tmp_path: Path) -> None:
+    from ultronforge.compress.hessian_calib import auto_calibrate_hessian_for_checkpoint
+
+    torch.manual_seed(17)
+    ckpt = tmp_path / "giant_ckpt"
+    ckpt.mkdir()
+    emb = torch.randn((512, 128), dtype=torch.bfloat16) * 0.1
+    emb[:, 0] *= 20.0  # Strong channel-0 outlier energy
+    save_file(
+        {
+            "model.embed_tokens.weight": emb,
+            "model.layers.0.mlp.gate_proj.weight": torch.randn((256, 128), dtype=torch.bfloat16) * 0.05,
+            "model.layers.0.mlp.experts.gate_up_proj": torch.randn((8, 128, 128), dtype=torch.bfloat16) * 0.05,
+        },
+        str(ckpt / "model.safetensors"),
+    )
+
+    h_path = tmp_path / "activation_hessian.safetensors"
+    # Force out-of-core streaming path (`max_full_load_gb=-1.0`)
+    hess = auto_calibrate_hessian_for_checkpoint(ckpt, save_path=h_path, max_full_load_gb=-1.0)
+    assert h_path.exists()
+    assert "model.layers.0.mlp.gate_proj.weight" in hess
+    assert "model.layers.0.mlp.experts.gate_up_proj" in hess
+    h_vec = hess["model.layers.0.mlp.gate_proj.weight"]
+    assert float(h_vec[0].item()) > float(h_vec.median().item()) * 100.0
+
+    # Second call reuses cached file immediately
+    hess_cached = auto_calibrate_hessian_for_checkpoint(ckpt, save_path=h_path, max_full_load_gb=-1.0)
+    assert torch.allclose(hess_cached["model.layers.0.mlp.gate_proj.weight"], h_vec)
+
+
+def test_overhaul_3_native_cuda_cpp_source_and_3tier_fused_gemv() -> None:
+    from ultronforge.compress.ultron_x_runtime import (
+        _block_hadamard_runtime,
+        _build_base3_lut_runtime,
+        _unpack_ternary_planes_runtime,
+    )
+    from ultronforge.compress.ultron_x_stream_pt import _compress_2d_dense_pt
+    from ultronforge.kernels.cuda_ext import (
+        CUDA_SRC_PATH,
+        fused_sparse_and_base3_gemv,
+        get_kernel_backend_status,
+    )
+
+    assert CUDA_SRC_PATH.exists()
+    cu_src = CUDA_SRC_PATH.read_text(encoding="utf-8")
+    assert "ultron_x_base3_gemv_kernel" in cu_src
+    assert "ultron_x_sparse_outlier_add_kernel" in cu_src
+    assert "PYBIND11_MODULE" in cu_src
+
+    status = get_kernel_backend_status()
+    assert status["cuda_source_exists"] is True
+    assert status["pytorch_factored_ready"] is True
+    assert status["active_tier"] in ("cuda_cpp_ext", "triton_base3", "pytorch_factored")
+
+    # Verify exact mathematical equivalence of 3-tier fused_sparse_and_base3_gemv
+    torch.manual_seed(33)
+    m, n = 128, 256
+    w = torch.randn((m, n), dtype=torch.float32) * 0.05
+    packed, meta = _compress_2d_dense_pt(
+        w, core_rank_ratio=0.08, salient_fraction=0.015, num_planes=1, group_size=64, device="cpu"
+    )
+    lut = _build_base3_lut_runtime(torch.device("cpu"))
+    x = torch.randn((4, n), dtype=torch.float32)
+    x_rot = _block_hadamard_runtime(x, max_block=meta["hadamard_block"])
+    y_base = torch.randn((4, m), dtype=torch.float32) * 0.2
+
+    y_fused = fused_sparse_and_base3_gemv(
+        y_base,
+        x,
+        oidx=packed["outlier_idx"],
+        oval=packed["outlier_val"],
+        out_features=m,
+        in_features=n,
+        x_rot=x_rot,
+        planes_packed=[packed["plane0_packed"]],
+        planes_scale=[packed["plane0_scale"]],
+        group_size=meta["group_size"],
+        lut=lut,
+    )
+
+    # Explicit dense reference
+    t_mat = _unpack_ternary_planes_runtime([packed["plane0_packed"]], [packed["plane0_scale"]], (m, n), meta["group_size"], lut)
+    s_mat = torch.zeros(m * n, dtype=torch.float32)
+    s_mat.index_add_(0, packed["outlier_idx"].long(), packed["outlier_val"].float())
+    s_mat = s_mat.reshape(m, n)
+    y_ref = y_base + F.linear(x, s_mat) + F.linear(x_rot, t_mat)
+    assert (y_fused - y_ref).abs().max().item() < 1e-4
+
+
+def test_overhaul_4_modular_studio_assets_websocket_jobs_and_chat_proxy() -> None:
+    from fastapi.testclient import TestClient
+
+    from ultronforge.web.app import STATIC_DIR, app as studio_app
+
+    client = TestClient(studio_app)
+
+    # 1. Modularized frontend assets exist with zero inline <style> and slim index.html (<500 lines vs old 1,228!)
+    idx_text = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    assert len(idx_text.splitlines()) < 500
+    assert "<style>" not in idx_text
+    assert client.get("/static/styles.css").status_code == 200
+    assert client.get("/static/app.js").status_code == 200
+
+    html = client.get("/").text
+    assert "/static/styles.css" in html
+    assert "/static/app.js" in html
+    assert "Chat Playground" in html
+
+    # 2. System API exposes fused kernel tier
+    sys_info = client.get("/api/system").json()
+    assert "kernel_backend" in sys_info
+    assert "active_tier" in sys_info["kernel_backend"]
+
+    # 3. Live WebSocket job streaming (`ultronforge info`) + security guard
+    assert client.post("/api/jobs/start", json={"command": "info; whoami"}).status_code == 403
+    assert client.post("/api/jobs/start", json={"command": "rm -rf /"}).status_code == 403
+
+    r_start = client.post("/api/jobs/start", json={"command": "info"})
+    assert r_start.status_code == 200
+    job = r_start.json()
+    assert job["ws_url"].startswith("/ws/jobs/")
+
+    logs: list[str] = []
+    done_evt = None
+    with client.websocket_connect(job["ws_url"]) as ws:
+        while True:
+            msg = ws.receive_json()
+            if msg["type"] == "log":
+                logs.append(msg["line"])
+            elif msg["type"] == "done":
+                done_evt = msg
+                break
+    assert done_evt is not None and done_evt["exit_code"] == 0
+    assert any("UltronForge" in ln for ln in logs)
+
+    # 4. Chat proxy URL scheme validation
+    r_bad = client.post(
+        "/api/chat/proxy",
+        json={"base_url": "file:///etc/passwd", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert r_bad.status_code == 400

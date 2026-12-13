@@ -6,7 +6,7 @@
     </linearGradient>
   </defs>
   <rect x="1.5" y="1.5" width="1137" height="393" rx="18" fill="url(#bg)" stroke="#0A0A0A" stroke-width="1.5"/>
-  <text x="28" y="34" font-family="Inter, Segoe UI, sans-serif" font-size="18" font-weight="900" letter-spacing="-0.4" fill="#0A0A0A">ULTRONFORGE v1.0.0 — 3-ARCHITECTURE PARETO BENCHMARK ARENA</text>
+  <text x="28" y="34" font-family="Inter, Segoe UI, sans-serif" font-size="18" font-weight="900" letter-spacing="-0.4" fill="#0A0A0A">ULTRONFORGE v1.1.0 — 3-ARCHITECTURE PARETO BENCHMARK ARENA</text>
   <text x="28" y="54" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5" fill="#52525B">Measured PyTorch Next-Token Top-1 Agreement (% ↑) vs Effective Bits-Per-Weight (BPW ↓) · Smaller &amp; Higher = Better</text>
   <rect x="28" y="72" width="344" height="258" rx="12" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.2"/>
   <text x="42" y="96" font-family="Inter, Segoe UI, sans-serif" font-size="13" font-weight="800" fill="#0A0A0A">Dense Transformer (SwiGLU)</text>

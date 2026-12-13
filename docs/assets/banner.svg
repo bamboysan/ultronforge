@@ -38,7 +38,7 @@
   <!-- Primary Stark Obsidian Wordmark + Inverted Version Badge -->
   <text x="246" y="146" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="56" font-weight="900" letter-spacing="-2" fill="#0A0A0A">ULTRONFORGE</text>
   <rect x="698" y="108" width="76" height="28" rx="6" fill="#0A0A0A"/>
-  <text x="736" y="126.5" text-anchor="middle" font-family="JetBrains Mono, Consolas, monospace" font-size="13" font-weight="700" fill="#FFFFFF">v1.0.0</text>
+  <text x="736" y="126.5" text-anchor="middle" font-family="JetBrains Mono, Consolas, monospace" font-size="13" font-weight="700" fill="#FFFFFF">v1.1.0</text>
 
   <!-- Crisp Subtitle (fits comfortably within x=248..930 with zero overlap) -->
   <text x="248" y="182" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="18" font-weight="500" fill="#27272A">
