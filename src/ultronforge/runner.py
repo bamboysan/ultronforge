@@ -327,7 +327,7 @@ def run_compression_pipeline(
                     ignore_patterns=["*.safetensors", "*.gguf", "*.bin", "*.pt", "*.pth"],
                 )
                 for f in meta_tmp.iterdir():
-                    if f.is_file():
+                    if f.is_file() and f.name != "model.safetensors.index.json":
                         shutil.copy2(f, staging_dir / f.name)
                 shutil.rmtree(meta_tmp, ignore_errors=True)
                 shards = sorted(set(weight_index["weight_map"].values())) if weight_index else ["model.safetensors"]

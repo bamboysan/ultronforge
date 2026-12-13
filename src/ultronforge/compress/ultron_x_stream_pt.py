@@ -518,7 +518,7 @@ def stream_compress_hf_to_ultron_x(
             ignore_patterns=["*.safetensors", "*.gguf", "*.bin", "*.pt", "*.pth"],
         )
         for f in meta_tmp.iterdir():
-            if f.is_file():
+            if f.is_file() and f.name != "model.safetensors.index.json":
                 shutil.copy2(f, staging_dir / f.name)
         shutil.rmtree(meta_tmp, ignore_errors=True)
         if weight_index is not None:

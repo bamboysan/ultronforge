@@ -247,6 +247,11 @@ def test_concrete_pretrained_model_without_from_config_loads_cleanly(tmp_path: P
     ckpt.mkdir()
     emb_w = torch.randn(16, 8, dtype=torch.bfloat16)
     save_file({"embed_tokens.weight": emb_w}, str(ckpt / "model.safetensors"))
+    # Deliberately write a STALE raw HF index.json missing the actual keys to verify self-healing rescan!
+    (ckpt / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"wrong.stale.key": "model.safetensors"}}),
+        encoding="utf-8",
+    )
     (ckpt / "ultron_x_manifest.json").write_text(
         json.dumps({"embed_tokens.weight": {"codec": "bf16_protected", "shape": [16, 8]}}),
         encoding="utf-8",

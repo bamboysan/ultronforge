@@ -353,6 +353,8 @@ class UltronXFusedMoEExperts(nn.Module):
     ) -> None:
         super().__init__()
         self.num_experts = int(num_experts)
+        self.hidden_dim = int(gu_pack["meta"]["shape"][2])
+        self.intermediate_dim = int(dn_pack["meta"]["shape"][2])
         self.act_fn = act_fn
         self._lut = lut
         self._meta = {"gu": gu_pack["meta"], "dn": dn_pack["meta"]}
@@ -686,17 +688,28 @@ class UltronXDeltaMoELinear(nn.Module):
 # Full State-Dict Unpacker (for small models / export)
 # ---------------------------------------------------------------------------
 
+def _scan_safetensors_headers(ckpt_dir: Path) -> dict[str, Path]:
+    wmap: dict[str, Path] = {}
+    for sf in sorted(ckpt_dir.glob("*.safetensors")):
+        with safe_open(str(sf), framework="pt", device="cpu") as f:
+            for k in f.keys():
+                wmap[k] = sf
+    return wmap
+
+
 def _index_weight_files(ckpt_dir: Path) -> dict[str, Path]:
     idx_path = ckpt_dir / "model.safetensors.index.json"
     wmap: dict[str, Path] = {}
     if idx_path.exists():
-        for k, sf in json.loads(idx_path.read_text(encoding="utf-8"))["weight_map"].items():
-            wmap[k] = ckpt_dir / sf
-    else:
-        for sf in sorted(ckpt_dir.glob("*.safetensors")):
-            with safe_open(str(sf), framework="pt", device="cpu") as f:
-                for k in f.keys():
-                    wmap[k] = sf
+        try:
+            for k, sf in json.loads(idx_path.read_text(encoding="utf-8"))["weight_map"].items():
+                wmap[k] = ckpt_dir / sf
+        except Exception:
+            wmap = {}
+    # Self-heal stale/raw HF index.json (e.g. when a checkpoint folder has raw keys instead of `.ux_` keys)
+    is_ultron = (ckpt_dir / "ultron_x_manifest.json").exists()
+    if not wmap or (is_ultron and not any(".ux_" in k for k in wmap)):
+        wmap = _scan_safetensors_headers(ckpt_dir)
     return wmap
 
 
@@ -919,8 +932,18 @@ def load_ultron_x_model(
 
     with ExitStack() as stack:
         _handles: dict[tuple[Path, str], Any] = {}
+        _rescanned = {"done": False}
 
         def load_tensor(k: str, target_dev: torch.device) -> torch.Tensor:
+            if k not in wmap and not _rescanned["done"]:
+                print("[ULTRON-X Self-Heal] Re-indexing .safetensors shard headers on disk (stale index.json detected)...", flush=True)
+                wmap.update(_scan_safetensors_headers(ckpt_dir))
+                _rescanned["done"] = True
+            if k not in wmap:
+                raise KeyError(
+                    f"Compressed tensor '{k}' not found in any .safetensors shard inside '{ckpt_dir}'. "
+                    "If loading from a partial Drive folder, pass the Hugging Face Repo URL instead."
+                )
             sf_path = wmap[k]
             hkey = (sf_path, str(target_dev))
             if hkey not in _handles:
