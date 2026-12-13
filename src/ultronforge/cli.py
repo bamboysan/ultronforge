@@ -216,6 +216,83 @@ def prove(seed: int = typer.Option(42, help="Random seed for reproducible numeri
 
 
 @app.command()
+def bench(
+    model: Optional[str] = typer.Option(
+        None,
+        "--model",
+        "-m",
+        help="Optional local ULTRON-X dir, HF Repo ID, or OpenAI HTTP URL to benchmark live. Omit to run the 3-Architecture Frontier Arena.",
+    ),
+    reference: Optional[str] = typer.Option(
+        None,
+        "--reference",
+        "-r",
+        help="Optional full-precision reference model for exact Logit KL-Divergence & Top-1 Agreement.",
+    ),
+    arena: bool = typer.Option(
+        False,
+        "--arena",
+        help="Run the reproducible 3-Architecture Frontier Stress Arena (Dense, 2D MoE, 3D MoE+PLE).",
+    ),
+    seed: int = typer.Option(42, "--seed", help="Random seed for reproducible arena execution."),
+    output: Path = typer.Option(Path("runs/bench_arena"), "-o", "--output", help="Output directory for JSON/MD/SVG benchmark artifacts."),
+    max_new_tokens: int = typer.Option(96, "--max-new-tokens", help="Max generated tokens per GSM8K/reasoning item in live mode."),
+    trust_remote_code: bool = typer.Option(False, "--trust-remote-code", help="Explicit opt-in for custom repo Python code."),
+) -> None:
+    """Run UltronForge Public Benchmark Arena (3-Architecture Pareto Suite OR Live Model/API Benchmark)."""
+    from ultronforge.eval.arena import benchmark_live_model, run_three_architecture_arena
+
+    if model and not arena:
+        console.print(f"[bold cyan]Benchmarking live target:[/bold cyan] {model}")
+        res = benchmark_live_model(
+            model,
+            reference_target=reference,
+            max_new_tokens=max_new_tokens,
+            trust_remote_code=trust_remote_code,
+            output_dir=output,
+        )
+        console.print_json(json.dumps(res, indent=2))
+        console.print(f"Saved report -> [green]{output / 'live_bench_report.json'}[/green]")
+        return
+
+    console.print(f"[bold cyan]Running UltronForge v{__version__} 3-Architecture Benchmark Arena (seed={seed})...[/bold cyan]")
+    report = run_three_architecture_arena(seed=seed, output_dir=output)
+
+    arch_titles = {
+        "dense_swiglu": "1. Frontier Dense Transformer (SwiGLU)",
+        "moe_2d_separated": "2. 2D Separated-Expert MoE (16E top-2)",
+        "moe_3d_fused_ple": "3. 3D Fused MoE + PLE N-Gram Hybrid (32E top-4)",
+    }
+    for key, title in arch_titles.items():
+        tbl = Table(title=title)
+        tbl.add_column("Method", style="cyan", no_wrap=True)
+        tbl.add_column("Eff. BPW", justify="right")
+        tbl.add_column("Ratio", justify="right", style="magenta")
+        tbl.add_column("PPL", justify="right")
+        tbl.add_column("Logit KL ↓", justify="right", style="yellow")
+        tbl.add_column("Top-1 ↑", justify="right", style="bold green")
+        tbl.add_column("Pareto", justify="center")
+        for r in report["architectures"][key]:
+            tbl.add_row(
+                f"[bold]{r['method']}[/bold]" if r["method"].startswith("ULTRON_X") else r["method"],
+                f"{r['effective_bpw']:.2f}",
+                f"{r['ratio_vs_bf16']:.2f}x",
+                f"{r['ppl']:.2f}",
+                f"{r['kl_div']:.5f}",
+                f"{r['top1_agree_pct']:.1f}%",
+                "[bold green]YES[/bold green]" if r.get("is_pareto") else "[dim]-[/dim]",
+            )
+        console.print(tbl)
+
+    console.print(
+        f"[bold green]Arena Complete in {report['elapsed_seconds']}s![/bold green]\n"
+        f"  JSON     -> [cyan]{output / 'arena_report.json'}[/cyan]\n"
+        f"  Markdown -> [cyan]{output / 'arena_report.md'}[/cyan]\n"
+        f"  SVG Chart-> [cyan]{output / 'arena_pareto.svg'}[/cyan]"
+    )
+
+
+@app.command()
 def verify(
     original_dir: Path = typer.Argument(..., exists=True, help="Original full-precision checkpoint directory."),
     compressed_dir: Path = typer.Argument(..., exists=True, help="ULTRON-X compressed checkpoint directory."),

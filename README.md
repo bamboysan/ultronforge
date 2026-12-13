@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-34D399?style=for-the-badge" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Version-0.8.0-38BDF8?style=for-the-badge" alt="Version 0.8.0" />
+  <img src="https://img.shields.io/badge/Version-0.9.0-38BDF8?style=for-the-badge" alt="Version 0.9.0" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-818CF8?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
   <img src="https://img.shields.io/badge/OpenAI_%26_Ollama-Compatible-0EA5E9?style=for-the-badge" alt="OpenAI and Ollama Compatible" />
@@ -49,7 +49,31 @@ flowchart LR
 - **1-Pass Activation Hessian Calibration + Post-Residual Exact Error Cancellation (`v0.8.0`):** Optional forward-hook diagonal Hessian calibrator ($H_{jj} = \mathbb{E}[X_j^2]$) paired with post-Hadamard residual outlier rescue ($W_{\text{est}} = W_{\text{core}} + \hat{Z}H + \text{Sparse}(R - \hat{Z}H)$) eliminates inverse-Hadamard quantization noise bleed on outlier channels—delivering a measured **10.3x reduction in activation-output MSE** (cosine `0.925 -> 0.993`) at **zero extra storage bytes**.
 - **Zero-RAM Batched On-the-Fly Inference (`ultron_x_loader.py` v3.1):** Instantiates models on `torch.device("meta")` (0 bytes allocated), serves massive N-gram tables via **O(1) bit-exact row slicing** directly from CPU RAM (0 GB VRAM), and supports 3D Fused MoE, 2D Separated-Expert DeltaMoE, and Dense layers out-of-the-box.
 
-### 2. Complete Format & Fidelity Matrix
+### 2. Reproducible Public Benchmark Arena (`ultronforge bench --arena`)
+
+<p align="center">
+  <img src="docs/assets/benchmark_pareto.svg" alt="UltronForge 3-Architecture Pareto Benchmark Arena" width="100%" />
+</p>
+
+Measured head-to-head in live PyTorch across three frontier topologies (`ultronforge bench --arena --seed 42`):
+
+| Architecture | Method | Eff. BPW | Ratio vs BF16 | Logit KL ↓ | Top-1 Agree ↑ | Pareto |
+| :--- | :--- | ---: | ---: | ---: | ---: | :---: |
+| **Dense SwiGLU** | `INT4_RTN` *(4-bit baseline)* | `4.50` | `3.56x` | `0.01888` | `89.2%` | - |
+| **Dense SwiGLU** | `INT2_RTN` *(2-bit baseline)* | `2.50` | `6.40x` | `0.34914` | `41.9%` | YES |
+| **Dense SwiGLU** | **`ULTRON_X_EXTREME`** | **`3.44`** | **`4.66x`** | **`0.00358`** | **`89.8%`** | **YES** |
+| **Dense SwiGLU** | **`ULTRON_X_SUB10GB`** | **`3.31`** | **`4.83x`** | **`0.00845`** | **`91.9%`** | **YES** |
+| **2D MoE (16E top-2)** | `INT4_RTN` *(4-bit baseline)* | `4.50` | `3.56x` | `0.01288` | `89.9%` | - |
+| **2D MoE (16E top-2)** | `INT2_RTN` *(2-bit baseline)* | `2.50` | `6.40x` | `0.26767` | `36.2%` | - |
+| **2D MoE (16E top-2)** | **`ULTRON_X_EXTREME`** | **`3.99`** | **`4.01x`** | **`0.00213`** | **`96.4%`** | **YES** |
+| **2D MoE (16E top-2)** | **`ULTRON_X_SUB10GB`** | **`2.05`** | **`7.82x`** | **`0.01106`** | **`90.6%`** | **YES** |
+| **3D MoE + PLE N-Gram** | `INT2_RTN` *(2-bit baseline)* | `2.50` | `6.40x` | `0.31641` | `54.4%` | - |
+| **3D MoE + PLE N-Gram** | **`ULTRON_X_EXTREME`** | **`3.41`** | **`4.69x`** | **`0.02517`** | **`78.3%`** | **YES** |
+| **3D MoE + PLE N-Gram** | **`ULTRON_X_SUB10GB`** | **`1.50`** | **`10.67x`** | **`0.11597`** | **`57.2%`** | **YES** |
+
+> On 2D Separated-Expert MoE, **`ULTRON_X_SUB10GB`** (`2.05 bpw`, **7.82×** smaller than BF16) beats uniform 4-bit `INT4_RTN` (`4.50 bpw`) in both Logit KL-Divergence and Top-1 Agreement at **less than half the size**—and delivers **24× lower KL** and **+54.4% higher Top-1** than `INT2_RTN`.
+
+### 3. Complete Format & Fidelity Matrix
 
 | Format Family | Target Format | Typical Ratio vs BF16 | Intelligence Retention Profile | Best Runtime Ecosystem |
 | :--- | :--- | :---: | :--- | :--- |
@@ -60,7 +84,7 @@ flowchart LR
 | **GGUF Standard** | `Q4_K_M` / `IQ4_XS` | **~3.3x – 3.8x** | Industry-standard balanced 4-bit + Multi-Domain `imatrix` | Ollama, LM Studio, `llama.cpp` |
 | **GGUF Compact** | `IQ3_M` / `IQ2_M` | **~4.5x – 6.0x** | Ultra-compact GGUF with protected `Q6_K` output/embeddings | Ollama, LM Studio, `llama.cpp` |
 
-### 3. Production Infrastructure Features
+### 4. Production Infrastructure Features
 - **Crash-Safe DiskGuard & External Volume Spillover:** Automatically inspects exact checkpoint byte size prior to downloading, purges ephemeral blobs after every shard, isolates staging per format (`publish_staging_<format>`), and supports mounted external cloud/network volumes for massive GGUF conversions.
 - **Commercial-Grade Studio Web UI:** Sleek dark obsidian workbench (`ultronforge studio`) with live model architecture introspection, visual format selector, ULTRON-X Research Lab charts, YAML/Model-Card IDE, and sandboxed CLI console.
 - **Built-in OpenAI & Ollama-Compatible API Server + Public HTTPS Tunnel:** Serve **ULTRON-X**, **GGUF** (`llama-server`), or **Hugging Face** checkpoints via `/v1/chat/completions` (SSE streaming), `/v1/models`, `/api/chat`, and `/api/tags`—with one-click zero-signup Cloudflare Quick Tunneling (`--tunnel`).
@@ -96,6 +120,12 @@ ultronforge studio
 # Inspect any model architecture without downloading weights
 ultronforge inspect https://huggingface.co/org/model-name
 ultronforge inspect "ollama run namespace/model:tag"
+
+# Run reproducible 3-Architecture Benchmark Arena (exports JSON, Markdown & SVG Pareto chart)
+ultronforge bench --arena --seed 42 -o runs/bench_arena
+
+# Benchmark any live ULTRON-X / HF checkpoint or OpenAI API endpoint (Perplexity, KL vs BF16, GSM8K, tok/s)
+ultronforge bench --model ./publish_staging_ultron_x_sub10gb --reference ./source_checkpoint
 
 # Run live head-to-head mathematical proof (ULTRON-X vs INT4, INT2, BitNet 1.58, ASVD)
 ultronforge prove

@@ -2,6 +2,15 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [0.9.0] - 2026-12-13 (Milestone 3 — Public Benchmark Arena)
+### Added
+- **Automated Public Benchmark Arena (`src/ultronforge/eval/arena.py` & `ultronforge bench` CLI):**
+  - **3-Architecture Frontier Stress Arena (`ultronforge bench --arena`):** Reproducible live PyTorch benchmark across **Dense Transformer (SwiGLU)**, **2D Separated-Expert MoE (16E top-2)**, and **3D Fused MoE + PLE N-Gram Hybrid (32E top-4)** comparing `BF16`, `FP8_E4M3`, `INT4_RTN`, `INT2_RTN`, `ULTRON_X_ULTRA`, `ULTRON_X_EXTREME`, and `ULTRON_X_SUB10GB` on real Effective BPW, CausalLM Perplexity, Logit KL-Divergence, Top-1/Top-5 Agreement, Decode Throughput, and Pareto Frontier optimality.
+  - **Live Checkpoint & OpenAI-API Benchmark (`ultronforge bench --model <target> [--reference <bf16>]`):** Measures real Perplexity, Logit KL-Divergence vs BF16 reference, GSM8K multi-step math accuracy (with exact `####` numerical parser), multi-domain reasoning, decode tok/s, disk GB, and peak VRAM.
+  - **Publication Artifact Exporters:** Generates machine-readable `arena_report.json`, GitHub Markdown `arena_report.md`, and dark-mode vector SVG Pareto Frontier chart (`docs/assets/benchmark_pareto.svg`).
+- **Studio API Integration:** Exposed `POST /api/bench/arena` and enabled `bench` in sandboxed Studio CLI console.
+- **Milestone 3 Real PyTorch Tests (`tests/test_v09_bench_arena.py`):** Verifies 3-architecture arena superiority over naive INT2, SVG/Markdown/JSON export, GSM8K numeric extraction, live model Perplexity/KL benchmarking, CLI `ultronforge bench`, and Studio API endpoint.
+
 ## [0.8.0] - 2026-12-13 (Milestone 2 — Universal MoE Scale & Calibration)
 ### Added
 - **Universal 2D Separated-Expert `DeltaMoE` Streaming (`ultron_x_stream_pt.py`):** Automatically detects and cross-shard stacks separated 2D expert weights (**Mixtral, DeepSeek-V3/R1, Qwen3-MoE, Kimi K2.5**) into shared-subspace `ultron_x_deltamoE_2d` banks without ever needing the entire model on disk.

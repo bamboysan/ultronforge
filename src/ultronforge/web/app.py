@@ -38,7 +38,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 ALLOWED_READ_ROOTS = ("recipes", "notebooks", "runs", "src", "tests", "README.md", "pyproject.toml")
 ALLOWED_WRITE_ROOTS = ("recipes", "runs")
 ALLOWED_WRITE_EXTS = {".yaml", ".yml", ".json", ".md", ".txt"}
-ALLOWED_CLI_COMMANDS = {"info", "inspect", "validate", "colab", "model-card", "demo", "prove"}
+ALLOWED_CLI_COMMANDS = {"info", "inspect", "validate", "colab", "model-card", "demo", "prove", "bench"}
 
 app = FastAPI(title="UltronForge IDE Workbench API", version=__version__)
 if STATIC_DIR.exists():
@@ -392,6 +392,26 @@ def api_prove_ultron_x() -> dict[str, Any]:
     from ultronforge.compress.ultron_x_proof import run_ultron_x_scientific_proof
 
     return run_ultron_x_scientific_proof()
+
+
+class BenchArenaRequest(BaseModel):
+    seed: int = 42
+
+
+@app.post("/api/bench/arena")
+def api_bench_arena(req: BenchArenaRequest) -> dict[str, Any]:
+    from ultronforge.eval.arena import run_three_architecture_arena
+
+    out_dir = RUNS_DIR / f"bench_arena_seed{req.seed}"
+    report = run_three_architecture_arena(seed=req.seed, output_dir=out_dir)
+    return {
+        "report": report,
+        "artifacts": {
+            "json": str((out_dir / "arena_report.json").relative_to(BASE_DIR)).replace("\\", "/"),
+            "markdown": str((out_dir / "arena_report.md").relative_to(BASE_DIR)).replace("\\", "/"),
+            "svg": str((out_dir / "arena_pareto.svg").relative_to(BASE_DIR)).replace("\\", "/"),
+        },
+    }
 
 
 @app.get("/api/reports")
