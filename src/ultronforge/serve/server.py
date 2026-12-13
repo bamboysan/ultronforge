@@ -145,29 +145,67 @@ def normalize_hf_target(model_path_or_repo: str | Path) -> str:
     return raw.rstrip("/")
 
 
-def _ensure_local_model_dir(model_path_or_repo: str | Path, *, hf_token: Optional[str] = None) -> Path:
-    """Resolve a local path or download a Hugging Face URL / Repo ID into a local cache folder."""
+def _ensure_local_model_dir(
+    model_path_or_repo: str | Path,
+    *,
+    hf_token: Optional[str] = None,
+    cache_root: Optional[str | Path] = None,
+) -> Path:
+    """Resolve a local path or crash-resumable download of a Hugging Face URL / Repo ID with integrity verification."""
     norm = normalize_hf_target(model_path_or_repo)
     local_p = Path(norm)
     if local_p.exists():
         return local_p
 
     from huggingface_hub import snapshot_download
+    from ultronforge.core.storage import verify_safetensors_file
 
     token = hf_token or os.environ.get("HF_TOKEN")
-    cache_dir = Path("/content/ultron_serve_cache") if Path("/content").exists() else Path("./runs/serve_cache")
+    if cache_root is not None:
+        cache_dir = Path(cache_root)
+    elif Path("/content/drive/MyDrive").exists():
+        cache_dir = Path("/content/drive/MyDrive/UltronForge_ServeCache")
+    elif Path("/content").exists():
+        cache_dir = Path("/content/ultron_serve_cache")
+    else:
+        cache_dir = Path("./runs/serve_cache")
+
     slug = norm.replace("/", "__")
     dest = cache_dir / slug
     dest.mkdir(parents=True, exist_ok=True)
-    print(f"[UltronForge Download] Fetching '{norm}' from Hugging Face Hub -> {dest}...", flush=True)
+    print(f"[UltronForge Download] Fetching (resumable) '{norm}' from Hugging Face Hub -> {dest}...", flush=True)
     os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "0")
     os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
-    snapshot_download(
-        repo_id=norm,
-        local_dir=str(dest),
-        token=token,
-        max_workers=2,
-    )
+
+    for attempt in range(1, 6):
+        try:
+            snapshot_download(
+                repo_id=norm,
+                local_dir=str(dest),
+                token=token,
+                max_workers=2,
+            )
+            bad = []
+            for sf in sorted(dest.glob("*.safetensors")):
+                ok, _, why = verify_safetensors_file(sf, check_safe_open=False)
+                if not ok:
+                    bad.append((sf, why))
+            if not bad:
+                return dest
+            for bad_f, bad_why in bad:
+                print(f"[Download Repair] Removing incomplete shard {bad_f.name} ({bad_why}) & resuming...", flush=True)
+                try:
+                    bad_f.unlink()
+                except OSError:
+                    pass
+            if attempt == 5:
+                raise IOError(f"Model download failed integrity check for: {[f.name for f, _ in bad]}")
+        except Exception as exc:
+            if attempt == 5:
+                raise
+            wait_s = min(45, 4 * attempt)
+            print(f"[Download Retry {attempt}/5] Interrupted ({exc}); keeping partial bytes & resuming in {wait_s}s...", flush=True)
+            time.sleep(wait_s)
     return dest
 
 

@@ -1023,6 +1023,10 @@ Runs directly from GitHub (`{github_repo}`) with support for **ULTRON-X v4.0 HSR
 Select **Runtime → Change runtime type → GPU**:
 - **Workflow A (Compress & Publish a Model):** Run **Cell 1 → Cell 2 → Cell 3** (and optionally **Cell 4** to verify intelligence or **Cell 5** to serve).
 - **Workflow B (Just Download & Run an Already-Compressed HF Model → Public Tunnel URL):** Run **Cell 1 → jump straight to Cell 5** (skip Cells 2–4!), paste any Hugging Face URL or Repo ID (`ULTRON-X`, `GGUF`, or standard HF) into `MODEL_TO_SERVE`, and get your instant **OpenAI & Ollama Public HTTPS Tunnel URL**!
+
+### Zero-Loss Disconnect & Auto-Resume (Google Drive Vault)
+- Keep `MOUNT_EXTERNAL_STORAGE = True` in **Cell 2** so **every shard checkpoint, partial HTTP byte-range download, 2D MoE cross-shard buffer, and compressed output** is saved atomically to your mounted Google Drive.
+- If Colab disconnects mid-download or mid-compression, simply **Reconnect → Re-run Cell 1 → Cell 2 → Cell 3**. UltronForge verifies every saved shard's byte length, safetensors header, and tensor keys—any incomplete or interrupted shard is **automatically repaired and continued right at that exact shard (never skipped, never restarted from scratch!)**.
 """
     c1 = f'''# @title 1. Clone / Update UltronForge from GitHub & Install GPU Dependencies
 import importlib, os, subprocess, sys
@@ -1075,7 +1079,7 @@ import os, re
 MODEL_INPUT = ""  # @param {type:"string"}
 OUTPUT_FORMAT = "ULTRON_X_HYPER"  # @param ["ULTRON_X_HYPER", "ULTRON_X_EXTREME", "ULTRON_X_ULTRA", "Q4_K_M", "IQ4_XS", "IQ4_NL", "Q5_K_M", "Q6_K", "Q8_0", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "FULL_BF16", "AUTO"]
 STORAGE_MODE = "auto"  # @param ["auto", "external_mount_spillover", "streaming_shard_by_shard", "local_workspace"]
-MOUNT_EXTERNAL_STORAGE = False  # @param {type:"boolean"}
+MOUNT_EXTERNAL_STORAGE = True  # @param {type:"boolean"}
 EXTERNAL_STORAGE_PATH = "/content/drive/MyDrive/UltronForge_Workspace"  # @param {type:"string"}
 HF_REPO_ID = ""  # @param {type:"string"}
 PRIVATE_HF_REPO = False  # @param {type:"boolean"}
@@ -1245,9 +1249,18 @@ from pathlib import Path
 MODEL_TO_SERVE = ""  # @param {type:"string"}
 PORT = 8000  # @param {type:"integer"}
 ENABLE_PUBLIC_TUNNEL = True  # @param {type:"boolean"}
+MOUNT_GOOGLE_DRIVE_CACHE = False  # @param {type:"boolean"}
 EXPERT_CACHE_FRACTION = 1.0  # @param {type:"number"}
 API_KEY = ""  # @param {type:"string"}
 TRUST_REMOTE_CODE_SERVE = False  # @param {type:"boolean"}
+
+if MOUNT_GOOGLE_DRIVE_CACHE:
+    try:
+        from google.colab import drive
+        drive.mount("/content/drive")
+        print("[Serve Cache] Google Drive mounted -> downloaded HF models persist across disconnects!", flush=True)
+    except Exception as e:
+        print(f"[Serve Cache] Google Drive mount skipped: {e}", flush=True)
 
 # Auto-load HF_TOKEN from Colab Secrets so private/gated Hugging Face repos download seamlessly
 if not os.environ.get("HF_TOKEN"):
@@ -1367,12 +1380,21 @@ from pathlib import Path
 MODEL_TO_SERVE = ""  # @param {type:"string"}
 PORT = 8000  # @param {type:"integer"}
 ENABLE_PUBLIC_TUNNEL = True  # @param {type:"boolean"}
+MOUNT_GOOGLE_DRIVE_CACHE = False  # @param {type:"boolean"}
 EXPERT_CACHE_FRACTION = 1.0  # @param {type:"number"}
 API_KEY = ""  # @param {type:"string"}
 TRUST_REMOTE_CODE = False  # @param {type:"boolean"}
 
 if not MODEL_TO_SERVE.strip():
     raise ValueError("Paste any Hugging Face URL (https://huggingface.co/user/model) or Repo ID (user/model) into MODEL_TO_SERVE.")
+
+if MOUNT_GOOGLE_DRIVE_CACHE:
+    try:
+        from google.colab import drive
+        drive.mount("/content/drive")
+        print("[Serve Cache] Google Drive mounted -> downloaded HF models persist across disconnects!", flush=True)
+    except Exception as e:
+        print(f"[Serve Cache] Google Drive mount skipped: {e}", flush=True)
 
 if not os.environ.get("HF_TOKEN"):
     try:

@@ -30,7 +30,16 @@ from ultronforge.config import (
     QuantizationConfig,
     StorageConfig,
 )
-from ultronforge.core.storage import ResumeCheckpointState, probe_free_disk_gb
+from ultronforge.core.storage import (
+    ResumeCheckpointState,
+    atomic_save_safetensors,
+    atomic_write_json,
+    cleanup_stale_tmp_files,
+    probe_free_disk_gb,
+    resumable_download_hf_file,
+    verify_gguf_file,
+    verify_safetensors_file,
+)
 from ultronforge.hub.publisher import write_publish_bundle_metadata
 
 
@@ -145,13 +154,38 @@ def run_compression_pipeline(
     print(f"[UltronForge] Source : {src_spec.input} -> {repo_id}", flush=True)
     print(f"[UltronForge] Output : 1x '{target_fmt}' (1-to-1 Architecture Mirror)", flush=True)
 
-    # Setup workspace & resumable checkpoint state
+    # Setup workspace & crash-proof persistent checkpoint state
     local_base = Path("/content/ultron_work") if Path("/content").exists() else Path(recipe.storage.workspace_dir)
     ext_mount = Path(recipe.storage.external_mount_path)
     req_storage = recipe.storage.mode
-    active_root = (ext_mount / recipe.name) if (req_storage == "external_mount_spillover" and ext_mount.parent.exists()) else (local_base / recipe.name)
+    ext_mounted = ext_mount.parent.exists()
+    use_ext_persistent = False
+    if ext_mounted and req_storage in ("external_mount_spillover", "auto"):
+        try:
+            ext_free_init = probe_free_disk_gb(ext_mount)
+            # In Cloud/Colab environments, prefer mounted persistent external volume (e.g. Google Drive)
+            # whenever mounted with headroom so ALL shard progress & partial downloads survive VM disconnects!
+            if req_storage == "external_mount_spillover" or (Path("/content").exists() and ext_free_init >= 5.0):
+                use_ext_persistent = True
+        except Exception:
+            use_ext_persistent = req_storage == "external_mount_spillover"
+
+    active_root = (ext_mount / recipe.name) if use_ext_persistent else (local_base / recipe.name)
     active_root.mkdir(parents=True, exist_ok=True)
+    cleanup_stale_tmp_files(active_root)
     os.environ["HF_HOME"] = str(active_root / "hf_cache")
+    if use_ext_persistent:
+        print(
+            f"[Persistence] Mounted external storage active -> {active_root} "
+            f"(free: {probe_free_disk_gb(active_root):.1f} GB; checkpoints & partial downloads survive disconnects!)",
+            flush=True,
+        )
+    elif Path("/content").exists():
+        print(
+            "[Persistence] Using ephemeral local runtime disk. Tip: mount external storage (e.g. Google Drive) "
+            "so shard progress survives disconnects.",
+            flush=True,
+        )
 
     # Introspect config & index BEFORE downloading weights
     source_dir: Optional[Path] = None
@@ -180,10 +214,10 @@ def run_compression_pipeline(
 
     # Dynamic DiskGuard: choose storage mode AFTER knowing exact checkpoint size
     free_now = probe_free_disk_gb(active_root)
-    storage_mode = req_storage if req_storage != "auto" else "local_workspace"
+    storage_mode = "external_mount_spillover" if use_ext_persistent else (req_storage if req_storage != "auto" else "local_workspace")
     needs_full_copy = not (target_fmt.startswith("ULTRON_X_") or target_fmt in ("FP8_E4M3", "FP8_E5M2", "FULL_BF16", "FULL_FP16"))
     disk_multiplier = 2.15 if needs_full_copy else 1.25
-    if source_dir is None and req_storage == "auto" and profile.source_disk_gb * disk_multiplier > free_now:
+    if source_dir is None and not use_ext_persistent and req_storage == "auto" and profile.source_disk_gb * disk_multiplier > free_now:
         if ext_mount.parent.exists() and probe_free_disk_gb(ext_mount) > profile.source_disk_gb * disk_multiplier:
             active_root = ext_mount / recipe.name
             active_root.mkdir(parents=True, exist_ok=True)
@@ -203,19 +237,32 @@ def run_compression_pipeline(
     # Format-isolated staging directory so outputs from different formats (ULTRON-X vs GGUF vs FP8) NEVER contaminate each other!
     staging_dir = active_root / f"publish_staging_{target_fmt.lower()}"
     staging_dir.mkdir(parents=True, exist_ok=True)
+    cleanup_stale_tmp_files(staging_dir)
     state = ResumeCheckpointState(active_root / "resume_state.json")
     out_dtype = torch.bfloat16 if qcfg.full_dtype == "bfloat16" else torch.float16
     produced_artifact: dict[str, Any] = {}
 
-    # Reuse an already-downloaded local source_checkpoint in active_root (or local_base/ext_mount) if all expected shards are present
+    # Reuse an already-downloaded local source_checkpoint ONLY if every expected shard passes structural integrity check!
     for cand_root in (active_root, local_base / recipe.name, ext_mount / recipe.name):
         cached_src = cand_root / "source_checkpoint"
         if source_dir is None and cached_src.exists() and (cached_src / "config.json").exists():
             expected_shards = sorted(set(weight_index["weight_map"].values())) if weight_index else ["model.safetensors"]
             if expected_shards and all((cached_src / sf).exists() for sf in expected_shards):
-                source_dir = cached_src
-                print(f"[Cache] Reusing already-downloaded local checkpoint -> {source_dir} (0 GB re-download!)", flush=True)
-                break
+                corrupt_shards = []
+                for sf in expected_shards:
+                    ok_s, _, why_s = verify_safetensors_file(cached_src / sf, check_safe_open=False)
+                    if not ok_s:
+                        corrupt_shards.append((sf, why_s))
+                if not corrupt_shards:
+                    source_dir = cached_src
+                    print(f"[Cache] Reusing verified local checkpoint -> {source_dir} (0 GB re-download!)", flush=True)
+                    break
+                for bad_sf, bad_why in corrupt_shards:
+                    print(f"[Resume Guard] Removing incomplete/corrupt cached shard {bad_sf} ({bad_why}) for clean repair...", flush=True)
+                    try:
+                        (cached_src / bad_sf).unlink()
+                    except OSError:
+                        pass
 
     # --- PATH A0: ULTRON-X Zero-Blob Shard-by-Shard GPU Streaming (supports 3D fused MoE & 2D Separated-Expert MoE!) ---
     if target_fmt.startswith("ULTRON_X_"):
@@ -294,18 +341,49 @@ def run_compression_pipeline(
             for idx, sname in enumerate(shards, start=1):
                 out_sf = staging_dir / sname
                 shard_tag = f"{target_fmt.lower()}_{sname}"
-                if state.is_shard_done(shard_tag) and out_sf.exists():
-                    with safe_open(str(out_sf), framework="pt", device="cpu") as ef:
-                        for ek in ef.keys():
+                receipt = state.get_shard_meta(shard_tag)
+                if state.is_shard_done(shard_tag) or bool(receipt):
+                    ok_sf, vkeys, sf_why = verify_safetensors_file(
+                        out_sf,
+                        expected_size=receipt.get("out_bytes") if receipt else None,
+                        expected_keys=receipt.get("out_keys") if receipt else None,
+                        check_safe_open=True,
+                    )
+                    if ok_sf:
+                        for ek in vkeys:
                             out_wmap[ek] = sname
-                    total_b += out_sf.stat().st_size
-                    continue
+                        total_b += out_sf.stat().st_size
+                        total_in_b += int(receipt.get("in_bytes", 0))
+                        print(f"[Stream {idx}/{len(shards)}] Resume-verified {sname} (intact)", flush=True)
+                        continue
+                    print(
+                        f"[Resume Guard] Shard {idx}/{len(shards)} ({sname}) incomplete/corrupt ({sf_why}) "
+                        "-> repairing & continuing right here (NEVER skipped)!",
+                        flush=True,
+                    )
+                    if out_sf.exists():
+                        try:
+                            out_sf.unlink()
+                        except OSError:
+                            pass
+                    state.unmark_shard_done(shard_tag)
                 print(f"[Stream {idx}/{len(shards)}] {sname} -> {target_fmt} (free: {probe_free_disk_gb(active_root):.1f} GB)...", flush=True)
                 if source_dir is not None:
                     raw_p = source_dir / sname
                 else:
-                    raw_p = Path(_download_with_retry(hf_hub_download, repo_id=repo_id, filename=sname, revision=revision, token=token, local_dir=str(eph)))
-                total_in_b += raw_p.stat().st_size
+                    raw_p = resumable_download_hf_file(
+                        download_fn=lambda **kw: _download_with_retry(hf_hub_download, **kw),
+                        repo_id=repo_id,
+                        filename=sname,
+                        revision=revision,
+                        token=token,
+                        local_dir=eph,
+                        cache_dir=active_root / "hf_cache",
+                        purge_blob_fn=_purge_file_and_blob,
+                        max_retries=4,
+                    )
+                in_b_s = raw_p.stat().st_size
+                total_in_b += in_b_s
                 out_t: dict[str, Any] = {}
                 with safe_open(str(raw_p), framework="pt", device="cpu") as f:
                     skeys = list(f.keys())
@@ -357,22 +435,31 @@ def run_compression_pipeline(
                             out_wmap[f"{k}_scale_inv"] = sname
                             total_b += qt.numel() + sc_out.numel() * 4
                         else:
-                            ot = t.to(dtype=out_dtype).contiguous() if (t.is_floating_point() and t.ndim >= 2) else t.contiguous()
+                            ot = t.to(dtype=out_dtype).contiguous() if (t.is_floating_point() and t.ndim >= 2) else t.detach().clone().contiguous()
                             out_t[k] = ot
                             out_wmap[k] = sname
                             total_b += ot.numel() * ot.element_size()
-                save_file(out_t, str(out_sf), metadata={"format": "pt", "compressed_by": "UltronForge"})
+                            del ot
+                        del t
+                out_keys_s = sorted(out_t.keys())
+                atomic_save_safetensors(out_t, out_sf, metadata={"format": "pt", "compressed_by": "UltronForge"})
+                out_b_s = out_sf.stat().st_size
                 del out_t
+                state.mark_shard_done(
+                    shard_tag,
+                    meta={"shard_name": sname, "in_bytes": in_b_s, "out_bytes": out_b_s, "out_keys": out_keys_s},
+                )
+                gc.collect()
                 if source_dir is None:
                     _purge_file_and_blob(raw_p)
+                    shutil.rmtree(eph / ".cache", ignore_errors=True)
                     shutil.rmtree(active_root / "hf_cache" / "hub", ignore_errors=True)
-                state.mark_shard_done(shard_tag)
-                gc.collect()
 
             shutil.rmtree(eph, ignore_errors=True)
             if len(shards) > 1:
-                (staging_dir / "model.safetensors.index.json").write_text(
-                    json.dumps({"metadata": {"total_size": total_b}, "weight_map": out_wmap}, indent=2)
+                atomic_write_json(
+                    staging_dir / "model.safetensors.index.json",
+                    {"metadata": {"total_size": total_b}, "weight_map": out_wmap},
                 )
             cfg_out = dict(raw_cfg)
             if is_fp8_target:
@@ -380,7 +467,7 @@ def run_compression_pipeline(
             else:
                 cfg_out.pop("quantization_config", None)
                 cfg_out["torch_dtype"] = qcfg.full_dtype
-            (staging_dir / "config.json").write_text(json.dumps(cfg_out, indent=2))
+            atomic_write_json(staging_dir / "config.json", cfg_out)
             state.mark_stage_done(stage_key, str(staging_dir))
 
         sz_gb = sum(p.stat().st_size for p in staging_dir.glob("*.safetensors")) / (1024**3)
@@ -392,21 +479,34 @@ def run_compression_pipeline(
         if source_dir is None:
             raw_dir = active_root / "source_checkpoint"
             raw_dir.mkdir(parents=True, exist_ok=True)
-            print(f"[Acquire] Downloading '{repo_id}' (bounded max_workers=2) -> {raw_dir}...", flush=True)
+            print(f"[Acquire] Resumable download of '{repo_id}' (bounded max_workers=2) -> {raw_dir}...", flush=True)
             ignore_pats = ["*.bin", "*.pt", "*.pth", "original/*"]
             if weight_index is not None:
                 ignore_pats.append("*.gguf")
-            source_dir = Path(
-                _download_with_retry(
-                    snapshot_download,
-                    repo_id=repo_id,
-                    revision=revision,
-                    token=token,
-                    local_dir=str(raw_dir),
-                    max_workers=2,
-                    ignore_patterns=ignore_pats,
+            for _acq_attempt in range(1, 4):
+                source_dir = Path(
+                    _download_with_retry(
+                        snapshot_download,
+                        repo_id=repo_id,
+                        revision=revision,
+                        token=token,
+                        local_dir=str(raw_dir),
+                        max_workers=2,
+                        ignore_patterns=ignore_pats,
+                    )
                 )
-            )
+                bad_files = []
+                for sf_p in sorted(source_dir.glob("*.safetensors")):
+                    ok_s, _, why_s = verify_safetensors_file(sf_p, check_safe_open=False)
+                    if not ok_s:
+                        bad_files.append((sf_p, why_s))
+                if not bad_files:
+                    break
+                for bad_p, bad_why in bad_files:
+                    print(f"[Download Repair] Repairing truncated shard {bad_p.name} ({bad_why})...", flush=True)
+                    _purge_file_and_blob(bad_p)
+                if _acq_attempt == 3:
+                    raise IOError(f"Source checkpoint shards failed integrity verification: {[p.name for p, _ in bad_files]}")
 
         if target_fmt in ("AWQ_INT4", "GPTQ_INT4"):
             from transformers import AutoTokenizer
@@ -475,87 +575,135 @@ def run_compression_pipeline(
                 _run_live_cmd(f'cmake -S "{llama_dir}" -B "{llama_dir}/build" {cuda_flag} -DLLAMA_CURL=OFF')
                 _run_live_cmd(f'cmake --build "{llama_dir}/build" --config Release -j 4 --target llama-quantize llama-imatrix')
 
-            free_disk = probe_free_disk_gb(active_root)
-            inter_type = qcfg.gguf_intermediate_type
-            inter_ready = False
-            inter_gguf = active_root / f"intermediate-{inter_type}.gguf"
+            out_gguf = staging_dir / f"{recipe.name}-{target_fmt}.gguf"
+            gguf_out_stage = f"gguf_out_{target_fmt.lower()}"
+            out_stage_meta = state.get_stage_meta(gguf_out_stage)
+            if state.is_stage_done(gguf_out_stage) and verify_gguf_file(out_gguf, expected_size=out_stage_meta.get("size_bytes")):
+                print(
+                    f"[GGUF Resume] Reusing ALREADY VERIFIED final output -> {out_gguf.name} "
+                    f"({out_gguf.stat().st_size/(1024**3):.2f} GB, jumping straight to Publish!)",
+                    flush=True,
+                )
+            else:
+                if state.is_stage_done(gguf_out_stage):
+                    print(f"[Resume Guard] Final GGUF {out_gguf.name} incomplete/missing -> re-running cleanly...", flush=True)
+                    state.unmark_stage_done(gguf_out_stage)
+                free_disk = probe_free_disk_gb(active_root)
+                inter_type = qcfg.gguf_intermediate_type
+                inter_ready = False
+                inter_gguf = active_root / f"intermediate-{inter_type}.gguf"
 
-            # Reuse existing completed intermediate GGUF (works even when resuming from an older run!)
-            has_prior_done = state.is_stage_done("gguf_inter_done") or (active_root / "ultron_calib.txt").exists()
-            if has_prior_done:
-                for cand_t in (inter_type, "q8_0", "bf16", "f16"):
-                    cand_p = active_root / f"intermediate-{cand_t}.gguf"
-                    if cand_p.exists() and cand_p.stat().st_size > 50 * 1024 * 1024:
-                        with cand_p.open("rb") as _fh:
-                            magic = _fh.read(4)
-                        if magic == b"GGUF":
+                # Reuse existing completed intermediate GGUF ONLY when committed & verified intact!
+                inter_meta = state.get_stage_meta("gguf_inter_done")
+                if state.is_stage_done("gguf_inter_done"):
+                    for cand_t in (inter_type, "q8_0", "bf16", "f16"):
+                        cand_p = active_root / f"intermediate-{cand_t}.gguf"
+                        if verify_gguf_file(cand_p, expected_size=inter_meta.get("size_bytes"), min_bytes=1024):
                             inter_gguf = cand_p
                             inter_type = cand_t
                             inter_ready = True
-                            state.mark_stage_done("gguf_inter_done", str(inter_gguf))
                             break
+                    if not inter_ready:
+                        print("[Resume Guard] Previous intermediate GGUF incomplete/corrupt -> rebuilding cleanly...", flush=True)
+                        state.unmark_stage_done("gguf_inter_done")
 
-            # Fast-path: if ample free disk exists and not reusing, bf16 avoids 45+ min Python CPU q8_0 quantization!
-            if not inter_ready and inter_type == "q8_0" and free_disk > max(profile.source_disk_gb * 1.35, 30.0):
-                inter_type = "bf16"
-                inter_gguf = active_root / f"intermediate-{inter_type}.gguf"
-                print(f"[GGUF] Ample free disk ({free_disk:.1f} GB) -> using fast 'bf16' intermediate (~10x faster than CPU q8_0).", flush=True)
+                # Fast-path: if ample free disk exists and not reusing, bf16 avoids 45+ min Python CPU q8_0 quantization!
+                if not inter_ready and inter_type == "q8_0" and free_disk > max(profile.source_disk_gb * 1.35, 30.0):
+                    inter_type = "bf16"
+                    inter_gguf = active_root / f"intermediate-{inter_type}.gguf"
+                    print(f"[GGUF] Ample free disk ({free_disk:.1f} GB) -> using fast 'bf16' intermediate (~10x faster than CPU q8_0).", flush=True)
 
-            out_gguf = staging_dir / f"{recipe.name}-{target_fmt}.gguf"
-
-            if target_fmt in ("F16", "BF16"):
-                print(f"[GGUF] Converting source -> {out_gguf.name} ({target_fmt.lower()}, live output)...", flush=True)
-                _run_live_cmd(f'"{sys.executable}" "{llama_dir}/convert_hf_to_gguf.py" "{source_dir}" --outfile "{out_gguf}" --outtype {target_fmt.lower()}')
-            else:
-                if not inter_ready:
-                    if inter_gguf.exists():
-                        inter_gguf.unlink()
-                    print(f"[GGUF] Converting source -> intermediate ({inter_type}, live output)...", flush=True)
-                    _run_live_cmd(f'"{sys.executable}" "{llama_dir}/convert_hf_to_gguf.py" "{source_dir}" --outfile "{inter_gguf}" --outtype {inter_type}')
-                    state.mark_stage_done("gguf_inter_done", str(inter_gguf))
+                if target_fmt in ("F16", "BF16"):
+                    tmp_out = out_gguf.with_name(f".{out_gguf.name}.ultron.tmp")
+                    if tmp_out.exists():
+                        tmp_out.unlink()
+                    print(f"[GGUF] Converting source -> {out_gguf.name} ({target_fmt.lower()}, live output)...", flush=True)
+                    _run_live_cmd(f'"{sys.executable}" "{llama_dir}/convert_hf_to_gguf.py" "{source_dir}" --outfile "{tmp_out}" --outtype {target_fmt.lower()}')
+                    if not verify_gguf_file(tmp_out, min_bytes=1024):
+                        raise IOError(f"Converted GGUF failed verification: {tmp_out}")
+                    os.replace(str(tmp_out), str(out_gguf))
+                    state.mark_stage_done(gguf_out_stage, str(out_gguf), meta={"size_bytes": out_gguf.stat().st_size})
                 else:
-                    print(f"[GGUF Resume] Reusing ALREADY COMPLETED intermediate -> {inter_gguf.name} ({inter_gguf.stat().st_size/(1024**3):.2f} GB, 0 min convert!)", flush=True)
+                    if not inter_ready:
+                        tmp_inter = inter_gguf.with_name(f".{inter_gguf.name}.ultron.tmp")
+                        for _old in (inter_gguf, tmp_inter):
+                            if _old.exists():
+                                _old.unlink()
+                        print(f"[GGUF] Converting source -> intermediate ({inter_type}, live output)...", flush=True)
+                        _run_live_cmd(f'"{sys.executable}" "{llama_dir}/convert_hf_to_gguf.py" "{source_dir}" --outfile "{tmp_inter}" --outtype {inter_type}')
+                        if not verify_gguf_file(tmp_inter, min_bytes=1024):
+                            raise IOError(f"Intermediate GGUF failed verification: {tmp_inter}")
+                        os.replace(str(tmp_inter), str(inter_gguf))
+                        state.mark_stage_done("gguf_inter_done", str(inter_gguf), meta={"size_bytes": inter_gguf.stat().st_size})
+                    else:
+                        print(f"[GGUF Resume] Reusing ALREADY VERIFIED intermediate -> {inter_gguf.name} ({inter_gguf.stat().st_size/(1024**3):.2f} GB, 0 min convert!)", flush=True)
 
-                imatrix_arg = ""
-                if qcfg.use_imatrix and target_fmt not in ("Q8_0", "Q6_K"):
-                    calib_txt = active_root / "ultron_calib.txt"
-                    calib_txt.write_text("\n\n".join(list(BALANCED_CALIBRATION_CORPUS) * 10), encoding="utf-8")
-                    imat_path = active_root / "imatrix.dat"
-                    if not imat_path.exists():
-                        inter_gb = inter_gguf.stat().st_size / (1024**3)
-                        if device == "cuda" and vram_gb > 4.0:
-                            safe_ratio = min(1.0, max(0.0, (vram_gb - 3.0) / max(inter_gb * 1.15, 1.0)))
-                            ngl = 99 if safe_ratio >= 0.98 else max(0, int(profile.num_layers * safe_ratio))
-                        else:
-                            ngl = 0
-                        print(f"[GGUF] Computing Balanced Multi-Domain imatrix (inter={inter_gb:.1f} GB, VRAM={vram_gb:.1f} GB -> -ngl {ngl})...", flush=True)
-                        rc = _run_live_cmd(
-                            f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{imat_path}" -c 512 --chunks 24 -ngl {ngl}',
-                            check=False,
+                    imatrix_arg = ""
+                    if qcfg.use_imatrix and target_fmt not in ("Q8_0", "Q6_K"):
+                        calib_txt = active_root / "ultron_calib.txt"
+                        calib_txt.write_text("\n\n".join(list(BALANCED_CALIBRATION_CORPUS) * 10), encoding="utf-8")
+                        imat_path = active_root / "imatrix.dat"
+                        imat_meta = state.get_stage_meta("gguf_imatrix_done")
+                        imat_ok = (
+                            state.is_stage_done("gguf_imatrix_done")
+                            and imat_path.exists()
+                            and imat_path.stat().st_size > 0
+                            and (imat_meta.get("size_bytes") is None or imat_path.stat().st_size == int(imat_meta["size_bytes"]))
                         )
-                        if rc != 0 and ngl > 0:
-                            print("[GGUF] GPU imatrix hit memory/op limit; retrying safely with -ngl 0 (CPU)...", flush=True)
+                        if not imat_ok:
+                            tmp_imat = imat_path.with_name(f".{imat_path.name}.ultron.tmp")
+                            for _old in (imat_path, tmp_imat):
+                                if _old.exists():
+                                    _old.unlink()
+                            inter_gb = inter_gguf.stat().st_size / (1024**3)
+                            if device == "cuda" and vram_gb > 4.0:
+                                safe_ratio = min(1.0, max(0.0, (vram_gb - 3.0) / max(inter_gb * 1.15, 1.0)))
+                                ngl = 99 if safe_ratio >= 0.98 else max(0, int(profile.num_layers * safe_ratio))
+                            else:
+                                ngl = 0
+                            print(f"[GGUF] Computing Balanced Multi-Domain imatrix (inter={inter_gb:.1f} GB, VRAM={vram_gb:.1f} GB -> -ngl {ngl})...", flush=True)
                             rc = _run_live_cmd(
-                                f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{imat_path}" -c 512 --chunks 16 -ngl 0',
+                                f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 --chunks 24 -ngl {ngl}',
                                 check=False,
                             )
-                        if rc != 0:
-                            print("[GGUF] Warning: imatrix unavailable for this architecture/memory budget; continuing with Mixed-Precision quantization.", flush=True)
-                    if imat_path.exists() and imat_path.stat().st_size > 0:
-                        imatrix_arg = f'--imatrix "{imat_path}"'
+                            if rc != 0 and ngl > 0:
+                                print("[GGUF] GPU imatrix hit memory/op limit; retrying safely with -ngl 0 (CPU)...", flush=True)
+                                rc = _run_live_cmd(
+                                    f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 --chunks 16 -ngl 0',
+                                    check=False,
+                                )
+                            if rc == 0 and tmp_imat.exists() and tmp_imat.stat().st_size > 0:
+                                os.replace(str(tmp_imat), str(imat_path))
+                                state.mark_stage_done("gguf_imatrix_done", str(imat_path), meta={"size_bytes": imat_path.stat().st_size})
+                                imat_ok = True
+                            else:
+                                if tmp_imat.exists():
+                                    tmp_imat.unlink()
+                                print("[GGUF] Warning: imatrix unavailable for this architecture/memory budget; continuing with Mixed-Precision quantization.", flush=True)
+                        else:
+                            print(f"[GGUF Resume] Reusing verified imatrix.dat ({imat_path.stat().st_size} bytes)", flush=True)
+                        if imat_ok and imat_path.exists():
+                            imatrix_arg = f'--imatrix "{imat_path}"'
 
-                mix_flags = ""
-                if recipe.compress.sensitivity_mixed_precision and target_fmt not in ("Q8_0", "Q6_K"):
-                    mix_flags = (
-                        f"--output-tensor-type {qcfg.gguf_protect_output_type} "
-                        f"--token-embedding-type {qcfg.gguf_protect_embed_type} "
-                        f'--tensor-type "attn_v\\.weight={qcfg.gguf_protect_output_type}"'
-                    )
-                print(f"[GGUF] Quantizing -> {out_gguf.name} (live output)...", flush=True)
-                _run_live_cmd(f'"{quant_bin}" {imatrix_arg} {mix_flags} "{inter_gguf}" "{out_gguf}" {target_fmt}')
+                    mix_flags = ""
+                    if recipe.compress.sensitivity_mixed_precision and target_fmt not in ("Q8_0", "Q6_K"):
+                        mix_flags = (
+                            f"--output-tensor-type {qcfg.gguf_protect_output_type} "
+                            f"--token-embedding-type {qcfg.gguf_protect_embed_type} "
+                            f'--tensor-type "attn_v\\.weight={qcfg.gguf_protect_output_type}"'
+                        )
+                    tmp_out = out_gguf.with_name(f".{out_gguf.name}.ultron.tmp")
+                    if tmp_out.exists():
+                        tmp_out.unlink()
+                    print(f"[GGUF] Quantizing -> {out_gguf.name} (live output)...", flush=True)
+                    _run_live_cmd(f'"{quant_bin}" {imatrix_arg} {mix_flags} "{inter_gguf}" "{tmp_out}" {target_fmt}')
+                    if not verify_gguf_file(tmp_out, min_bytes=1024):
+                        raise IOError(f"Quantized GGUF failed verification: {tmp_out}")
+                    os.replace(str(tmp_out), str(out_gguf))
+                    state.mark_stage_done(gguf_out_stage, str(out_gguf), meta={"size_bytes": out_gguf.stat().st_size})
 
-                if recipe.storage.cleanup_intermediates and inter_gguf.exists():
-                    inter_gguf.unlink()
+                    if recipe.storage.cleanup_intermediates and inter_gguf.exists():
+                        inter_gguf.unlink()
 
             sz_gb = out_gguf.stat().st_size / (1024**3)
             ratio = round(profile.source_disk_gb / max(sz_gb, 1e-4), 2) if profile.source_disk_gb > 0 else None
@@ -570,21 +718,24 @@ def run_compression_pipeline(
         "output": produced_artifact,
         "completed_at": datetime.now(timezone.utc).isoformat(),
     }
-    (staging_dir / "ultron_run_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    atomic_write_json(staging_dir / "ultron_run_summary.json", summary)
     print(f"\n[UltronForge] 1-to-1 Compression Complete -> {produced_artifact}", flush=True)
 
-    # Publish directly to Hugging Face Hub
+    # Publish directly to Hugging Face Hub (resumable chunked upload with automatic network retries!)
     if recipe.publish.push_to_hub and recipe.publish.hub_repo_id:
         api = HfApi(token=token)
         hub_id = recipe.publish.hub_repo_id
-        api.create_repo(repo_id=hub_id, private=recipe.publish.private, exist_ok=True)
-        print(f"[HF Hub] Uploading -> https://huggingface.co/{hub_id} ...", flush=True)
-        api.upload_folder(
+        _download_with_retry(api.create_repo, repo_id=hub_id, private=recipe.publish.private, exist_ok=True)
+        print(f"[HF Hub] Uploading (resumable) -> https://huggingface.co/{hub_id} ...", flush=True)
+        _download_with_retry(
+            api.upload_folder,
             folder_path=str(staging_dir),
             repo_id=hub_id,
             repo_type="model",
             commit_message=recipe.publish.commit_message,
+            max_retries=5,
         )
+        state.mark_stage_done("hf_published", f"https://huggingface.co/{hub_id}")
         print(f"[HF Hub] Published: https://huggingface.co/{hub_id}", flush=True)
 
     return summary

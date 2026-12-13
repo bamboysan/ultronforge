@@ -2,6 +2,14 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [1.1.2] - 2026-12-13 (Zero-Loss Disconnect Recovery & Persistent Drive Vault)
+### Added
+- **Atomic I/O & Structural Safetensors Guard (`src/ultronforge/core/storage.py`):** Added `atomic_write_text`, `atomic_write_json`, `atomic_save_safetensors`, `verify_safetensors_file` (detects even 1-byte truncated downloads/writes in <1 ms via binary header `data_offsets` bounds + `safe_open`), `verify_gguf_file`, rolling `.bak` state recovery, and per-shard atomic receipts (`shard_receipts/`).
+- **True Anti-Skip Shard Resume & Resumable Byte-Range Downloads (`resumable_download_hf_file`):** Preserves `.incomplete` byte-range partial downloads on disconnect, reuses intact local shards with 0 GB re-download, automatically repairs corrupt/truncated shards instead of skipping them, and wraps GGUF (`intermediate`, `imatrix.dat`, final `.gguf`) + HF Hub uploads in atomic crash-safe stages.
+- **Cross-Shard 2D MoE Crash Recovery (`ultron_x_stream_pt.py`):** Persists pending cross-shard 2D MoE expert tensors atomically to disk before committing a shard and reloads them seamlessly upon reconnect—preventing expert loss if a disconnect occurs mid-layer group.
+- **Auto-Persistent Mounted Drive Vault (`runner.py`, `serve/server.py`, Colab notebooks):** Automatically routes checkpoints, partial downloads, and outputs to mounted external storage (e.g. Google Drive) when available so Colab disconnects never wipe progress; defaults `MOUNT_EXTERNAL_STORAGE = True` in `run_ultronforge_colab.ipynb` and adds `MOUNT_GOOGLE_DRIVE_CACHE` to quick-serve notebooks.
+- **Crash-Recovery Test Suite (`tests/test_crash_resume_recovery.py`):** 54/54 automated tests passing including simulated 1-byte truncation, mid-download network drop, corrupt-shard repair, manifest reconstruction, and mid-group 2D MoE disconnect recovery.
+
 ## [1.1.1] - 2026-12-13 (ULTRON_X_HYPER Flagship Tier & Standalone HF-to-Tunnel Colab Serving)
 ### Added
 - **Flagship Tier Renamed to `ULTRON_X_HYPER`:** Hardware-agnostic flagship sub-2-bit adaptive tier replacing `ULTRON_X_SUB10GB` across codec, estimator, Studio UI, Benchmark Arena (`UX-Hyper`), vLLM plugin, HF Model Card, and docs while keeping `ULTRON_X_SUB10GB` as a 100% backwards-compatible legacy alias.

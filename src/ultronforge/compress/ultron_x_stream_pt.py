@@ -8,6 +8,7 @@ and minimal disk usage by downloading, compressing, saving, and purging ONE shar
 from __future__ import annotations
 
 import gc
+import hashlib
 import json
 import math
 import re
@@ -17,7 +18,15 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from ultronforge.compress.ultron_x_runtime import write_ultron_x_hf_loader
-from ultronforge.core.storage import ResumeCheckpointState, probe_free_disk_gb
+from ultronforge.core.storage import (
+    ResumeCheckpointState,
+    atomic_save_safetensors,
+    atomic_write_json,
+    cleanup_stale_tmp_files,
+    probe_free_disk_gb,
+    resumable_download_hf_file,
+    verify_safetensors_file,
+)
 
 # Universal regex capturing 2D separated-expert MoE tensors across Mixtral, DeepSeek-V3/R1, Qwen3-MoE, Kimi K2.5
 _MOE_2D_EXPERT_RE = re.compile(
@@ -475,8 +484,18 @@ def stream_compress_hf_to_ultron_x(
         dense_rank, moe_basis, salient = 0.09, 0.22, 0.005
 
     staging_dir.mkdir(parents=True, exist_ok=True)
+    cleanup_stale_tmp_files(staging_dir)
+    cleanup_stale_tmp_files(active_root)
     manifest_file = staging_dir / "ultron_x_manifest.json"
-    tensor_manifest: dict[str, Any] = json.loads(manifest_file.read_text(encoding="utf-8")) if manifest_file.exists() else {}
+    tensor_manifest: dict[str, Any] = {}
+    if manifest_file.exists():
+        try:
+            loaded_m = json.loads(manifest_file.read_text(encoding="utf-8"))
+            if isinstance(loaded_m, dict):
+                tensor_manifest = loaded_m
+        except Exception:
+            print("[Resume Guard] ultron_x_manifest.json was truncated; reconstructing from committed shard receipts...", flush=True)
+            tensor_manifest = {}
 
     # Copy non-weight metadata files once
     if source_dir is not None:
@@ -509,6 +528,8 @@ def stream_compress_hf_to_ultron_x(
 
     eph_dir = active_root / "_ux_shard_tmp"
     eph_dir.mkdir(parents=True, exist_ok=True)
+    pending_2d_dir = active_root / f"_pending_2d_{mode_u.lower()}"
+    cleanup_stale_tmp_files(pending_2d_dir)
     out_wmap: dict[str, str] = {}
     total_out_bytes = 0
     total_in_bytes = 0
@@ -516,6 +537,10 @@ def stream_compress_hf_to_ultron_x(
     t_start = time.time()
     n_shards = len(shard_list)
     hess_map = activation_hessians or {}
+
+    def _pending_2d_filename(gkey: tuple[str, str], expert_idx: int) -> str:
+        digest = hashlib.sha1(f"{gkey[0]}::{gkey[1]}".encode("utf-8")).hexdigest()[:12]
+        return f"grp_{digest}__e{expert_idx}.safetensors"
 
     # Pre-scan expected 2D separated-expert MoE groups (Mixtral, DeepSeek-V3/R1, Qwen3-MoE, Kimi K2.5)
     # so experts spanning across adjacent shards seamlessly stack into Cross-Expert Shared-Subspace DeltaMoE!
@@ -537,7 +562,12 @@ def stream_compress_hf_to_ultron_x(
     moe_2d_counts: dict[tuple[str, str], int] = {gk: len(idxs) for gk, idxs in moe_2d_expected.items() if len(idxs) >= 4}
     pending_2d_groups: dict[tuple[str, str], dict[int, Any]] = {}
 
-    def _flush_2d_moe_group(gkey: tuple[str, str], target_tensors: dict[str, Any], target_shard: str) -> None:
+    def _flush_2d_moe_group(
+        gkey: tuple[str, str],
+        target_tensors: dict[str, Any],
+        target_shard: str,
+        shard_manifest_out: dict[str, Any],
+    ) -> None:
         prefix, proj_suf = gkey
         grp_map = pending_2d_groups.pop(gkey)
         sorted_ids = sorted(grp_map.keys())
@@ -572,7 +602,17 @@ def stream_compress_hf_to_ultron_x(
         meta["proj_suffix"] = proj_suf
         meta["expert_indices"] = sorted_ids
         meta["storage_prefix"] = stor_pref
-        tensor_manifest[f"{prefix}.*.{proj_suf}"] = meta
+        mkey = f"{prefix}.*.{proj_suf}"
+        tensor_manifest[mkey] = meta
+        shard_manifest_out[mkey] = meta
+
+    # Pre-scan which 2D MoE groups are already committed in later receipts so resume doesn't require already-deleted pending files
+    committed_2d_groups: set[str] = {k for k, v in tensor_manifest.items() if isinstance(v, dict) and v.get("codec") == "ultron_x_deltamoE_2d"}
+    for _sn_check in shard_list:
+        _rec_c = state.get_shard_meta(f"ux3_{mode_u}_{_sn_check}")
+        for _mk, _mv in (_rec_c.get("manifest_entries") or {}).items():
+            if isinstance(_mv, dict) and _mv.get("codec") == "ultron_x_deltamoE_2d":
+                committed_2d_groups.add(_mk)
 
     for s_idx, sname in enumerate(shard_list, start=1):
         out_sf = staging_dir / sname
@@ -580,6 +620,7 @@ def stream_compress_hf_to_ultron_x(
         pct = (s_idx / max(n_shards, 1)) * 100.0
         filled = int(round(20 * s_idx / max(n_shards, 1)))
         bar = "#" * filled + "-" * (20 - filled)
+        receipt = state.get_shard_meta(shard_tag)
         legacy_ok = (
             mode_u in ("ULTRON_X_HYPER", "ULTRON_X_SUB10GB")
             and state.is_shard_done(f"ux_{sname}")
@@ -590,16 +631,78 @@ def stream_compress_hf_to_ultron_x(
                 if weight_index is None or weight_index["weight_map"].get(k) == sname
             )
         )
-        if (state.is_shard_done(shard_tag) or legacy_ok) and out_sf.exists():
-            with safe_open(str(out_sf), framework="pt", device="cpu") as ef:
-                for ek in ef.keys():
+
+        # Strict Anti-Skip Verification: NEVER skip a shard unless output file, byte length, header, keys & pending 2D state are 100% verified!
+        can_try_resume = state.is_shard_done(shard_tag) or bool(receipt) or legacy_ok
+        if can_try_resume:
+            resume_ok = True
+            resume_reason = "ok"
+            verified_keys: list[str] = []
+            restored_pending: list[tuple[tuple[str, str], int, Any]] = []
+
+            if receipt.get("empty_pending_only"):
+                # Shard only contributed pending 2D MoE experts to a subsequent shard
+                verified_keys = []
+            else:
+                ok_sf, verified_keys, sf_reason = verify_safetensors_file(
+                    out_sf,
+                    expected_size=receipt.get("out_bytes") if receipt else None,
+                    expected_keys=receipt.get("out_keys") if receipt else None,
+                    check_safe_open=True,
+                )
+                if not ok_sf:
+                    resume_ok = False
+                    resume_reason = sf_reason
+
+            # Verify & restore any cross-shard 2D MoE pending experts saved by this shard (unless their group is already committed!)
+            if resume_ok and receipt.get("pending_2d_items"):
+                for item in receipt["pending_2d_items"]:
+                    p_pref, p_suf, p_ei, p_fname = item["prefix"], item["proj_suffix"], int(item["expert_idx"]), item["file"]
+                    mkey_2d = f"{p_pref}.*.{p_suf}"
+                    if mkey_2d in committed_2d_groups:
+                        continue
+                    p_path = pending_2d_dir / p_fname
+                    ok_p, _, p_reason = verify_safetensors_file(p_path, expected_keys=["w"], check_safe_open=True)
+                    if not ok_p:
+                        resume_ok = False
+                        resume_reason = f"missing/corrupt pending 2D expert {p_fname} ({p_reason})"
+                        break
+                    with safe_open(str(p_path), framework="pt", device="cpu") as pf:
+                        restored_pending.append(((p_pref, p_suf), p_ei, pf.get_tensor("w").clone()))
+
+            if resume_ok:
+                for ek in verified_keys:
                     out_wmap[ek] = sname
-            total_out_bytes += out_sf.stat().st_size
-            if source_dir is not None and (source_dir / sname).exists():
-                total_in_bytes += (source_dir / sname).stat().st_size
-            state.mark_shard_done(shard_tag)
-            print(f"[ULTRON-X {s_idx}/{n_shards} | {pct:5.1f}%] [{bar}] Resume-skip {sname} (Cumul Out: {total_out_bytes/(1024**3):.2f} GB)", flush=True)
-            continue
+                for g_k, e_i, w_t in restored_pending:
+                    pending_2d_groups.setdefault(g_k, {})[e_i] = w_t
+                if isinstance(receipt.get("manifest_entries"), dict):
+                    tensor_manifest.update(receipt["manifest_entries"])
+                if not receipt.get("empty_pending_only") and out_sf.exists():
+                    total_out_bytes += out_sf.stat().st_size
+                if receipt.get("in_bytes"):
+                    total_in_bytes += int(receipt["in_bytes"])
+                elif source_dir is not None and (source_dir / sname).exists():
+                    total_in_bytes += (source_dir / sname).stat().st_size
+                if not state.is_shard_done(shard_tag):
+                    state.mark_shard_done(shard_tag, meta=receipt or None)
+                print(
+                    f"[ULTRON-X {s_idx}/{n_shards} | {pct:5.1f}%] [{bar}] Resume-verified {sname} (intact | Cumul Out: {total_out_bytes/(1024**3):.2f} GB)",
+                    flush=True,
+                )
+                continue
+
+            # Incomplete / corrupt shard detected -> NEVER skip; clean corrupt output and re-run this exact shard!
+            print(
+                f"[Resume Guard] Shard {s_idx}/{n_shards} ({sname}) incomplete/corrupt ({resume_reason}) "
+                "-> repairing & continuing right here (NEVER skipped)!",
+                flush=True,
+            )
+            if out_sf.exists():
+                try:
+                    out_sf.unlink()
+                except OSError:
+                    pass
+            state.unmark_shard_done(shard_tag)
 
         t_s = time.time()
         print(
@@ -608,21 +711,30 @@ def stream_compress_hf_to_ultron_x(
         )
         if source_dir is not None:
             raw_path = source_dir / sname
+            ok_raw, _, raw_reason = verify_safetensors_file(raw_path, check_safe_open=False)
+            if not ok_raw:
+                raise IOError(f"Local source shard '{raw_path}' is corrupted or incomplete ({raw_reason}).")
         else:
-            raw_path = Path(
-                download_retry_fn(
-                    hf_hub_download,
-                    repo_id=repo_id,
-                    filename=sname,
-                    revision=revision,
-                    token=token,
-                    local_dir=str(eph_dir),
-                )
+            assert hf_hub_download is not None
+            raw_path = resumable_download_hf_file(
+                download_fn=lambda **kw: download_retry_fn(hf_hub_download, **kw),
+                repo_id=repo_id,
+                filename=sname,
+                revision=revision,
+                token=token,
+                local_dir=eph_dir,
+                cache_dir=active_root / "hf_cache",
+                purge_blob_fn=purge_blob_fn,
+                max_retries=4,
             )
         in_shard_b = raw_path.stat().st_size
         total_in_bytes += in_shard_b
 
         out_tensors: dict[str, Any] = {}
+        shard_manifest_entries: dict[str, Any] = {}
+        added_pending_this_shard: list[tuple[tuple[str, str], int]] = []
+        flushed_groups_this_shard: list[tuple[str, str]] = []
+
         with safe_open(str(raw_path), framework="pt", device="cpu") as f:
             skeys = list(f.keys())
             skey_set = set(skeys)
@@ -682,9 +794,11 @@ def stream_compress_hf_to_ultron_x(
                 gkey_2d = (m2d_hit.group(1), m2d_hit.group(3)) if m2d_hit else None
                 if gkey_2d is not None and gkey_2d in moe_2d_counts:
                     ei_2d = int(m2d_hit.group(2))  # type: ignore[union-attr]
-                    pending_2d_groups.setdefault(gkey_2d, {})[ei_2d] = t.cpu()
+                    pending_2d_groups.setdefault(gkey_2d, {})[ei_2d] = t.detach().cpu().clone()
+                    added_pending_this_shard.append((gkey_2d, ei_2d))
                     if len(pending_2d_groups[gkey_2d]) >= moe_2d_counts[gkey_2d]:
-                        _flush_2d_moe_group(gkey_2d, out_tensors, sname)
+                        _flush_2d_moe_group(gkey_2d, out_tensors, sname, shard_manifest_entries)
+                        flushed_groups_this_shard.append(gkey_2d)
                     del t
                     continue
 
@@ -703,6 +817,7 @@ def stream_compress_hf_to_ultron_x(
                         out_tensors[fk] = sub_v
                         out_wmap[fk] = sname
                     tensor_manifest[k] = meta
+                    shard_manifest_entries[k] = meta
                 elif is_aux_ngram_embed:
                     packed_map, meta = _compress_ngram_table_pt(
                         t,
@@ -716,11 +831,15 @@ def stream_compress_hf_to_ultron_x(
                         out_tensors[fk] = sub_v
                         out_wmap[fk] = sname
                     tensor_manifest[k] = meta
+                    shard_manifest_entries[k] = meta
                 elif is_protected:
-                    ot = t.to(torch.bfloat16).contiguous() if (t.ndim >= 2 and t.dtype == torch.float32) else t.contiguous()
+                    ot = t.to(torch.bfloat16).contiguous() if (t.ndim >= 2 and t.dtype == torch.float32) else t.detach().clone().contiguous()
                     out_tensors[k] = ot
+                    del ot
                     out_wmap[k] = sname
-                    tensor_manifest[k] = {"codec": "bf16_protected", "shape": list(t.shape)}
+                    meta_p = {"codec": "bf16_protected", "shape": list(t.shape)}
+                    tensor_manifest[k] = meta_p
+                    shard_manifest_entries[k] = meta_p
                 else:
                     packed_map, meta = _compress_2d_dense_pt(
                         t,
@@ -737,28 +856,74 @@ def stream_compress_hf_to_ultron_x(
                         out_tensors[fk] = sub_v
                         out_wmap[fk] = sname
                     tensor_manifest[k] = meta
+                    shard_manifest_entries[k] = meta
                 del t
 
         # Flush any remaining pending 2D MoE groups on the final shard
         if s_idx == n_shards and pending_2d_groups:
             for rem_gk in list(pending_2d_groups.keys()):
-                _flush_2d_moe_group(rem_gk, out_tensors, sname)
+                _flush_2d_moe_group(rem_gk, out_tensors, sname, shard_manifest_entries)
+                flushed_groups_this_shard.append(rem_gk)
 
+        # Persist any still-pending cross-shard 2D MoE experts atomically BEFORE committing this shard!
+        flushed_set = set(flushed_groups_this_shard)
+        pending_receipt_items: list[dict[str, Any]] = []
+        for g_p, ei_p in added_pending_this_shard:
+            if g_p in flushed_set:
+                continue
+            if g_p in pending_2d_groups and ei_p in pending_2d_groups[g_p]:
+                pending_2d_dir.mkdir(parents=True, exist_ok=True)
+                p_fname = _pending_2d_filename(g_p, ei_p)
+                atomic_save_safetensors({"w": pending_2d_groups[g_p][ei_p]}, pending_2d_dir / p_fname)
+                pending_receipt_items.append(
+                    {"prefix": g_p[0], "proj_suffix": g_p[1], "expert_idx": ei_p, "file": p_fname}
+                )
+
+        out_keys_this_shard = sorted(out_tensors.keys())
         if out_tensors:
-            save_file(out_tensors, str(out_sf), metadata={"format": "pt", "codec": mode_u, "forged_by": "UltronForge"})
+            atomic_save_safetensors(
+                out_tensors,
+                out_sf,
+                metadata={"format": "pt", "codec": mode_u, "forged_by": "UltronForge"},
+            )
             out_shard_b = out_sf.stat().st_size
             total_out_bytes += out_shard_b
         else:
             out_shard_b = 0
         del out_tensors
 
-        # TRUE zero-blob purge immediately after each shard!
+        # Atomically commit manifest + per-shard receipt BEFORE purging raw source shard or pending buffers!
+        atomic_write_json(manifest_file, tensor_manifest)
+        shard_receipt = {
+            "shard_name": sname,
+            "mode": mode_u,
+            "in_bytes": in_shard_b,
+            "out_bytes": out_shard_b,
+            "out_keys": out_keys_this_shard,
+            "empty_pending_only": len(out_keys_this_shard) == 0,
+            "pending_2d_items": pending_receipt_items,
+            "manifest_entries": shard_manifest_entries,
+        }
+        state.mark_shard_done(shard_tag, meta=shard_receipt)
+
+        # Clean up pending 2D files ONLY AFTER the shard containing their flushed group has safely committed!
+        for fg in flushed_groups_this_shard:
+            committed_2d_groups.add(f"{fg[0]}.*.{fg[1]}")
+            if pending_2d_dir.exists():
+                dig = hashlib.sha1(f"{fg[0]}::{fg[1]}".encode("utf-8")).hexdigest()[:12]
+                for old_pf in pending_2d_dir.glob(f"grp_{dig}__e*.safetensors"):
+                    try:
+                        old_pf.unlink()
+                    except OSError:
+                        pass
+
+        # TRUE zero-blob purge ONLY AFTER atomic output + manifest + receipt are 100% committed!
+        gc.collect()
         if source_dir is None:
             purge_blob_fn(raw_path)
+            shutil.rmtree(eph_dir / ".cache", ignore_errors=True)
             shutil.rmtree(active_root / "hf_cache" / "hub", ignore_errors=True)
 
-        manifest_file.write_text(json.dumps(tensor_manifest, indent=2), encoding="utf-8")
-        state.mark_shard_done(shard_tag)
         processed_new_shards += 1
         if device == "cuda":
             torch.cuda.empty_cache()
@@ -774,9 +939,11 @@ def stream_compress_hf_to_ultron_x(
         )
 
     shutil.rmtree(eph_dir, ignore_errors=True)
+    shutil.rmtree(pending_2d_dir, ignore_errors=True)
     if len(shard_list) > 1:
-        (staging_dir / "model.safetensors.index.json").write_text(
-            json.dumps({"metadata": {"total_size": total_out_bytes, "codec": mode_u}, "weight_map": out_wmap}, indent=2)
+        atomic_write_json(
+            staging_dir / "model.safetensors.index.json",
+            {"metadata": {"total_size": total_out_bytes, "codec": mode_u}, "weight_map": out_wmap},
         )
 
     cfg_out = dict(raw_cfg)
@@ -786,7 +953,7 @@ def stream_compress_hf_to_ultron_x(
         "group_size": group_size,
         "salience": "activation_hessian" if hess_map else "spectral_leverage_kurtosis",
     }
-    (staging_dir / "config.json").write_text(json.dumps(cfg_out, indent=2), encoding="utf-8")
+    atomic_write_json(staging_dir / "config.json", cfg_out)
     write_ultron_x_hf_loader(staging_dir)
 
     out_gb = total_out_bytes / (1024**3)
