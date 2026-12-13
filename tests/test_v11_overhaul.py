@@ -201,3 +201,59 @@ def test_ultron_x_hyper_naming_hf_url_normalize_and_serve_notebook() -> None:
     assert len(nb_data["cells"]) == 3
     joined = "\n".join("".join(c.get("source", [])) for c in nb_data["cells"])
     assert "MODEL_TO_SERVE" in joined and "serve_model(" in joined and "HF_TOKEN" in joined
+
+
+def test_concrete_pretrained_model_without_from_config_loads_cleanly(tmp_path: Path, monkeypatch) -> None:
+    """Regression test: concrete PreTrainedModel classes (e.g. Qwen4MoeForConditionalGeneration) lack `.from_config`."""
+    import json
+    import sys
+    import types
+    import torch
+    import torch.nn as nn
+    from safetensors.torch import save_file
+
+    from ultronforge.compress.ultron_x_loader_standalone import load_ultron_x_model
+
+    class _DummyRotary(nn.Module):
+        def __init__(self, config) -> None:
+            super().__init__()
+            self.config = config
+            self.register_buffer("inv_freq", torch.linspace(1.0, 0.1, 8), persistent=False)
+
+    class _ConcreteQwen4LikeModel(nn.Module):
+        # Deliberately NO `.from_config` classmethod — mirrors real HF PreTrainedModel subclasses!
+        def __init__(self, config) -> None:
+            super().__init__()
+            self.config = config
+            self.embed_tokens = nn.Embedding(16, 8)
+            self.rotary_emb = _DummyRotary(config)
+            self.lm_head = nn.Linear(8, 16, bias=False)
+
+        def tie_weights(self) -> None:
+            self.lm_head.weight = self.embed_tokens.weight
+
+    class _DummyCfg:
+        architectures = ["ConcreteQwen4LikeModel"]
+        tie_word_embeddings = True
+
+    fake_tf = types.ModuleType("transformers")
+    fake_tf.ConcreteQwen4LikeModel = _ConcreteQwen4LikeModel  # type: ignore[attr-defined]
+    fake_tf.AutoModelForCausalLM = object  # type: ignore[attr-defined]
+    fake_tf.AutoConfig = types.SimpleNamespace(from_pretrained=lambda *a, **k: _DummyCfg())  # type: ignore[attr-defined]
+    fake_tf.AutoTokenizer = types.SimpleNamespace(from_pretrained=lambda *a, **k: "dummy_tok")  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "transformers", fake_tf)
+
+    ckpt = tmp_path / "qwen4_like"
+    ckpt.mkdir()
+    emb_w = torch.randn(16, 8, dtype=torch.bfloat16)
+    save_file({"embed_tokens.weight": emb_w}, str(ckpt / "model.safetensors"))
+    (ckpt / "ultron_x_manifest.json").write_text(
+        json.dumps({"embed_tokens.weight": {"codec": "bf16_protected", "shape": [16, 8]}}),
+        encoding="utf-8",
+    )
+
+    model, tok = load_ultron_x_model(ckpt, device="cpu", torch_dtype=torch.bfloat16, low_vram=True)
+    assert tok == "dummy_tok"
+    assert model.embed_tokens.weight.device.type == "cpu"
+    assert model.rotary_emb.inv_freq.device.type == "cpu"
+    assert model.lm_head.weight.data_ptr() == model.embed_tokens.weight.data_ptr()

@@ -877,13 +877,34 @@ def load_ultron_x_model(
     model_cls = _resolve_model_class(cfg)
 
     def _build_from_config() -> Any:
+        if hasattr(model_cls, "from_config"):
+            for kw in (
+                {"dtype": torch_dtype, "trust_remote_code": trust_remote_code},
+                {"torch_dtype": torch_dtype, "trust_remote_code": trust_remote_code},
+                {"trust_remote_code": trust_remote_code},
+                {},
+            ):
+                try:
+                    return model_cls.from_config(cfg, **kw)
+                except TypeError:
+                    continue
+        # Concrete PreTrainedModel subclass (e.g. Qwen4MoeForConditionalGeneration, LlamaForCausalLM)
+        # does not expose public `.from_config`; instantiate via `_from_config` or `model_cls(cfg)`.
+        prev_dt = torch.get_default_dtype()
         try:
-            return model_cls.from_config(cfg, dtype=torch_dtype, trust_remote_code=trust_remote_code)
-        except TypeError:
-            try:
-                return model_cls.from_config(cfg, torch_dtype=torch_dtype, trust_remote_code=trust_remote_code)
-            except TypeError:
-                return model_cls.from_config(cfg)
+            torch.set_default_dtype(torch_dtype)
+            if hasattr(model_cls, "_from_config"):
+                for kw in ({"dtype": torch_dtype}, {"torch_dtype": torch_dtype}, {}):
+                    try:
+                        return model_cls._from_config(cfg, **kw)
+                    except TypeError:
+                        continue
+            return model_cls(cfg)
+        except RuntimeError:
+            torch.set_default_dtype(prev_dt)
+            return model_cls(cfg)
+        finally:
+            torch.set_default_dtype(prev_dt)
 
     if not low_vram:
         state = unpack_ultron_x_state_dict(ckpt_dir, device=str(dev), target_dtype=torch_dtype)
@@ -1106,18 +1127,44 @@ def load_ultron_x_model(
             loaded_prot += 1
         print(f"  [Protected BF16] Loaded {loaded_prot} lossless critical tensors on {dev.type.upper()}", flush=True)
 
-    # 5. Materialize any remaining non-persistent meta buffers (e.g. RotaryEmbedding.inv_freq)
-    for mod in model.modules():
+    # 5. Materialize any remaining non-persistent meta buffers (e.g. RotaryEmbedding.inv_freq on text/vision towers)
+    for mname, mod in model.named_modules():
         has_meta_buf = any(b.device.type == "meta" for b in mod.buffers(recurse=False))
-        if has_meta_buf and hasattr(mod, "config"):
+        if not has_meta_buf:
+            continue
+        rebuilt = False
+        cand_cfgs: list[Any] = []
+        if hasattr(mod, "config"):
+            cand_cfgs.append(mod.config)
+        if ("visual" in mname or "vision" in mname) and getattr(cfg, "vision_config", None) is not None:
+            cand_cfgs.append(cfg.vision_config)
+        if getattr(cfg, "text_config", None) is not None:
+            cand_cfgs.append(cfg.text_config)
+        cand_cfgs.append(cfg)
+        for c_arg in cand_cfgs:
             try:
-                fresh = mod.__class__(mod.config).to(dev)
+                fresh = mod.__class__(c_arg).to(dev)
+                for bname, bval in fresh.named_buffers(recurse=False):
+                    mod.register_buffer(bname, bval, persistent=False)
+                rebuilt = True
+                break
+            except Exception:
+                continue
+        if not rebuilt:
+            try:
+                fresh = mod.__class__().to(dev)
                 for bname, bval in fresh.named_buffers(recurse=False):
                     mod.register_buffer(bname, bval, persistent=False)
             except Exception:
                 pass
 
-    if getattr(cfg, "tie_word_embeddings", False) and hasattr(model, "tie_weights"):
+    tie_emb = bool(
+        getattr(cfg, "tie_word_embeddings", False)
+        or getattr(getattr(cfg, "text_config", None), "tie_word_embeddings", False)
+    )
+    lm_head_mod = getattr(model, "lm_head", None)
+    lm_head_meta = bool(lm_head_mod is not None and hasattr(lm_head_mod, "weight") and lm_head_mod.weight.device.type == "meta")
+    if (tie_emb or lm_head_meta) and hasattr(model, "tie_weights"):
         model.tie_weights()
 
     model.eval()
@@ -1143,7 +1190,8 @@ def run_quick_intelligence_suite(
         ("Technical Explanation", "Jelaskan dalam 3 poin singkat perbedaan Sparse MoE dan Dense LLM."),
     ]
     results: list[dict[str, str]] = []
-    dev = next((p.device for p in model.parameters() if p.device.type != "meta"), torch.device("cpu"))
+    cuda_dev = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
+    dev = cuda_dev or next((p.device for p in model.parameters() if p.device.type != "meta"), torch.device("cpu"))
     for title, prompt in prompts:
         if hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
             text = tokenizer.apply_chat_template(
