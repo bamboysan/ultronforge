@@ -145,6 +145,7 @@ GPU_FORMAT_IDS = {
     "HQQ_4BIT", "HQQ_3BIT", "HQQ_2BIT", "BNB_INT8", "BNB_NF4",
 }
 GGUF_FORMAT_IDS = {
+    "ULTRON_GGUF_DYNAMIC",
     "BF16", "F16", "Q8_0", "Q6_K", "Q5_K_M", "Q5_K_S", "Q4_K_M", "Q4_K_S",
     "IQ4_NL", "IQ4_XS", "Q3_K_M", "Q3_K_S", "IQ3_M", "IQ3_XS", "Q2_K",
     "IQ2_M", "IQ2_XS", "IQ2_XXS", "IQ1_M", "IQ1_S",
@@ -171,6 +172,25 @@ class QuantizationConfig(BaseModel):
     gguf_protect_output_type: str = "Q6_K"
     gguf_protect_embed_type: str = "Q6_K"
     group_size: int = Field(128, ge=32, le=512)
+    # ULTRON-GGUF v2 Controls (100% standard .gguf runnable natively in Ollama / LM Studio / llama.cpp!)
+    target_size_gb: Optional[float] = Field(
+        None, gt=0.0, description="Exact target GGUF size in GB for ULTRON_GGUF_DYNAMIC KL-Knapsack solver."
+    )
+    target_bpw: Optional[float] = Field(
+        None, gt=0.5, le=16.0, description="Optional explicit average bits-per-weight target for ULTRON_GGUF_DYNAMIC."
+    )
+    enable_fusable_rotation: bool = Field(
+        True,
+        description="Apply exact offline-fusable global orthogonal rotation (0% runtime overhead) on compatible Pre-RMSNorm models.",
+    )
+    enable_kl_knapsack: bool = Field(
+        True,
+        description="Solve per-tensor mixed-precision KL-Knapsack allocation for ULTRON_GGUF_DYNAMIC / targeted GGUF.",
+    )
+    enable_obc_scale_distill: bool = Field(
+        True,
+        description="Enable Direct-GGML Cholesky Inverse-Hessian OBC & Zero-Overhead Superblock Scale Self-Distillation.",
+    )
 
     @model_validator(mode="after")
     def enforce_single_output_target(self) -> "QuantizationConfig":

@@ -421,6 +421,18 @@ def api_bench_arena(req: BenchArenaRequest) -> dict[str, Any]:
     }
 
 
+@app.post("/api/bench/gguf-v2")
+def api_bench_gguf_v2(req: BenchArenaRequest) -> dict[str, Any]:
+    from ultronforge.eval.arena import run_gguf_v2_benchmark
+
+    out_dir = RUNS_DIR / f"bench_gguf_v2_seed{req.seed}"
+    report = run_gguf_v2_benchmark(seed=req.seed, output_dir=out_dir)
+    return {
+        "report": report,
+        "artifact_json": str((out_dir / "gguf_v2_arena_report.json").relative_to(BASE_DIR)).replace("\\", "/"),
+    }
+
+
 @app.get("/api/reports")
 def api_list_reports() -> dict[str, Any]:
     reports = []

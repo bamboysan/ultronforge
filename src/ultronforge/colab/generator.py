@@ -1012,9 +1012,12 @@ def generate_universal_colab_launcher(
     github_branch: str = "main",
 ) -> nbformat.NotebookNode:
     """Create the interactive global open-source Google Colab notebook (Compress -> Publish -> Verify -> Serve+Tunnel)."""
-    md = f"""# UltronForge — Universal 1-to-1 Open-Source LLM Compression, Verification & Serving Platform
+    md = f"""# UltronForge v2.0 — Universal 1-to-1 Open-Source LLM Compression, Verification & Serving Platform
 
-Runs directly from GitHub (`{github_repo}`) with support for **ULTRON-X v5.0 Adaptive SVQ HSR-Codec** (Byte-Aligned SVQ-2D/3D/4D, Boundary Layer Boost, Lossless Ultra-Sparse Attention, 2D/3D DeltaMoE, Zipfian LRU Cache, OCP MXFP4/NVFP4), **GGUF (`llama.cpp` + `imatrix`)**, **FP8**, **HQQ**, **BitsAndBytes**, optional **External Cloud Storage Spillover** (e.g. Google Drive), **Fidelity Verification**, and an **OpenAI & Ollama-Compatible API Server with Instant Public HTTPS Tunnel**.
+Runs directly from GitHub (`{github_repo}`) with our **2-Pillar Compression Architecture**:
+- **Pillar 1 — `ULTRON-GGUF v2` (`ULTRON_GGUF_DYNAMIC`, Native Ollama / `llama.cpp` Max `tok/s`):** Offline-Fusable Global Orthogonal Rotation (`0%` runtime overhead) + Automated KL-Divergence Knapsack (`TARGET_SIZE_GB`) + Balanced `imatrix` + Direct-GGML OBC + auto-generated Ollama `Modelfile` (`ollama run hf.co/<user>/<repo>`).
+- **Pillar 2 — `ULTRON-X v5.3` (`ULTRON_X_EXTREME` / `HYPER` / `ULTRA`, Day-0 & Giant Frontier Models):** Byte-Aligned Adaptive SVQ-2D/3D/4D, Native CUDA C++ SVQ + `13 µs` GatedDeltaNet kernels, Full-Block `CUDAGraphs`, 2D/3D DeltaMoE, Zipfian LRU Cache, OCP MXFP4/NVFP4.
+- Plus **FP8**, **HQQ**, **BitsAndBytes**, optional **External Cloud Storage Spillover** (e.g. Google Drive), **Fidelity Verification**, and an **OpenAI & Ollama-Compatible API Server with Instant Public HTTPS Tunnel**.
 
 ### Setup Secrets in Google Colab (Left Sidebar Key Icon)
 1. `HF_TOKEN`: Hugging Face Token (`Write` scope) for gated model access and publishing compressed models to Hugging Face Hub.
@@ -1078,7 +1081,8 @@ print(f"[UltronForge] Ready from github.com/{{GITHUB_REPO}} ({{GITHUB_BRANCH}})"
 import os, re
 
 MODEL_INPUT = ""  # @param {type:"string"}
-OUTPUT_FORMAT = "ULTRON_X_EXTREME"  # @param ["ULTRON_X_EXTREME", "ULTRON_X_HYPER", "ULTRON_X_ULTRA", "Q4_K_M", "IQ4_XS", "IQ4_NL", "Q5_K_M", "Q6_K", "Q8_0", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "FULL_BF16", "AUTO"]
+OUTPUT_FORMAT = "ULTRON_GGUF_DYNAMIC"  # @param ["ULTRON_GGUF_DYNAMIC", "ULTRON_X_EXTREME", "ULTRON_X_HYPER", "ULTRON_X_ULTRA", "Q4_K_M", "IQ4_XS", "IQ4_NL", "Q5_K_M", "Q6_K", "Q8_0", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "FULL_BF16", "AUTO"]
+TARGET_SIZE_GB = 0.0  # @param {type:"number"}
 STORAGE_MODE = "auto"  # @param ["auto", "external_mount_spillover", "streaming_shard_by_shard", "local_workspace"]
 MOUNT_EXTERNAL_STORAGE = True  # @param {type:"boolean"}
 EXTERNAL_STORAGE_PATH = "/content/drive/MyDrive/UltronForge_Workspace"  # @param {type:"string"}
@@ -1139,7 +1143,11 @@ recipe = ForgeRecipe(
     storage=StorageConfig(mode=STORAGE_MODE, external_mount_path=EXTERNAL_STORAGE_PATH.strip() or "/content/drive/MyDrive/UltronForge_Workspace"),
     publish=PublishConfig(push_to_hub=bool(hub_target), hub_repo_id=hub_target, private=PRIVATE_HF_REPO),
 )
-recipe.compress.quantization = QuantizationConfig(target_format=OUTPUT_FORMAT)
+_target_gb = float(globals().get("TARGET_SIZE_GB", 0.0) or 0.0)
+recipe.compress.quantization = QuantizationConfig(
+    target_format=OUTPUT_FORMAT,
+    target_size_gb=_target_gb if _target_gb > 0.0 else None,
+)
 
 summary = run_compression_pipeline(recipe, auto_hessian_calib=bool(globals().get("AUTO_HESSIAN_CALIB", False)))
 LAST_ARTIFACT_PATH = summary.get("output", {}).get("path", "")
@@ -1161,7 +1169,9 @@ if hub_target:
         print(f"  from ultron_x_loader import load_ultron_x_model", flush=True)
         print(f"  model, tokenizer = load_ultron_x_model('./{slug}')", flush=True)
     elif str(out_info.get("path", "")).endswith(".gguf"):
-        print(f"\\n[Run with llama.cpp / Ollama]:", flush=True)
+        print(f"\\n[Run Instantly in Ollama (1 Command, Max Native tok/s)]:", flush=True)
+        print(f"  ollama run hf.co/{hub_target}", flush=True)
+        print(f"\\n[Or Run with llama.cpp]:", flush=True)
         print(f"  llama-cli -hf {hub_target}:{out_info.get('format')}", flush=True)
 print("=" * 72, flush=True)
 '''
@@ -1261,7 +1271,7 @@ if is_ultron_x:
                 path_in_repo="ultron_x_loader.py",
                 repo_id=sync_repo_id,
                 repo_type="model",
-                commit_message="Sync ULTRON-X v5.1 Turbo loader (Native CUDA C++ SVQ + Per-Layer CUDAGraph + Conv1d)",
+                commit_message="Sync ULTRON-X v5.3 Turbo loader (Native CUDA C++ SVQ + 13us GatedDeltaNet + Full-Block CUDAGraphs)",
             )
             _cu_file = comp_dir / "ultron_x_svq_fused.cu"
             if _cu_file.exists():
@@ -1270,9 +1280,9 @@ if is_ultron_x:
                     path_in_repo="ultron_x_svq_fused.cu",
                     repo_id=sync_repo_id,
                     repo_type="model",
-                    commit_message="Sync ULTRON-X v5.1 Native CUDA C++ SVQ+Outlier+Conv1d kernel source",
+                    commit_message="Sync ULTRON-X v5.3 Native CUDA C++ SVQ+Outlier+Conv1d+GatedDeltaNet kernel source",
                 )
-            print(f"[HF Hub] Synced v5.1 Turbo loader + CUDA C++ kernel -> https://huggingface.co/{sync_repo_id}", flush=True)
+            print(f"[HF Hub] Synced v5.3 Turbo loader + CUDA C++ kernel -> https://huggingface.co/{sync_repo_id}", flush=True)
         except Exception as _sync_err:
             print(f"[HF Hub] Loader sync skipped ({_sync_err})", flush=True)
 

@@ -238,13 +238,47 @@ def bench(
         "--arena",
         help="Run the reproducible 3-Architecture Frontier Stress Arena (Dense, 2D MoE, 3D MoE+PLE).",
     ),
+    gguf_arena: bool = typer.Option(
+        False,
+        "--gguf-arena",
+        help="Run the ULTRON-GGUF v2 Head-to-Head Arena (Rotated + KL-Knapsack + OBC + Scale-Distill vs Stock GGUF).",
+    ),
     seed: int = typer.Option(42, "--seed", help="Random seed for reproducible arena execution."),
     output: Path = typer.Option(Path("runs/bench_arena"), "-o", "--output", help="Output directory for JSON/MD/SVG benchmark artifacts."),
     max_new_tokens: int = typer.Option(96, "--max-new-tokens", help="Max generated tokens per GSM8K/reasoning item in live mode."),
     trust_remote_code: bool = typer.Option(False, "--trust-remote-code", help="Explicit opt-in for custom repo Python code."),
 ) -> None:
-    """Run UltronForge Public Benchmark Arena (3-Architecture Pareto Suite OR Live Model/API Benchmark)."""
-    from ultronforge.eval.arena import benchmark_live_model, run_three_architecture_arena
+    """Run UltronForge Public Benchmark Arena (ULTRON-X 3-Arch, ULTRON-GGUF v2, OR Live Model/API Benchmark)."""
+    from ultronforge.eval.arena import benchmark_live_model, run_gguf_v2_benchmark, run_three_architecture_arena
+
+    if gguf_arena:
+        console.print(f"[bold cyan]Running ULTRON-GGUF v2 Head-to-Head Arena (seed={seed})...[/bold cyan]")
+        rep = run_gguf_v2_benchmark(seed=seed, output_dir=output)
+        rot_r = rep["rotation_report"]
+        console.print(
+            f"[green]Offline-Fusable Rotation:[/green] Kurtosis {rot_r['mean_kurtosis_before']} -> "
+            f"{rot_r['mean_kurtosis_after']} ({rot_r['outlier_kurtosis_reduction']}x smoother) | "
+            f"Exact Invariance KL={rep['rotation_invariance_kl']:.7f}"
+        )
+        tbl = Table(title="ULTRON-GGUF v2 vs Stock llama.cpp (100% Native Ollama Binary Blocks, 0% Runtime Overhead)")
+        tbl.add_column("Method", style="cyan", no_wrap=True)
+        tbl.add_column("Eff. BPW", justify="right")
+        tbl.add_column("Ratio", justify="right", style="magenta")
+        tbl.add_column("PPL", justify="right")
+        tbl.add_column("Logit KL ↓", justify="right", style="yellow")
+        tbl.add_column("Top-1 ↑", justify="right", style="bold green")
+        for r in rep["results"]:
+            tbl.add_row(
+                f"[bold]{r['method']}[/bold]" if "ULTRON-GGUF" in r["method"] else r["method"],
+                f"{r['effective_bpw']:.2f}",
+                f"{r['ratio_vs_bf16']:.2f}x",
+                f"{r['ppl']:.3f}",
+                f"{r['kl_div']:.5f}",
+                f"{r['top1_agree_pct']:.1f}%",
+            )
+        console.print(tbl)
+        console.print(f"[bold green]Complete in {rep['elapsed_seconds']}s[/bold green] -> [cyan]{output / 'gguf_v2_arena_report.json'}[/cyan]")
+        return
 
     if model and not arena:
         console.print(f"[bold cyan]Benchmarking live target:[/bold cyan] {model}")

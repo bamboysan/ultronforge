@@ -31,8 +31,10 @@ def generate_hf_model_card(
     tags = ["ultronforge", "compressed", "high-fidelity"]
     if target_fmt.startswith("ULTRON_X_"):
         tags.extend(["ultron-x", "hsr-codec"])
+    if target_fmt == "ULTRON_GGUF_DYNAMIC":
+        tags.extend(["ultron-gguf-v2", "ollama"])
     if qcfg.gguf_quants:
-        tags.append("gguf")
+        tags.extend(["gguf", "llama-cpp"])
     if any("FP8" in g.upper() for g in qcfg.gpu_quants):
         tags.append("fp8")
     if any("AWQ" in g.upper() for g in qcfg.gpu_quants):
@@ -75,9 +77,13 @@ def generate_hf_model_card(
         for gg in qcfg.gguf_quants:
             sz = measured_gb if measured_gb is not None else est.artifact_sizes_gb.get(gg.upper(), 0.0)
             prefix = "" if measured_gb is not None else "~"
-            imat = " + `imatrix` Mixed-Precision" if qcfg.use_imatrix and gg.upper() not in ("F16", "BF16") else ""
+            if gg.upper() == "ULTRON_GGUF_DYNAMIC":
+                desc_gg = "**ULTRON-GGUF v2** (Offline-Fusable Orthogonal Rotation + Automated KL-Knapsack + `imatrix`)"
+            else:
+                imat = " + `imatrix` Mixed-Precision" if qcfg.use_imatrix and gg.upper() not in ("F16", "BF16") else ""
+                desc_gg = f"GGUF `{gg.upper()}`{imat}"
             art_rows.append(
-                f"| `{recipe.name}-{gg.upper()}.gguf` | GGUF `{gg.upper()}`{imat} | {prefix}{sz:.2f} GB{ratio_tag} | `llama.cpp` / Ollama / LM Studio |"
+                f"| `{recipe.name}-{gg.upper()}.gguf` | {desc_gg} | {prefix}{sz:.2f} GB{ratio_tag} | Native Ollama / LM Studio / `llama.cpp` (Max `tok/s`) |"
             )
     if arch.mtp_mode == "attach_draft":
         art_rows.append(
@@ -144,17 +150,42 @@ ultronforge serve {hub_repo} --port 8000 --tunnel
 ### 4. Run Directly on Google Colab (Zero Compression Needed -> Instant Tunnel URL)
 Open `notebooks/serve_ultronforge_colab.ipynb` in Google Colab (GPU runtime), paste `{hub_repo}` into `MODEL_TO_SERVE`, and run to download this model and get an instant OpenAI & Ollama-compatible public HTTPS Tunnel URL."""
     elif qcfg.gguf_quants:
-        gg_tag = qcfg.gguf_quants[0]
-        usage_block = f"""## Download & Usage (GGUF)
+        gg_tag = qcfg.gguf_quants[0].upper()
+        v2_notes = ""
+        if actual_artifact:
+            rot_r = actual_artifact.get("rotation_report") or {}
+            ks_r = actual_artifact.get("knapsack_plan") or {}
+            bullets = []
+            if rot_r.get("applied"):
+                bullets.append(
+                    f"- **Offline-Fusable Orthogonal Rotation:** Applied (`{rot_r.get('rotated_tensors')}` tensors, "
+                    f"outlier kurtosis reduced `{rot_r.get('outlier_kurtosis_reduction')}x`, **0% runtime overhead**)"
+                )
+            if ks_r:
+                bullets.append(
+                    f"- **KL-Knapsack Mixed-Precision Plan:** `{ks_r.get('effective_bpw')} bpw` "
+                    f"(base `{ks_r.get('dominant_base_quant')}`, `{ks_r.get('distortion_reduction_vs_uniform')}x` lower distortion than uniform quant)"
+                )
+            if bullets:
+                v2_notes = "\n### ULTRON-GGUF v2 Optimization Telemetry\n\n" + "\n".join(bullets) + "\n"
+        usage_block = f"""{v2_notes}## Download & Usage (100% Native Ollama / LM Studio / `llama.cpp`)
 
-### Download via Hugging Face CLI
+### 1. Run Immediately in Ollama (1 Command, Zero Modding!)
 ```bash
-huggingface-cli download {hub_repo} --local-dir ./{recipe.name}
+ollama run hf.co/{hub_repo}
 ```
 
-### Run directly with `llama.cpp`
+### 2. Or Import Locally with Auto-Generated `Modelfile`
 ```bash
-llama-cli -hf {hub_repo}:{gg_tag} -p "Explain orthogonal Hadamard rotation in neural network quantization."
+huggingface-cli download {hub_repo} --local-dir ./{recipe.name}
+cd ./{recipe.name}
+ollama create {recipe.name.lower()} -f Modelfile
+ollama run {recipe.name.lower()}
+```
+
+### 3. Run Directly with `llama.cpp` (`llama-cli` / `llama-server`)
+```bash
+llama-cli -hf {hub_repo}:{gg_tag} -p "Explain offline-fusable orthogonal rotation in LLM quantization."
 ```"""
     else:
         usage_block = f"""## Download & Usage (Transformers / vLLM)

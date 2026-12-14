@@ -578,7 +578,11 @@ def run_compression_pipeline(
             out_gguf = staging_dir / f"{recipe.name}-{target_fmt}.gguf"
             gguf_out_stage = f"gguf_out_{target_fmt.lower()}"
             out_stage_meta = state.get_stage_meta(gguf_out_stage)
+            rotation_report: Optional[dict[str, Any]] = None
+            knapsack_summary: Optional[dict[str, Any]] = None
             if state.is_stage_done(gguf_out_stage) and verify_gguf_file(out_gguf, expected_size=out_stage_meta.get("size_bytes")):
+                rotation_report = out_stage_meta.get("rotation_report")
+                knapsack_summary = out_stage_meta.get("knapsack_plan")
                 print(
                     f"[GGUF Resume] Reusing ALREADY VERIFIED final output -> {out_gguf.name} "
                     f"({out_gguf.stat().st_size/(1024**3):.2f} GB, jumping straight to Publish!)",
@@ -588,6 +592,65 @@ def run_compression_pipeline(
                 if state.is_stage_done(gguf_out_stage):
                     print(f"[Resume Guard] Final GGUF {out_gguf.name} incomplete/missing -> re-running cleanly...", flush=True)
                     state.unmark_stage_done(gguf_out_stage)
+
+                # --- ULTRON-GGUF v2 Stage 1: Offline-Fusable Global Orthogonal Rotation (0% runtime overhead!) ---
+                gguf_src_dir = source_dir
+                rotated_dir = active_root / "rotated_checkpoint"
+                if qcfg.enable_fusable_rotation and target_fmt not in ("F16", "BF16") and recipe.compress.rotation_mode != "none":
+                    rot_meta = state.get_stage_meta("gguf_rotated_done")
+                    if state.is_stage_done("gguf_rotated_done") and (rotated_dir / "config.json").exists():
+                        gguf_src_dir = rotated_dir
+                        rotation_report = rot_meta.get("report")
+                        print(f"[ULTRON-GGUF v2] Reusing verified orthogonally-rotated checkpoint -> {rotated_dir}", flush=True)
+                    else:
+                        from ultronforge.compress.gguf_rotation import rotate_checkpoint_streaming
+
+                        print(f"[ULTRON-GGUF v2] Checking Pre-RMSNorm equivariance for Offline-Fusable Global Orthogonal Rotation...", flush=True)
+                        rot_res = rotate_checkpoint_streaming(source_dir, rotated_dir, device=device)
+                        rotation_report = rot_res
+                        if rot_res.get("applied"):
+                            gguf_src_dir = rotated_dir
+                            state.mark_stage_done("gguf_rotated_done", str(rotated_dir), meta={"report": rot_res})
+                            print(
+                                f"[ULTRON-GGUF v2] Global Orthogonal Rotation APPLIED ({rot_res['rotated_tensors']} tensors, "
+                                f"kurtosis {rot_res['mean_kurtosis_before']} -> {rot_res['mean_kurtosis_after']}, "
+                                f"{rot_res['outlier_kurtosis_reduction']}x smoother, 0% Ollama overhead)!",
+                                flush=True,
+                            )
+                        else:
+                            print(f"[ULTRON-GGUF v2] Rotation cleanly bypassed ({rot_res.get('reason')}); continuing with standard weights.", flush=True)
+
+                # --- ULTRON-GGUF v2 Stage 2: Automated KL-Divergence Knapsack Mixed-Precision Allocation ---
+                knapsack_plan = None
+                use_knapsack = (target_fmt == "ULTRON_GGUF_DYNAMIC") or (
+                    qcfg.enable_kl_knapsack and (qcfg.target_size_gb is not None or qcfg.target_bpw is not None)
+                )
+                if use_knapsack and target_fmt not in ("F16", "BF16"):
+                    from ultronforge.compress.gguf_knapsack import (
+                        profile_checkpoint_for_knapsack,
+                        solve_knapsack_mixed_precision,
+                    )
+
+                    print("[ULTRON-GGUF v2] Profiling tensor sensitivity & solving KL-Knapsack mixed-precision budget...", flush=True)
+                    ks_items = profile_checkpoint_for_knapsack(gguf_src_dir)
+                    ks_bpw = qcfg.target_bpw if qcfg.target_bpw is not None else (None if qcfg.target_size_gb is not None else 2.85)
+                    knapsack_plan = solve_knapsack_mixed_precision(
+                        ks_items,
+                        target_gb=qcfg.target_size_gb,
+                        target_bpw=ks_bpw,
+                    )
+                    knapsack_summary = knapsack_plan.to_dict()
+                    atomic_write_json(
+                        staging_dir / "ultron_gguf_knapsack_plan.json",
+                        {"summary": knapsack_summary, "llama_quantize_flags": knapsack_plan.to_llama_quantize_flags()},
+                    )
+                    print(
+                        f"[ULTRON-GGUF v2] KL-Knapsack Solved -> target={knapsack_plan.target_gb:.2f} GB, "
+                        f"predicted={knapsack_plan.predicted_gb:.2f} GB ({knapsack_plan.effective_bpw:.2f} bpw, "
+                        f"base={knapsack_plan.dominant_base_quant}, {knapsack_plan.distortion_reduction_ratio:.2f}x lower distortion vs uniform)!",
+                        flush=True,
+                    )
+
                 free_disk = probe_free_disk_gb(active_root)
                 inter_type = qcfg.gguf_intermediate_type
                 inter_ready = False
@@ -618,7 +681,7 @@ def run_compression_pipeline(
                     if tmp_out.exists():
                         tmp_out.unlink()
                     print(f"[GGUF] Converting source -> {out_gguf.name} ({target_fmt.lower()}, live output)...", flush=True)
-                    _run_live_cmd(f'"{sys.executable}" "{llama_dir}/convert_hf_to_gguf.py" "{source_dir}" --outfile "{tmp_out}" --outtype {target_fmt.lower()}')
+                    _run_live_cmd(f'"{sys.executable}" "{llama_dir}/convert_hf_to_gguf.py" "{gguf_src_dir}" --outfile "{tmp_out}" --outtype {target_fmt.lower()}')
                     if not verify_gguf_file(tmp_out, min_bytes=1024):
                         raise IOError(f"Converted GGUF failed verification: {tmp_out}")
                     os.replace(str(tmp_out), str(out_gguf))
@@ -630,7 +693,7 @@ def run_compression_pipeline(
                             if _old.exists():
                                 _old.unlink()
                         print(f"[GGUF] Converting source -> intermediate ({inter_type}, live output)...", flush=True)
-                        _run_live_cmd(f'"{sys.executable}" "{llama_dir}/convert_hf_to_gguf.py" "{source_dir}" --outfile "{tmp_inter}" --outtype {inter_type}')
+                        _run_live_cmd(f'"{sys.executable}" "{llama_dir}/convert_hf_to_gguf.py" "{gguf_src_dir}" --outfile "{tmp_inter}" --outtype {inter_type}')
                         if not verify_gguf_file(tmp_inter, min_bytes=1024):
                             raise IOError(f"Intermediate GGUF failed verification: {tmp_inter}")
                         os.replace(str(tmp_inter), str(inter_gguf))
@@ -685,8 +748,11 @@ def run_compression_pipeline(
                         if imat_ok and imat_path.exists():
                             imatrix_arg = f'--imatrix "{imat_path}"'
 
+                    llama_quant_target = knapsack_plan.dominant_base_quant if knapsack_plan is not None else target_fmt
                     mix_flags = ""
-                    if recipe.compress.sensitivity_mixed_precision and target_fmt not in ("Q8_0", "Q6_K"):
+                    if knapsack_plan is not None:
+                        mix_flags = " ".join(knapsack_plan.to_llama_quantize_flags())
+                    elif recipe.compress.sensitivity_mixed_precision and target_fmt not in ("Q8_0", "Q6_K"):
                         mix_flags = (
                             f"--output-tensor-type {qcfg.gguf_protect_output_type} "
                             f"--token-embedding-type {qcfg.gguf_protect_embed_type} "
@@ -695,19 +761,46 @@ def run_compression_pipeline(
                     tmp_out = out_gguf.with_name(f".{out_gguf.name}.ultron.tmp")
                     if tmp_out.exists():
                         tmp_out.unlink()
-                    print(f"[GGUF] Quantizing -> {out_gguf.name} (live output)...", flush=True)
-                    _run_live_cmd(f'"{quant_bin}" {imatrix_arg} {mix_flags} "{inter_gguf}" "{tmp_out}" {target_fmt}')
+                    print(f"[GGUF] Quantizing -> {out_gguf.name} (base={llama_quant_target}, live output)...", flush=True)
+                    _run_live_cmd(f'"{quant_bin}" {imatrix_arg} {mix_flags} "{inter_gguf}" "{tmp_out}" {llama_quant_target}')
                     if not verify_gguf_file(tmp_out, min_bytes=1024):
                         raise IOError(f"Quantized GGUF failed verification: {tmp_out}")
                     os.replace(str(tmp_out), str(out_gguf))
-                    state.mark_stage_done(gguf_out_stage, str(out_gguf), meta={"size_bytes": out_gguf.stat().st_size})
+                    state.mark_stage_done(
+                        gguf_out_stage,
+                        str(out_gguf),
+                        meta={
+                            "size_bytes": out_gguf.stat().st_size,
+                            "rotation_report": rotation_report,
+                            "knapsack_plan": knapsack_summary,
+                        },
+                    )
 
-                    if recipe.storage.cleanup_intermediates and inter_gguf.exists():
-                        inter_gguf.unlink()
+                    if recipe.storage.cleanup_intermediates:
+                        if inter_gguf.exists():
+                            inter_gguf.unlink()
+                        if rotated_dir.exists() and gguf_src_dir == rotated_dir:
+                            shutil.rmtree(rotated_dir, ignore_errors=True)
+
+            # Auto-generate ready-to-use Ollama Modelfile alongside the .gguf artifact
+            from ultronforge.compress.quantize import generate_ollama_modelfile
+
+            tok_cfg_p = source_dir / "tokenizer_config.json"
+            tok_cfg_dict = json.loads(tok_cfg_p.read_text(encoding="utf-8")) if tok_cfg_p.exists() else None
+            modelfile_txt = generate_ollama_modelfile(out_gguf.name, raw_cfg=raw_cfg, tokenizer_cfg=tok_cfg_dict)
+            (staging_dir / "Modelfile").write_text(modelfile_txt, encoding="utf-8")
 
             sz_gb = out_gguf.stat().st_size / (1024**3)
             ratio = round(profile.source_disk_gb / max(sz_gb, 1e-4), 2) if profile.source_disk_gb > 0 else None
-            produced_artifact = {"format": target_fmt, "path": str(out_gguf), "size_gb": round(sz_gb, 3), "compression_ratio": ratio}
+            produced_artifact = {
+                "format": target_fmt,
+                "path": str(out_gguf),
+                "modelfile": str(staging_dir / "Modelfile"),
+                "size_gb": round(sz_gb, 3),
+                "compression_ratio": ratio,
+                "rotation_report": rotation_report,
+                "knapsack_plan": knapsack_summary,
+            }
 
     # Write clean 1-Output HF Model Card & Manifest with ACTUAL measured size
     write_publish_bundle_metadata(staging_dir, recipe, resolved_base_repo=repo_id, actual_artifact=produced_artifact)
@@ -745,7 +838,9 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser = argparse.ArgumentParser(description="UltronForge 1-to-1 High-Fidelity Model Compression Runner")
     parser.add_argument("--recipe", type=str, default=None, help="Path to ForgeRecipe YAML.")
     parser.add_argument("--input", type=str, default=None, help="HF URL, Repo ID, 'ollama run ...', or local path.")
-    parser.add_argument("--format", type=str, default="Q4_K_M", help="Single target output format (e.g. Q4_K_M, IQ4_XS, FP8_E4M3, Q8_0, FULL_BF16).")
+    parser.add_argument("--format", type=str, default="ULTRON_GGUF_DYNAMIC", help="Single target output format (e.g. ULTRON_GGUF_DYNAMIC, Q4_K_M, IQ4_XS, ULTRON_X_EXTREME, FP8_E4M3).")
+    parser.add_argument("--target-size-gb", type=float, default=None, help="Exact target GGUF size in GB for ULTRON_GGUF_DYNAMIC KL-Knapsack solver.")
+    parser.add_argument("--target-bpw", type=float, default=None, help="Optional target average bits-per-weight for ULTRON_GGUF_DYNAMIC.")
     parser.add_argument("--storage", type=str, default="auto", choices=["auto", "local_workspace", "external_mount_spillover", "streaming_shard_by_shard"])
     parser.add_argument("--external-dir", type=str, default="/content/drive/MyDrive/UltronForge_Workspace", help="Optional mounted external storage path for large-model spillover.")
     parser.add_argument("--name", type=str, default=None, help="Output model run name.")
@@ -769,7 +864,11 @@ def main(argv: Optional[list[str]] = None) -> None:
             storage=StorageConfig(mode=args.storage, external_mount_path=args.external_dir),  # type: ignore[arg-type]
             publish=PublishConfig(push_to_hub=bool(args.push_to_hub), hub_repo_id=args.push_to_hub, private=args.private),
         )
-        recipe.compress.quantization = QuantizationConfig(target_format=args.format)
+        recipe.compress.quantization = QuantizationConfig(
+            target_format=args.format,
+            target_size_gb=args.target_size_gb,
+            target_bpw=args.target_bpw,
+        )
     else:
         parser.error("Provide either --recipe <file.yaml> or --input <model_url_or_ollama>.")
 

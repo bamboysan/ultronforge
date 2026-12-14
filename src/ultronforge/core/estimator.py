@@ -29,7 +29,8 @@ QUANT_BITS_PER_PARAM: dict[str, float] = {
     "HQQ_4BIT": 4.4,
     "HQQ_3BIT": 3.4,
     "HQQ_2BIT": 2.4,
-    # Complete GGUF + imatrix Catalog
+    # Complete GGUF + ULTRON-GGUF v2 Dynamic Catalog
+    "ULTRON_GGUF_DYNAMIC": 2.85,
     "Q8_0": 8.5,
     "Q6_K": 6.56,
     "Q5_K_M": 5.69,
@@ -141,7 +142,7 @@ class ResourceEstimate:
 
     @property
     def output_gguf_sizes_gb(self) -> dict[str, float]:
-        return {k: v for k, v in self.artifact_sizes_gb.items() if k.startswith(("Q", "IQ", "F16", "BF16"))}
+        return {k: v for k, v in self.artifact_sizes_gb.items() if k.startswith(("ULTRON_GGUF", "Q", "IQ", "F16", "BF16"))}
 
     @property
     def estimated_download_minutes(self) -> float:
@@ -256,10 +257,17 @@ def estimate_recipe_resources(recipe: ForgeRecipe) -> ResourceEstimate:
             artifact_sizes[key] = (out_b * bpp) / 8.0 + 0.15
         for gg in qcfg.gguf_quants:
             key = gg.upper()
-            bpp = QUANT_BITS_PER_PARAM.get(key, 4.85)
-            # Mixed-precision protection adds ~4-6% overhead on embed/lm_head/sensitive tensors
-            mix_overhead = 1.05 if recipe.compress.sensitivity_mixed_precision and bpp < 6.0 else 1.0
-            artifact_sizes[key] = (out_b * bpp * mix_overhead) / 8.0 + 0.12
+            if key == "ULTRON_GGUF_DYNAMIC" and qcfg.target_size_gb is not None:
+                artifact_sizes[key] = float(qcfg.target_size_gb)
+                notes.append(
+                    f"ULTRON-GGUF v2 Dynamic Knapsack targeting {qcfg.target_size_gb:.2f} GB "
+                    "(Offline-Fusable Orthogonal Rotation + KL-Knapsack + Native Ollama GGUF)."
+                )
+            else:
+                bpp = float(qcfg.target_bpw) if (key == "ULTRON_GGUF_DYNAMIC" and qcfg.target_bpw is not None) else QUANT_BITS_PER_PARAM.get(key, 4.85)
+                # Mixed-precision protection adds ~4-6% overhead on embed/lm_head/sensitive tensors
+                mix_overhead = 1.05 if (recipe.compress.sensitivity_mixed_precision and bpp < 6.0 and key != "ULTRON_GGUF_DYNAMIC") else 1.0
+                artifact_sizes[key] = (out_b * bpp * mix_overhead) / 8.0 + 0.12
 
     total_out_gb = sum(artifact_sizes.values())
     # Peak workspace depends on storage mode (shard-by-shard avoids holding full source copy!)

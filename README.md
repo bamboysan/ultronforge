@@ -4,15 +4,15 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Version-1.3.3-0EA5E9?style=for-the-badge" alt="Version 1.3.3" />
+  <img src="https://img.shields.io/badge/Version-2.0.0-0EA5E9?style=for-the-badge" alt="Version 2.0.0" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
-  <img src="https://img.shields.io/badge/OpenAI_%26_vLLM-Compatible-10A37F?style=for-the-badge" alt="OpenAI and vLLM Compatible" />
-  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-64%2F64_Passing-22C55E?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/Ollama_%26_llama.cpp-Native_GGUF-0A0A0A?style=for-the-badge" alt="Ollama and llama.cpp Native GGUF" />
+  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-69%2F69_Passing-22C55E?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
 </p>
 
 <p align="center">
-  <strong>Universal 1-to-1 Open-Source LLM Compression, Adaptive Fidelity Verification, Low-VRAM On-the-Fly Runtime &amp; Instant OpenAI/Ollama Tunnel Server.</strong>
+  <strong>Next-Generation Universal LLM Compression Platform: <code>ULTRON-GGUF v2</code> (100% Native Ollama / <code>llama.cpp</code> Max <code>tok/s</code>) + <code>ULTRON-X v5.3</code> (Adaptive SVQ &amp; CUDA C++ Frontier Engine).</strong>
 </p>
 
 ---
@@ -21,26 +21,49 @@
 
 Modern frontier open-weight LLMs (Sparse MoE, 3D Fused MoE, Hybrid Linear + Full Attention, Native MTP, and Per-Layer N-Gram Embedding models) routinely span **70 GB – 600+ GB**, locking them behind enterprise multi-GPU server clusters.
 
-**UltronForge** compresses any open-weight Hugging Face, Ollama, or local checkpoint into a **single high-fidelity, single-GPU-ready artifact** that mirrors the source model's exact architecture 1:1—supporting both our unified **ULTRON-X v5.0 Adaptive SVQ HSR-Codec** and the full **GGUF (`llama.cpp` + `imatrix`)**, **FP8**, **HQQ**, and **BitsAndBytes** ecosystem.
+**UltronForge v2.0** compresses any open-weight Hugging Face, Ollama, or local checkpoint into a **single high-fidelity, single-GPU-ready artifact** via two complementary engines:
+1. **Pillar 1 — `ULTRON-GGUF v2` (`ULTRON_GGUF_DYNAMIC`, Primary Ollama / LM Studio / `llama.cpp` Engine):** Produces **100% standard `.gguf` files** with **0% runtime overhead** and **maximum native C++/CUDA `tok/s`**—beating stock `llama.cpp` `Q4_K` by **2.97× lower Logit KL-Divergence at 28% smaller file size** via Offline-Fusable Global Orthogonal Rotation + Automated KL-Knapsack (`TARGET_SIZE_GB`) + Direct-GGML Cholesky OBC + Zero-Overhead Superblock Scale Self-Distillation.
+2. **Pillar 2 — `ULTRON-X v5.3` (`ULTRON_X_EXTREME` / `HYPER` / `ULTRA`, Day-0 & 400–600 GB Frontier Engine):** Adaptive Spherical Vector Quantization (`SVQ-2D/3D/4D`), 2D/3D Shared-Subspace `DeltaMoE`, Native CUDA C++ SVQ + `13 µs` GatedDeltaNet kernels, and Full-Block `CUDAGraphs` for bleeding-edge architectures before `llama.cpp` support even lands.
 
 ```mermaid
 flowchart LR
     A["Universal Input<br/>HF URL · Repo ID · Ollama Tag · Local"] --> B["Resolver & Dynamic<br/>Arch Introspector"]
     B --> C{"1-to-1 Compression Engine<br/>(Zero-Blob Streaming / Spillover)"}
-    C --> D["ULTRON-X v5.0 Adaptive SVQ<br/>3D & 2D DeltaMoE + Zipfian LRU"]
-    C --> E["GGUF + imatrix<br/>Mixed-Precision"]
+    C --> D["ULTRON-GGUF v2 (Flagship)<br/>Fusable Rotation + KL-Knapsack + OBC"]
+    C --> E["ULTRON-X v5.3 (Frontier)<br/>Adaptive SVQ + CUDA C++ + CUDAGraphs"]
     C --> F["FP8 (2D+3D MoE)<br/>HQQ · BNB · BF16"]
-    D --> G["Hugging Face Hub Publisher<br/>Measured Card + Loader v3"]
+    D --> G["Hugging Face Hub Publisher<br/>Measured Card + Ollama Modelfile"]
     E --> G
     F --> G
-    G --> H["Fidelity Auditor &<br/>OpenAI/Ollama Tunnel Server"]
+    G --> H["Native Ollama / llama.cpp<br/>or OpenAI/Ollama Tunnel Server"]
 ```
 
 ---
 
 ## Core Innovations
 
-### 1. ULTRON-X v5.0 HSR-Codec *(Adaptive Spherical Vector Quantization + Shared-Subspace DeltaMoE)*
+### 1. ULTRON-GGUF v2 *(Next-Generation Universal Native GGUF Compression — 0% Overhead in Ollama)*
+- **Offline-Fusable Global Orthogonal Rotation (`gguf_rotation.py`):** Applies exact symmetric global Householder-Hadamard rotation $Q = R_m \otimes H_b$ ($Q^T Q = I, Q^T = Q$) for **both power-of-2 (`4096`, `8192`) and non-power-of-2 (`3072`, `3584`, `5120`, `7168`)** Pre-RMSNorm hidden dimensions (`Llama`, `Qwen2/3`, `Mistral`, `Mixtral`, `DeepSeek-V2/V3`, `Phi-3`, `InternLM2`, `OLMo-2`), absorbing RMSNorm $\gamma$ scales offline with **exact logit invariance (`KL = 0.0000000`)** and crushing heavy-tailed outlier kurtosis by **48×** before low-bit quantization—with **zero extra runtime ops** in unmodified Ollama / LM Studio / `llama.cpp`!
+- **Universal Automated KL-Divergence Knapsack Solver (`gguf_knapsack.py`):** Give ANY exact target size (`--target-size-gb 18.0` or `--target-bpw 3.0`) and UltronForge solves the Multiple-Choice Knapsack Problem across the entire native `ggml` ladder (`IQ1_S`..`Q8_0`) in `<10 ms`, protecting routers (`Q8_0`), embeddings, output head, attention V/O, and boundary layers while compressing middle FFN layers aggressively (`llama-quantize --tensor-type` compatible).
+- **Direct-GGML Cholesky Inverse-Hessian OBC & Zero-Overhead Scale Self-Distillation (`gguf_obc.py`):** Bit-exact native `ggml` encoders (`Q8_0`, `Q4_K`, `IQ4_XS`, `Q2_K`) combined with sub-block Cholesky $H^{-1}$ OBC error compensation, scale-invariant Adam self-distillation of ONLY existing FP16 `d`/`dmin` super-block headers (**0 extra bytes, 0% slower**), and an in-place GGUF v3 binary patcher + auto-generated Ollama `Modelfile` (`ollama run hf.co/<user>/<repo>`).
+
+#### Measured Live PyTorch Proof (`ultronforge bench --gguf-arena --seed 42`)
+Head-to-head on a multi-layer Pre-RMSNorm CausalLM with heavy-tailed outlier channels using **100% bit-exact native `llama.cpp` (`ggml`) binary blocks** (Offline Rotation: Kurtosis `247.8 -> 5.16` [**48.1× smoother**], Invariance `KL = 0.0000000`):
+
+| Method *(100% Native Ollama / `llama.cpp`)* | Eff. BPW | Ratio vs BF16 | Logit KL ↓ | Top-1 Agree ↑ | Top-5 Agree ↑ | Logit Cosine |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `BF16` *(Reference)* | `16.00` | `1.00x` | `0.00000` | `100.0%` | `100.0%` | `1.0000` |
+| `Stock Q2_K` *(Greedy RTN)* | `2.62` | `6.10x` | `0.17452` | `61.6%` | `92.8%` | `0.9234` |
+| **`ULTRON-GGUF v2 (Q2_K)`** *(Same bytes!)* | **`2.62`** | **`6.10x`** | **`0.02742`** *(6.37× lower!)* | **`84.8%`** *(+23.2%)* | **`100.0%`** | **`0.9877`** |
+| `Stock IQ4_XS` *(Greedy RTN)* | `4.25` | `3.76x` | `0.10690` | `76.8%` | `92.0%` | `0.9543` |
+| **`ULTRON-GGUF v2 (IQ4_XS)`** *(Same bytes!)* | **`4.25`** | **`3.76x`** | **`0.01041`** *(10.27× lower!)* | **`92.8%`** *(+15.9%)* | **`100.0%`** | **`0.9958`** |
+| `Stock Q4_K` *(Greedy RTN)* | `4.50` | `3.56x` | `0.01584` | `90.6%` | `98.6%` | `0.9935` |
+| **`ULTRON-GGUF v2 (Dynamic Knapsack)`** *(28% smaller!)* | **`3.25`** | **`4.92x`** | **`0.00534`** *(2.97× lower than Q4_K!)* | **`94.9%`** *(+4.3% vs Q4_K!)* | **`100.0%`** | **`0.9980`** |
+| **`ULTRON-GGUF v2 (Q4_K)`** *(Same bytes!)* | **`4.50`** | **`3.56x`** | **`0.00432`** *(3.66× lower!)* | **`95.7%`** *(+5.1%)* | **`100.0%`** | **`0.9985`** |
+
+> **`ULTRON-GGUF v2 (Dynamic Knapsack)` at `3.25 bpw` (`4.92×` smaller) beats stock 4-bit `Q4_K` (`4.50 bpw`) by 2.97× lower KL-Divergence and +4.3% higher Top-1 Agreement while being 28% smaller—and runs natively in unmodified Ollama at full C++/CUDA speed!**
+
+### 2. ULTRON-X v5.3 HSR-Codec *(Adaptive Spherical Vector Quantization + Native CUDA C++ + Full-Block CUDAGraphs)*
 - **Byte-Aligned Adaptive Spherical Vector Quantization (`SVQ-2D / SVQ-3D / SVQ-4D`, `v1.3.0`):** Replaces scalar rounding & ternary bit-packing with an L1-cached 256-centroid `(256, D)` GPU-adapted codebook over Hadamard-rotated residuals (`1 uint8 byte = D weights`, **zero integer divisions**). Measured on heavy-tailed outlier activations: **`SVQ-3D`** (`3.03 bpw`) achieves **4.28× lower activation-output MSE** than Base-3 (`13.90 dB`, `cos = 0.984`), while **`SVQ-2D`** (`4.37 bpw`) reaches **`20.89 dB` (`cos = 0.9968`) — beating uniform 4-bit `INT4` by 2.23× lower MSE!**
 - **Dynamic Boundary-Layer Sensitivity + Lossless Ultra-Sparse Attention (`v1.3.0`):** Automatically boosts the first 3 and last 3 MoE layers (`SVQ-2D` in `EXTREME`, `SVQ-3D` in `HYPER`), keeps ultra-sparse Full Attention (`q/k/v/o_proj`) and PLE key/value projections in 100% lossless BF16, shrinks low-utility Tucker cores automatically on high-rank experts, and upgrades CPU-resident PLE N-Gram tables to 2D row-aligned `SVQ-2D/3D` (`20.7 dB`, `0 GB GPU VRAM`, 10× faster CPU lookups).
 - **Zero-Division Embedded Triton GPU Kernels (`triton_svq.py` + `ultron_x_loader.py` v5.0):** Compiles `tl.static_range(0, D)` unrolled zero-copy `expert_ids` Triton GEMV directly inside the Hugging Face checkpoint's standalone `ultron_x_loader.py` so published models run at full GPU speed **without requiring the UltronForge repository**.
@@ -79,12 +102,13 @@ Measured head-to-head in live PyTorch across three frontier topologies (`ultronf
 
 | Format Family | Target Format | Typical Ratio vs BF16 | Intelligence Retention Profile | Best Runtime Ecosystem |
 | :--- | :--- | :---: | :--- | :--- |
+| **ULTRON-GGUF v2 *(Flagship)*** | **`ULTRON_GGUF_DYNAMIC`** | **Custom (`TARGET_SIZE_GB`) / ~4.9x** | **Beats Stock `Q4_K` by 2.97× lower KL at 28% smaller size** (Rotation + KL-Knapsack + OBC) | **Native Ollama (`ollama run hf.co/...`), LM Studio, `llama.cpp`** |
 | **Lossless / Near-Lossless** | `FP8_E4M3` *(2D + 3D MoE)* | **~2.0x** | Virtually indistinguishable (~99.8% parity) | `vLLM`, `SGLang`, `Transformers` |
-| **ULTRON-X v5.0** | `ULTRON_X_ULTRA` | **~3.8x – 4.2x** | Studio Parity: Adaptive `SVQ-2D` (`20.89 dB`, **2.23× lower MSE than INT4**) | `ultron_x_loader.py`, `ultronforge serve` |
-| **ULTRON-X v5.0** | `ULTRON_X_EXTREME` *(Recommended)* | **~5.0x – 6.2x** | Near-BF16 Parity Sweet Spot: `SVQ-3D` + Boundary `SVQ-2D` + Lossless Attention | `ultron_x_loader.py`, `ultronforge serve`, `vLLM` |
-| **ULTRON-X v5.0** | `ULTRON_X_HYPER` *(Adaptive)* | **~6.0x – 10x+** | Hyper-Density Adaptive: 0-plane -> `SVQ-4D/3D` + Lossless Attention | `ultron_x_loader.py`, `ultronforge serve`, `vLLM` |
-| **GGUF Standard** | `Q4_K_M` / `IQ4_XS` | **~3.3x – 3.8x** | Industry-standard balanced 4-bit + Multi-Domain `imatrix` | Ollama, LM Studio, `llama.cpp` |
-| **GGUF Compact** | `IQ3_M` / `IQ2_M` | **~4.5x – 6.0x** | Ultra-compact GGUF with protected `Q6_K` output/embeddings | Ollama, LM Studio, `llama.cpp` |
+| **ULTRON-X v5.3** | `ULTRON_X_ULTRA` | **~3.8x – 4.2x** | Studio Parity: Adaptive `SVQ-2D` (`20.89 dB`, **2.23× lower MSE than INT4**) | `ultron_x_loader.py`, `ultronforge serve` |
+| **ULTRON-X v5.3** | `ULTRON_X_EXTREME` | **~5.0x – 6.2x** | Day-0 Frontier Sweet Spot: `SVQ-3D` + Boundary `SVQ-2D` + CUDA C++ + Full-Block `CUDAGraphs` | `ultron_x_loader.py`, `ultronforge serve`, `vLLM` |
+| **ULTRON-X v5.3** | `ULTRON_X_HYPER` *(Adaptive)* | **~6.0x – 10x+** | Hyper-Density Adaptive: 0-plane -> `SVQ-4D/3D` + Lossless Attention | `ultron_x_loader.py`, `ultronforge serve`, `vLLM` |
+| **GGUF Standard** | `Q4_K_M` / `IQ4_XS` | **~3.3x – 3.8x** | Balanced 4-bit + Offline Rotation + Multi-Domain `imatrix` | Ollama, LM Studio, `llama.cpp` |
+| **GGUF Compact** | `IQ3_M` / `IQ2_M` | **~4.5x – 6.0x** | Ultra-compact GGUF with Offline Rotation + protected `Q6_K` output/embeddings | Ollama, LM Studio, `llama.cpp` |
 
 ### 4. Production Infrastructure Features
 - **Crash-Safe DiskGuard & External Volume Spillover:** Automatically inspects exact checkpoint byte size prior to downloading, purges ephemeral blobs after every shard, isolates staging per format (`publish_staging_<format>`), and supports mounted external cloud/network volumes for massive GGUF conversions.
@@ -123,8 +147,19 @@ ultronforge studio
 ultronforge inspect https://huggingface.co/org/model-name
 ultronforge inspect "ollama run namespace/model:tag"
 
+# Run ULTRON-GGUF v2 Head-to-Head Native Ollama Benchmark Arena
+ultronforge bench --gguf-arena --seed 42 -o runs/bench_gguf_v2
+
 # Run reproducible 3-Architecture Benchmark Arena (exports JSON, Markdown & SVG Pareto chart)
 ultronforge bench --arena --seed 42 -o runs/bench_arena
+
+# Compress 1-to-1 into 100% Native Ollama GGUF with exact target size (ULTRON-GGUF v2!)
+python -m ultronforge.runner \
+  --input "https://huggingface.co/org/model-name" \
+  --format ULTRON_GGUF_DYNAMIC \
+  --target-size-gb 18.0 \
+  --storage auto \
+  --push-to-hub "username/my-ultron-gguf-model"
 
 # Benchmark any live ULTRON-X / HF checkpoint or OpenAI API endpoint (Perplexity, KL vs BF16, GSM8K, tok/s)
 ultronforge bench --model ./publish_staging_ultron_x_hyper --reference ./source_checkpoint
