@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 STANDALONE_LOADER_PATH = Path(__file__).with_name("ultron_x_loader_standalone.py")
+CUDA_SVQ_KERNEL_PATH = Path(__file__).resolve().parents[1] / "kernels" / "csrc" / "ultron_x_svq_fused.cu"
 ULTRON_X_LOADER_SOURCE = STANDALONE_LOADER_PATH.read_text(encoding="utf-8")
 
 
@@ -124,8 +125,11 @@ def _unpack_ngram_rows_runtime(
 
 
 def write_ultron_x_hf_loader(output_dir: str | Path) -> Path:
-    """Copy the real tested `ultron_x_loader_standalone.py` into an ULTRON-X checkpoint folder as `ultron_x_loader.py`."""
-    out = Path(output_dir) / "ultron_x_loader.py"
-    out.parent.mkdir(parents=True, exist_ok=True)
+    """Copy `ultron_x_loader_standalone.py` (+ native CUDA C++ SVQ source) into an ULTRON-X checkpoint folder."""
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / "ultron_x_loader.py"
     shutil.copy2(STANDALONE_LOADER_PATH, out)
+    if CUDA_SVQ_KERNEL_PATH.exists():
+        shutil.copy2(CUDA_SVQ_KERNEL_PATH, out_dir / "ultron_x_svq_fused.cu")
     return out

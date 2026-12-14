@@ -1,9 +1,10 @@
-"""ULTRON-X v5.0 Zero-Copy Byte-Aligned SVQ (2D / 3D / 4D) Fused Triton GPU GEMV Kernel.
+"""ULTRON-X v5.1 Tiled Zero-Copy Byte-Aligned SVQ (2D / 3D / 4D) Fused Triton GPU GEMV Kernel.
 
 Computes `Y = X_rot @ W_svq^T` directly from `uint8` codebook indices (`1 byte = D weights`), FP16 group scales,
 and a tiny 1-2 KB L1-cached `(256, D)` FP16 codebook:
-  - ZERO bit-packing, ZERO integer `/ 3` or `/ 5` divisions!
-  - Zero-copy `expert_ids` indexing into full `(E, P)` MoE banks across grid `(M, K)`.
+  - ZERO bit-packing, ZERO integer `/ 3`, `/ 5`, or `/ GROUP_SIZE` divisions (uses bit-shift for pow2 groups!)
+  - Multi-row `BLOCK_M` tiling (`4x` fewer thread blocks launched per layer)
+  - Zero-copy `expert_ids` indexing into full `(E, P)` MoE banks across grid `(cdiv(M, BLOCK_M), K)`.
   - Clean vectorized PyTorch fallback for CPU / non-Triton environments.
 """
 
@@ -22,6 +23,12 @@ except Exception:
     HAS_TRITON = False
 
 
+def _pow2_shift(v: int) -> int:
+    if v > 0 and (v & (v - 1)) == 0:
+        return v.bit_length() - 1
+    return -1
+
+
 if HAS_TRITON:
 
     @triton.jit
@@ -36,39 +43,42 @@ if HAS_TRITON:
         N: tl.constexpr,
         D: tl.constexpr,
         GROUP_SIZE: tl.constexpr,
+        GROUP_SHIFT: tl.constexpr,
         MAX_BYTES: tl.constexpr,
         BLOCK_B: tl.constexpr,
+        BLOCK_M: tl.constexpr,
     ):
-        pid_m = tl.program_id(0)
+        pid_mb = tl.program_id(0)
         pid_t = tl.program_id(1)
-        if pid_m >= M or pid_t >= T:
+        if pid_t >= T:
             return
-
-        row_start = pid_m * N
-        row_end = row_start + N
-        b_start = row_start // D
-        b_end = (row_end + D - 1) // D
         x_row_ptr = x_ptr + pid_t * N
+        m_base = pid_mb * BLOCK_M
 
-        acc = tl.zeros((BLOCK_B,), dtype=tl.float32)
-        for b_step in range(0, MAX_BYTES, BLOCK_B):
-            b_offs = b_start + b_step + tl.arange(0, BLOCK_B)
-            b_mask = b_offs < b_end
-            code = tl.load(idx_ptr + b_offs, mask=b_mask, other=0).to(tl.int32)
-            el0 = b_offs * D
-            c0 = el0 - row_start
-
-            # Unrolled across D in {2, 3, 4} at compile time — ZERO integer divisions!
-            for lane in tl.static_range(0, D):
-                el_l = el0 + lane
-                col_l = c0 + lane
-                m_l = (col_l >= 0) & (col_l < N)
-                x_l = tl.load(x_row_ptr + col_l, mask=m_l, other=0.0).to(tl.float32)
-                w_l = tl.load(cb_ptr + code * D + lane, mask=b_mask, other=0.0).to(tl.float32)
-                s_l = tl.load(scale_ptr + (el_l // GROUP_SIZE), mask=m_l, other=0.0).to(tl.float32)
-                acc += x_l * (w_l * s_l)
-
-        tl.store(out_ptr + pid_t * M + pid_m, tl.sum(acc, axis=0))
+        for mi in tl.static_range(0, BLOCK_M):
+            m = m_base + mi
+            if m < M:
+                row_start = m * N
+                row_end = row_start + N
+                b_start = row_start // D
+                b_end = (row_end + D - 1) // D
+                acc = tl.zeros((BLOCK_B,), dtype=tl.float32)
+                for b_step in range(0, MAX_BYTES, BLOCK_B):
+                    b_offs = b_start + b_step + tl.arange(0, BLOCK_B)
+                    b_mask = b_offs < b_end
+                    code = tl.load(idx_ptr + b_offs, mask=b_mask, other=0).to(tl.int32)
+                    el0 = b_offs * D
+                    c0 = el0 - row_start
+                    for lane in tl.static_range(0, D):
+                        el_l = el0 + lane
+                        col_l = c0 + lane
+                        m_l = (col_l >= 0) & (col_l < N)
+                        x_l = tl.load(x_row_ptr + col_l, mask=m_l, other=0.0).to(tl.float32)
+                        w_l = tl.load(cb_ptr + code * D + lane, mask=b_mask, other=0.0).to(tl.float32)
+                        g_l = (el_l >> GROUP_SHIFT) if GROUP_SHIFT >= 0 else (el_l // GROUP_SIZE)
+                        s_l = tl.load(scale_ptr + g_l, mask=m_l, other=0.0).to(tl.float32)
+                        acc += x_l * (w_l * s_l)
+                tl.store(out_ptr + pid_t * M + m, tl.sum(acc, axis=0))
 
     @triton.jit
     def _svq_batched_experts_triton_kernel(
@@ -87,13 +97,15 @@ if HAS_TRITON:
         N: tl.constexpr,
         D: tl.constexpr,
         GROUP_SIZE: tl.constexpr,
+        GROUP_SHIFT: tl.constexpr,
         MAX_BYTES: tl.constexpr,
         BLOCK_B: tl.constexpr,
+        BLOCK_M: tl.constexpr,
     ):
-        """Zero-copy K-Expert SVQ GEMV: 1 uint8 byte -> D L1-cached weights across grid (M, K)!"""
-        pid_m = tl.program_id(0)
+        """Tiled Zero-Copy K-Expert SVQ GEMV across grid `(cdiv(M, BLOCK_M), K)`."""
+        pid_mb = tl.program_id(0)
         pid_k = tl.program_id(1)
-        if pid_m >= M or pid_k >= K:
+        if pid_k >= K:
             return
 
         x_row = 0 if SHARED_X else pid_k
@@ -101,30 +113,32 @@ if HAS_TRITON:
         i_row_ptr = idx_ptr + e_row * IDX_STRIDE
         s_row_ptr = scale_ptr + e_row * SCALE_STRIDE
         x_row_ptr = x_ptr + x_row * N
+        m_base = pid_mb * BLOCK_M
 
-        row_start = pid_m * N
-        row_end = row_start + N
-        b_start = row_start // D
-        b_end = (row_end + D - 1) // D
-
-        acc = tl.zeros((BLOCK_B,), dtype=tl.float32)
-        for b_step in range(0, MAX_BYTES, BLOCK_B):
-            b_offs = b_start + b_step + tl.arange(0, BLOCK_B)
-            b_mask = b_offs < b_end
-            code = tl.load(i_row_ptr + b_offs, mask=b_mask, other=0).to(tl.int32)
-            el0 = b_offs * D
-            c0 = el0 - row_start
-
-            for lane in tl.static_range(0, D):
-                el_l = el0 + lane
-                col_l = c0 + lane
-                m_l = (col_l >= 0) & (col_l < N)
-                x_l = tl.load(x_row_ptr + col_l, mask=m_l, other=0.0).to(tl.float32)
-                w_l = tl.load(cb_ptr + code * D + lane, mask=b_mask, other=0.0).to(tl.float32)
-                s_l = tl.load(s_row_ptr + (el_l // GROUP_SIZE), mask=m_l, other=0.0).to(tl.float32)
-                acc += x_l * (w_l * s_l)
-
-        tl.store(out_ptr + pid_k * M + pid_m, tl.sum(acc, axis=0))
+        for mi in tl.static_range(0, BLOCK_M):
+            m = m_base + mi
+            if m < M:
+                row_start = m * N
+                row_end = row_start + N
+                b_start = row_start // D
+                b_end = (row_end + D - 1) // D
+                acc = tl.zeros((BLOCK_B,), dtype=tl.float32)
+                for b_step in range(0, MAX_BYTES, BLOCK_B):
+                    b_offs = b_start + b_step + tl.arange(0, BLOCK_B)
+                    b_mask = b_offs < b_end
+                    code = tl.load(i_row_ptr + b_offs, mask=b_mask, other=0).to(tl.int32)
+                    el0 = b_offs * D
+                    c0 = el0 - row_start
+                    for lane in tl.static_range(0, D):
+                        el_l = el0 + lane
+                        col_l = c0 + lane
+                        m_l = (col_l >= 0) & (col_l < N)
+                        x_l = tl.load(x_row_ptr + col_l, mask=m_l, other=0.0).to(tl.float32)
+                        w_l = tl.load(cb_ptr + code * D + lane, mask=b_mask, other=0.0).to(tl.float32)
+                        g_l = (el_l >> GROUP_SHIFT) if GROUP_SHIFT >= 0 else (el_l // GROUP_SIZE)
+                        s_l = tl.load(s_row_ptr + g_l, mask=m_l, other=0.0).to(tl.float32)
+                        acc += x_l * (w_l * s_l)
+                tl.store(out_ptr + pid_k * M + m, tl.sum(acc, axis=0))
 
 
 def svq_packed_gemv(
@@ -135,7 +149,7 @@ def svq_packed_gemv(
     out_features: int,
     group_size: int,
 ) -> Any:
-    """Compute `x_rot @ W_svq^T` via Fused Byte-Aligned Triton SVQ kernel (or PyTorch fallback)."""
+    """Compute `x_rot @ W_svq^T` via Tiled Byte-Aligned Triton SVQ kernel (or PyTorch fallback)."""
     import torch
     import torch.nn.functional as F
 
@@ -148,8 +162,11 @@ def svq_packed_gemv(
         cb_c = codebook if codebook.is_contiguous() else codebook.contiguous()
         max_bytes = (n + d - 1) // d + 1
         block_b = min(256, 1 << max(5, (max_bytes - 1).bit_length()))
+        block_m = 4
+        g_eff = min(group_size, max(1, out_features * n))
         out_p = torch.empty((t_cnt, out_features), dtype=torch.float32, device=x_rot.device)
-        _svq_gemv_triton_kernel[(out_features, t_cnt)](
+        grid = ((out_features + block_m - 1) // block_m, t_cnt)
+        _svq_gemv_triton_kernel[grid](
             x_c,
             i_c,
             s_c,
@@ -159,9 +176,12 @@ def svq_packed_gemv(
             M=out_features,
             N=n,
             D=d,
-            GROUP_SIZE=min(group_size, max(1, out_features * n)),
+            GROUP_SIZE=g_eff,
+            GROUP_SHIFT=_pow2_shift(g_eff),
             MAX_BYTES=max_bytes,
             BLOCK_B=block_b,
+            BLOCK_M=block_m,
+            num_warps=4,
         )
         return out_p.to(x_rot.dtype)
 
@@ -186,7 +206,7 @@ def svq_batched_experts_gemv(
     shared_x: bool = False,
     expert_ids: Optional[Any] = None,
 ) -> Any:
-    """Zero-copy K-Expert SVQ GEMV `(K, M)` in a single GPU Triton kernel launch!"""
+    """Tiled Zero-Copy K-Expert SVQ GEMV `(K, M)` in a single GPU Triton kernel launch!"""
     import torch
     import torch.nn.functional as F
 
@@ -203,8 +223,11 @@ def svq_batched_experts_gemv(
         e_c = expert_ids.to(torch.int64).contiguous() if use_eids else torch.empty(1, dtype=torch.int64, device=x_rot.device)
         max_bytes = (n + d - 1) // d + 1
         block_b = min(256, 1 << max(5, (max_bytes - 1).bit_length()))
+        block_m = 4
+        g_eff = min(group_size, max(1, out_features * n))
         out_p = torch.empty((k_cnt, out_features), dtype=torch.float32, device=x_rot.device)
-        _svq_batched_experts_triton_kernel[(out_features, k_cnt)](
+        grid = ((out_features + block_m - 1) // block_m, k_cnt)
+        _svq_batched_experts_triton_kernel[grid](
             x_c,
             i_c,
             s_c,
@@ -219,9 +242,12 @@ def svq_batched_experts_gemv(
             M=out_features,
             N=n,
             D=d,
-            GROUP_SIZE=min(group_size, max(1, out_features * n)),
+            GROUP_SIZE=g_eff,
+            GROUP_SHIFT=_pow2_shift(g_eff),
             MAX_BYTES=max_bytes,
             BLOCK_B=block_b,
+            BLOCK_M=block_m,
+            num_warps=4,
         )
         return out_p.to(x_rot.dtype)
 

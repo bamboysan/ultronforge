@@ -1255,14 +1255,24 @@ if is_ultron_x:
     if SYNC_LOADER_TO_HF and sync_repo_id and os.environ.get("HF_TOKEN"):
         try:
             from huggingface_hub import HfApi
-            HfApi(token=os.environ.get("HF_TOKEN")).upload_file(
+            _api = HfApi(token=os.environ.get("HF_TOKEN"))
+            _api.upload_file(
                 path_or_fileobj=str(loader_file),
                 path_in_repo="ultron_x_loader.py",
                 repo_id=sync_repo_id,
                 repo_type="model",
-                commit_message="Sync latest ultron_x_loader.py (ULTRON-X v5.0 Byte-Aligned SVQ + Embedded Triton Kernels)",
+                commit_message="Sync ULTRON-X v5.1 Turbo loader (Native CUDA C++ SVQ + Per-Layer CUDAGraph + Conv1d)",
             )
-            print(f"[HF Hub] Synced ultron_x_loader.py -> https://huggingface.co/{sync_repo_id}", flush=True)
+            _cu_file = comp_dir / "ultron_x_svq_fused.cu"
+            if _cu_file.exists():
+                _api.upload_file(
+                    path_or_fileobj=str(_cu_file),
+                    path_in_repo="ultron_x_svq_fused.cu",
+                    repo_id=sync_repo_id,
+                    repo_type="model",
+                    commit_message="Sync ULTRON-X v5.1 Native CUDA C++ SVQ+Outlier+Conv1d kernel source",
+                )
+            print(f"[HF Hub] Synced v5.1 Turbo loader + CUDA C++ kernel -> https://huggingface.co/{sync_repo_id}", flush=True)
         except Exception as _sync_err:
             print(f"[HF Hub] Loader sync skipped ({_sync_err})", flush=True)
 
@@ -1285,11 +1295,18 @@ if RUN_LIVE_CHAT_TEST or RUN_QUANTITATIVE_BENCH or CUSTOM_PROMPT.strip():
                 del sys.modules[_tm]
         importlib.invalidate_caches()
         import transformers
-    if Path("/content").exists() and any("qwen4" in a.lower() or "qwen3_next" in a.lower() for a in archs):
-        import importlib.util
-        if importlib.util.find_spec("fla") is None:
-            print("[Setup] Installing flash-linear-attention (Triton Gated DeltaNet speedup)...", flush=True)
-            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "flash-linear-attention"], check=False)
+    if Path("/content").exists():
+        import importlib.util, shutil
+        if shutil.which("ninja") is None:
+            print("[Setup] Installing ninja (enables ULTRON-X v5.1 Native CUDA C++ SVQ JIT)...", flush=True)
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "ninja"], check=False)
+        if any("qwen4" in a.lower() or "qwen3_next" in a.lower() for a in archs):
+            if importlib.util.find_spec("fla") is None:
+                print("[Setup] Installing flash-linear-attention (Triton Gated DeltaNet speedup)...", flush=True)
+                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "flash-linear-attention"], check=False)
+            if importlib.util.find_spec("causal_conv1d") is None:
+                # Fast binary-only check (1-3s); if no wheel exists for this Python, ULTRON-X v5.1 CUDA C++ Conv1d activates automatically!
+                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--only-binary=:all:", "causal-conv1d"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     if is_ultron_x:
         if str(comp_dir) not in sys.path:

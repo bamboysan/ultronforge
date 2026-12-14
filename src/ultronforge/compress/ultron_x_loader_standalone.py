@@ -125,7 +125,12 @@ def _unpack_ngram_rows_svq(
     if k == 0:
         return torch.empty((0, width), dtype=torch.float32, device=svq_cb_f.device)
     ids = row_ids.to(device=svq_cb_f.device, dtype=torch.long).reshape(-1)
-    rot = svq_cb_f[svq_idx[ids].to(torch.long)].reshape(k, -1)[:, :width] * svq_scale[ids].float().repeat_interleave(group_size, dim=1)
+    rot = svq_cb_f[svq_idx[ids].to(torch.long)].reshape(k, -1)[:, :width]
+    sc = svq_scale[ids].float()
+    if sc.shape[1] == 1:
+        rot = rot * sc
+    else:
+        rot = (rot.reshape(k, sc.shape[1], group_size) * sc.unsqueeze(2)).reshape(k, width)
     if h_mat is not None and width == h_mat.shape[0]:
         return rot @ h_mat
     return _block_hadamard(rot, max_block=hadamard_block)
@@ -391,6 +396,188 @@ except Exception:
         _CACHED_SVQ_BATCHED_GEMV = _standalone_triton_svq_batched
     except Exception:
         pass
+
+try:
+    from ultronforge.kernels.cuda_svq import (
+        int8_core_indexed_gemv as _CACHED_INT8_CORE_GEMV,
+        load_ultron_x_svq_cuda_ext as _LOAD_SVQ_CUDA_EXT,
+        patch_transformers_causal_conv1d as _PATCH_CAUSAL_CONV1D,
+        svq_outliers_fused_add as _CACHED_SVQ_OUTLIERS_FUSED_ADD,
+    )
+except Exception:
+    _CACHED_INT8_CORE_GEMV = None
+    _CACHED_SVQ_OUTLIERS_FUSED_ADD = None
+    _PATCH_CAUSAL_CONV1D = None
+    _STANDALONE_CUDA_EXT_CACHE: Any = False
+
+    def _LOAD_SVQ_CUDA_EXT(*, verbose: bool = False) -> Optional[Any]:  # type: ignore[misc]
+        global _STANDALONE_CUDA_EXT_CACHE
+        if _STANDALONE_CUDA_EXT_CACHE is not False:
+            return _STANDALONE_CUDA_EXT_CACHE
+        import shutil as _shutil
+        import tempfile as _tempfile
+
+        cu_path = Path(__file__).with_name("ultron_x_svq_fused.cu")
+        if not (torch.cuda.is_available() and _shutil.which("nvcc") and cu_path.exists()):
+            _STANDALONE_CUDA_EXT_CACHE = None
+            return None
+        try:
+            from torch.utils.cpp_extension import load as _cpp_load
+
+            bdir = Path(_tempfile.gettempdir()) / "ultronforge_svq_cuda_v51"
+            bdir.mkdir(parents=True, exist_ok=True)
+            print("[ULTRON-X v5.1 Turbo] Compiling standalone Native CUDA C++ SVQ kernels...", flush=True)
+            _STANDALONE_CUDA_EXT_CACHE = _cpp_load(
+                name="ultron_x_svq_fused_v51",
+                sources=[str(cu_path)],
+                extra_cuda_cflags=["-O3", "--use_fast_math"],
+                build_directory=str(bdir),
+                verbose=verbose,
+            )
+            print("[ULTRON-X v5.1 Turbo] Native CUDA C++ SVQ+Outlier+Conv1d kernels ACTIVE!", flush=True)
+            return _STANDALONE_CUDA_EXT_CACHE
+        except Exception:
+            _STANDALONE_CUDA_EXT_CACHE = None
+            return None
+
+    def _PATCH_CAUSAL_CONV1D(model: Optional[Any] = None) -> bool:  # type: ignore[misc]
+        import importlib.util as _iutil
+        import sys as _sys
+
+        try:
+            if _iutil.find_spec("causal_conv1d") is not None:
+                return False
+        except Exception:
+            pass
+        ext = _LOAD_SVQ_CUDA_EXT()
+        if ext is None:
+            return False
+
+        def _make_w(orig_fn):
+            def _wrapped(x, conv_state, weight, bias=None, activation=None, *args, **kwargs):
+                is_3d = x.ndim == 3
+                can_fast = (
+                    not args
+                    and x.is_cuda
+                    and conv_state.is_cuda
+                    and conv_state.is_contiguous()
+                    and kwargs.get("cache_seqlens") is None
+                    and kwargs.get("conv_state_indices") is None
+                    and (not is_3d or x.shape[2] == 1)
+                    and activation in (None, "silu", "swish")
+                )
+                if can_fast:
+                    x2d = (x.squeeze(2) if is_3d else x).contiguous()
+                    w2d = (weight.squeeze(1) if weight.ndim == 3 else weight).to(x2d.dtype).contiguous()
+                    b1d = bias.to(x2d.dtype).contiguous() if bias is not None else None
+                    out2d = ext.causal_conv1d_update(x2d, conv_state, w2d, b1d, activation in ("silu", "swish"))
+                    return out2d.unsqueeze(2) if is_3d else out2d
+                if orig_fn is not None:
+                    return orig_fn(x, conv_state, weight, bias, activation, *args, **kwargs)
+                dt = x.dtype
+                x_in = x if is_3d else x.unsqueeze(2)
+                w2d = weight.squeeze(1) if weight.ndim == 3 else weight
+                new_st = torch.cat([conv_state, x_in], dim=-1)
+                conv_state.copy_(new_st[:, :, -conv_state.shape[2] :])
+                y = F.conv1d(new_st.float(), w2d.float().unsqueeze(1), bias.float() if bias is not None else None, groups=x_in.shape[1])[:, :, -x_in.shape[2] :]
+                if activation in ("silu", "swish"):
+                    y = F.silu(y)
+                y = y.to(dt)
+                return y if is_3d else y.squeeze(2)
+
+            _wrapped._is_ultron_patched = True  # type: ignore[attr-defined]
+            return _wrapped
+
+        patched = False
+        for mn, md in list(_sys.modules.items()):
+            if mn.startswith("transformers.models.") and md is not None and hasattr(md, "causal_conv1d_update"):
+                orig = getattr(md, "causal_conv1d_update", None)
+                if orig is None or not getattr(orig, "_is_ultron_patched", False):
+                    setattr(md, "causal_conv1d_update", _make_w(orig))
+                    patched = True
+        if model is not None:
+            for sm in model.modules():
+                if hasattr(sm, "causal_conv1d_update"):
+                    orig = getattr(sm, "causal_conv1d_update", None)
+                    if orig is None or not getattr(orig, "_is_ultron_patched", False):
+                        setattr(sm, "causal_conv1d_update", _make_w(orig))
+                        patched = True
+        return patched
+
+
+def _run_int8_core_gemv(
+    xv: torch.Tensor,
+    cores_q: torch.Tensor,
+    cores_sc: torch.Tensor,
+    expert_ids: torch.Tensor,
+    *,
+    shared_x: bool,
+) -> torch.Tensor:
+    if _CACHED_INT8_CORE_GEMV is not None:
+        return _CACHED_INT8_CORE_GEMV(xv, cores_q, cores_sc, expert_ids, shared_x=shared_x)
+    if xv.is_cuda:
+        ext = _LOAD_SVQ_CUDA_EXT()
+        if ext is not None:
+            return ext.int8_core_indexed_gemv(
+                xv.contiguous(),
+                cores_q.contiguous(),
+                cores_sc.to(torch.float16).contiguous(),
+                expert_ids.to(torch.int64).contiguous(),
+                bool(shared_x),
+            )
+    dt = xv.dtype
+    cq = cores_q[expert_ids].to(dt) * cores_sc[expert_ids].to(dt).unsqueeze(2)
+    if shared_x:
+        xv_1d = xv[0] if xv.ndim == 2 else xv
+        return torch.matmul(cq, xv_1d)
+    return torch.bmm(cq, xv.unsqueeze(2)).squeeze(2)
+
+
+def _run_svq_outliers_fused_add(
+    x: torch.Tensor,
+    x_rot: torch.Tensor,
+    y_base: torch.Tensor,
+    idx_bank: torch.Tensor,
+    scales_bank: torch.Tensor,
+    codebook: torch.Tensor,
+    oidx_bank: Optional[torch.Tensor],
+    oval_bank: Optional[torch.Tensor],
+    out_features: int,
+    in_features: int,
+    group_size: int,
+    *,
+    shared_x: bool,
+    expert_ids: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    if _CACHED_SVQ_OUTLIERS_FUSED_ADD is not None:
+        return _CACHED_SVQ_OUTLIERS_FUSED_ADD(
+            x, x_rot, y_base, idx_bank, scales_bank, codebook, oidx_bank, oval_bank,
+            out_features, in_features, group_size, shared_x=shared_x, expert_ids=expert_ids,
+        )
+    if x_rot.is_cuda:
+        ext = _LOAD_SVQ_CUDA_EXT()
+        if ext is not None:
+            dt = x_rot.dtype
+            oi_c = oidx_bank.to(torch.int32).contiguous() if (oidx_bank is not None and oidx_bank.numel() > 0) else None
+            ov_c = oval_bank.to(torch.float16).contiguous() if (oval_bank is not None and oi_c is not None) else None
+            ei_c = expert_ids.to(torch.int64).contiguous() if expert_ids is not None else None
+            return ext.svq_outliers_fused_add(
+                x.to(dt).contiguous(), x_rot.contiguous(), y_base.to(dt).contiguous(),
+                idx_bank.contiguous(), scales_bank.to(torch.float16).contiguous(), codebook.to(torch.float16).contiguous(),
+                oi_c, ov_c, ei_c, int(out_features), int(group_size), bool(shared_x),
+            )
+    dt = x_rot.dtype
+    y = y_base + _run_svq_batched_gemv(
+        x_rot, idx_bank, scales_bank, codebook, out_features, in_features, group_size, shared_x=shared_x, expert_ids=expert_ids
+    )
+    if oidx_bank is not None and oval_bank is not None and oidx_bank.shape[1] > 0:
+        oidx = (oidx_bank[expert_ids] if expert_ids is not None else oidx_bank).to(torch.long)
+        oval = (oval_bank[expert_ids] if expert_ids is not None else oval_bank).to(dt)
+        rows = torch.div(oidx, in_features, rounding_mode="floor")
+        cols = oidx - rows * in_features
+        x_vals = x[0][cols] if shared_x else x.gather(1, cols)
+        y.scatter_add_(1, rows, x_vals * oval)
+    return y
 
 
 def _run_svq_gemv(
@@ -664,7 +851,7 @@ class UltronXShardedNgramEmbedding(nn.Module):
                     self._lut,
                     self._h_mat,
                 )
-        return out.reshape(*orig_shape, self.width).to(device=out_dev, dtype=self.target_dtype)
+        return out.reshape(*orig_shape, self.width).to(device=out_dev, dtype=self.target_dtype, non_blocking=True)
 
 
 class _ExpertLRUCache:
@@ -790,6 +977,14 @@ class UltronXFusedMoEExperts(nn.Module):
         self._meta = {"gu": gu_pack["meta"], "dn": dn_pack["meta"]}
         self._use_cache = 0.0 < float(expert_cache_fraction) < 1.0
         self._caches: dict[str, _ExpertLRUCache] = {}
+        self._t1_graph: Any = None
+        self._t1_graph_key: Any = None
+        self._graph_warmup: int = 0
+        self._graph_disabled: bool = False
+        self._g_h: Any = None
+        self._g_idx: Any = None
+        self._g_w: Any = None
+        self._g_out: Any = None
         target_dev = gu_pack["mean_fp16"].device
         max_cached = max(1, int(round(self.num_experts * float(expert_cache_fraction))))
 
@@ -963,50 +1158,58 @@ class UltronXFusedMoEExperts(nn.Module):
             y = y + _run_base3_gemv(x_rot_e, p_list, s_list, m, n, int(meta["group_size"]), self._lut)
         return y
 
-    def forward(
+    def _forward_t1_eager(
         self,
         hidden_states: torch.Tensor,
         top_k_index: torch.Tensor,
         top_k_weights: torch.Tensor,
     ) -> torch.Tensor:
-        # ULTRA-FAST ZERO-SYNC DECODE PATH (T == 1, GPU-resident experts):
-        # Executes all K active experts in ONE vectorized pass (0 Python expert loop, 0 GPU->CPU syncs, 8x fewer Triton launches!)
-        if hidden_states.shape[0] == 1 and not self._use_cache:
-            dt = hidden_states.dtype
-            e_raw = top_k_index[0].to(torch.long)
-            valid = e_raw < self.num_experts
-            e_idx = e_raw.clamp(0, self.num_experts - 1)
-            w_k = top_k_weights[0].to(dt) * valid.to(dt)
+        dt = hidden_states.dtype
+        e_raw = top_k_index[0].to(torch.long)
+        valid = e_raw < self.num_experts
+        e_idx = e_raw.clamp(0, self.num_experts - 1)
+        w_k = top_k_weights[0].to(dt) * valid.to(dt)
 
-            gu_meta = self._meta["gu"]
-            dn_meta = self._meta["dn"]
-            m_gu, n_gu = int(gu_meta["shape"][1]), int(gu_meta["shape"][2])
-            m_dn, n_dn = int(dn_meta["shape"][1]), int(dn_meta["shape"][2])
-            svq_gu = int(gu_meta.get("svq_dim", 0))
-            svq_dn = int(dn_meta.get("svq_dim", 0))
-            num_p_gu = int(gu_meta.get("num_planes", 0))
-            num_p_dn = int(dn_meta.get("num_planes", 0))
+        gu_meta = self._meta["gu"]
+        dn_meta = self._meta["dn"]
+        m_gu, n_gu = int(gu_meta["shape"][1]), int(gu_meta["shape"][2])
+        m_dn, n_dn = int(dn_meta["shape"][1]), int(dn_meta["shape"][2])
+        svq_gu = int(gu_meta.get("svq_dim", 0))
+        svq_dn = int(dn_meta.get("svq_dim", 0))
+        num_p_gu = int(gu_meta.get("num_planes", 0))
+        num_p_dn = int(dn_meta.get("num_planes", 0))
 
-            gu_mean = self.gu_mean if self.gu_mean.dtype == dt else self.gu_mean.to(dt)
-            gu_u = self.gu_u if self.gu_u.dtype == dt else self.gu_u.to(dt)
-            gu_v = self.gu_v if self.gu_v.dtype == dt else self.gu_v.to(dt)
-            xv_gu = F.linear(hidden_states, gu_v)[0]
-            cq_gu = self.gu_cores_q[e_idx].to(dt) * self.gu_cores_sc[e_idx].to(dt).unsqueeze(2)
-            xc_gu = torch.matmul(cq_gu, xv_gu)
-            y_gu = F.linear(hidden_states, gu_mean) + F.linear(xc_gu, gu_u)
+        gu_mean = self.gu_mean if self.gu_mean.dtype == dt else self.gu_mean.to(dt)
+        gu_u = self.gu_u if self.gu_u.dtype == dt else self.gu_u.to(dt)
+        gu_v = self.gu_v if self.gu_v.dtype == dt else self.gu_v.to(dt)
+        xv_gu = F.linear(hidden_states, gu_v)
+        xc_gu = _run_int8_core_gemv(xv_gu, self.gu_cores_q, self.gu_cores_sc, e_idx, shared_x=True)
+        y_gu = F.linear(hidden_states, gu_mean) + F.linear(xc_gu, gu_u)
+        if svq_gu > 0:
+            x_gu_rot = _block_hadamard(hidden_states, max_block=int(gu_meta["hadamard_block"]))
+            y_gu = _run_svq_outliers_fused_add(
+                hidden_states,
+                x_gu_rot,
+                y_gu,
+                self.gu_svq_idx,
+                self.gu_svq_sc,
+                self.gu_svq_cb,
+                self.gu_oidx if self.gu_oidx.shape[1] > 0 else None,
+                self.gu_oval if self.gu_oidx.shape[1] > 0 else None,
+                m_gu,
+                n_gu,
+                int(gu_meta["group_size"]),
+                shared_x=True,
+                expert_ids=e_idx,
+            )
+        else:
             if self.gu_oidx.shape[1] > 0:
                 oidx_gu = self.gu_oidx[e_idx].to(torch.long)
                 oval_gu = self.gu_oval[e_idx].to(dt)
                 rows_gu = torch.div(oidx_gu, n_gu, rounding_mode="floor")
                 cols_gu = oidx_gu - rows_gu * n_gu
                 y_gu.scatter_add_(1, rows_gu, hidden_states[0][cols_gu] * oval_gu)
-            if svq_gu > 0:
-                x_gu_rot = _block_hadamard(hidden_states, max_block=int(gu_meta["hadamard_block"]))
-                y_gu = y_gu + _run_svq_batched_gemv(
-                    x_gu_rot, self.gu_svq_idx, self.gu_svq_sc, self.gu_svq_cb,
-                    m_gu, n_gu, int(gu_meta["group_size"]), shared_x=True, expert_ids=e_idx,
-                )
-            elif num_p_gu > 0:
+            if num_p_gu > 0:
                 x_gu_rot = _block_hadamard(hidden_states, max_block=int(gu_meta["hadamard_block"]))
                 p_all_gu = [getattr(self, f"gu_p{pi}") for pi in range(num_p_gu)]
                 s_all_gu = [getattr(self, f"gu_s{pi}") for pi in range(num_p_gu)]
@@ -1014,36 +1217,88 @@ class UltronXFusedMoEExperts(nn.Module):
                     x_gu_rot, p_all_gu, s_all_gu, m_gu, n_gu, int(gu_meta["group_size"]), shared_x=True, expert_ids=e_idx, lut=self._lut
                 )
 
-            gate, up = y_gu.chunk(2, dim=-1)
-            cur_h = self.act_fn(gate) * up
+        gate, up = y_gu.chunk(2, dim=-1)
+        cur_h = self.act_fn(gate) * up
 
-            dn_mean = self.dn_mean if self.dn_mean.dtype == dt else self.dn_mean.to(dt)
-            dn_u = self.dn_u if self.dn_u.dtype == dt else self.dn_u.to(dt)
-            dn_v = self.dn_v if self.dn_v.dtype == dt else self.dn_v.to(dt)
-            xv_dn = F.linear(cur_h, dn_v)
-            cq_dn = self.dn_cores_q[e_idx].to(dt) * self.dn_cores_sc[e_idx].to(dt).unsqueeze(2)
-            xc_dn = torch.bmm(cq_dn, xv_dn.unsqueeze(2)).squeeze(2)
-            y_dn = F.linear(cur_h, dn_mean) + F.linear(xc_dn, dn_u)
+        dn_mean = self.dn_mean if self.dn_mean.dtype == dt else self.dn_mean.to(dt)
+        dn_u = self.dn_u if self.dn_u.dtype == dt else self.dn_u.to(dt)
+        dn_v = self.dn_v if self.dn_v.dtype == dt else self.dn_v.to(dt)
+        xv_dn = F.linear(cur_h, dn_v)
+        xc_dn = _run_int8_core_gemv(xv_dn, self.dn_cores_q, self.dn_cores_sc, e_idx, shared_x=False)
+        y_dn = F.linear(cur_h, dn_mean) + F.linear(xc_dn, dn_u)
+        if svq_dn > 0:
+            x_dn_rot = _block_hadamard(cur_h, max_block=int(dn_meta["hadamard_block"]))
+            y_dn = _run_svq_outliers_fused_add(
+                cur_h,
+                x_dn_rot,
+                y_dn,
+                self.dn_svq_idx,
+                self.dn_svq_sc,
+                self.dn_svq_cb,
+                self.dn_oidx if self.dn_oidx.shape[1] > 0 else None,
+                self.dn_oval if self.dn_oidx.shape[1] > 0 else None,
+                m_dn,
+                n_dn,
+                int(dn_meta["group_size"]),
+                shared_x=False,
+                expert_ids=e_idx,
+            )
+        else:
             if self.dn_oidx.shape[1] > 0:
                 oidx_dn = self.dn_oidx[e_idx].to(torch.long)
                 oval_dn = self.dn_oval[e_idx].to(dt)
                 rows_dn = torch.div(oidx_dn, n_dn, rounding_mode="floor")
                 cols_dn = oidx_dn - rows_dn * n_dn
                 y_dn.scatter_add_(1, rows_dn, cur_h.gather(1, cols_dn) * oval_dn)
-            if svq_dn > 0:
-                x_dn_rot = _block_hadamard(cur_h, max_block=int(dn_meta["hadamard_block"]))
-                y_dn = y_dn + _run_svq_batched_gemv(
-                    x_dn_rot, self.dn_svq_idx, self.dn_svq_sc, self.dn_svq_cb,
-                    m_dn, n_dn, int(dn_meta["group_size"]), shared_x=False, expert_ids=e_idx,
-                )
-            elif num_p_dn > 0:
+            if num_p_dn > 0:
                 x_dn_rot = _block_hadamard(cur_h, max_block=int(dn_meta["hadamard_block"]))
                 p_all_dn = [getattr(self, f"dn_p{pi}") for pi in range(num_p_dn)]
                 s_all_dn = [getattr(self, f"dn_s{pi}") for pi in range(num_p_dn)]
                 y_dn = y_dn + _run_base3_batched_gemv(
                     x_dn_rot, p_all_dn, s_all_dn, m_dn, n_dn, int(dn_meta["group_size"]), shared_x=False, expert_ids=e_idx, lut=self._lut
                 )
-            return (y_dn * w_k.unsqueeze(1)).sum(dim=0, keepdim=True).to(hidden_states.dtype)
+        return (y_dn * w_k.unsqueeze(1)).sum(dim=0, keepdim=True).to(hidden_states.dtype)
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        top_k_index: torch.Tensor,
+        top_k_weights: torch.Tensor,
+    ) -> torch.Tensor:
+        # ULTRA-FAST ZERO-SYNC DECODE PATH (T == 1, GPU-resident experts) + Automatic Per-Layer CUDAGraph Replay!
+        if hidden_states.shape[0] == 1 and not self._use_cache:
+            if hidden_states.is_cuda and not self._graph_disabled and not torch.is_grad_enabled():
+                g_key = (hidden_states.dtype, tuple(top_k_index.shape), top_k_index.dtype, top_k_weights.dtype)
+                if self._t1_graph is not None and self._t1_graph_key == g_key:
+                    self._g_h.copy_(hidden_states)
+                    self._g_idx.copy_(top_k_index)
+                    self._g_w.copy_(top_k_weights)
+                    self._t1_graph.replay()
+                    return self._g_out.clone()
+                if self._graph_warmup < 2:
+                    self._graph_warmup += 1
+                    return self._forward_t1_eager(hidden_states, top_k_index, top_k_weights)
+                if self._t1_graph is None:
+                    try:
+                        self._g_h = hidden_states.detach().clone()
+                        self._g_idx = top_k_index.detach().clone()
+                        self._g_w = top_k_weights.detach().clone()
+                        s = torch.cuda.Stream(device=hidden_states.device)
+                        cur_s = torch.cuda.current_stream(device=hidden_states.device)
+                        s.wait_stream(cur_s)
+                        with torch.cuda.stream(s):
+                            _ = self._forward_t1_eager(self._g_h, self._g_idx, self._g_w)
+                        cur_s.wait_stream(s)
+                        g = torch.cuda.CUDAGraph()
+                        with torch.cuda.graph(g):
+                            self._g_out = self._forward_t1_eager(self._g_h, self._g_idx, self._g_w)
+                        self._t1_graph = g
+                        self._t1_graph_key = g_key
+                        self._t1_graph.replay()
+                        return self._g_out.clone()
+                    except Exception:
+                        self._graph_disabled = True
+            return self._forward_t1_eager(hidden_states, top_k_index, top_k_weights)
 
         final_hidden_states = torch.zeros_like(hidden_states)
         with torch.no_grad():
@@ -1868,9 +2123,15 @@ def load_ultron_x_model(
     model.eval()
     gc.collect()
     if dev.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        cuda_ext = _LOAD_SVQ_CUDA_EXT()
+        if _PATCH_CAUSAL_CONV1D is not None:
+            _PATCH_CAUSAL_CONV1D(model)
         torch.cuda.empty_cache()
         alloc_gb = torch.cuda.memory_allocated(dev) / (1024**3)
-        print(f"[ULTRON-X v5.0 Ready] Live GPU VRAM Used: {alloc_gb:.2f} GB!", flush=True)
+        tier = "Native CUDA C++ SVQ + Per-Layer CUDAGraph" if cuda_ext is not None else "Tiled Triton SVQ + Per-Layer CUDAGraph"
+        print(f"[ULTRON-X v5.1 Ready] Live GPU VRAM Used: {alloc_gb:.2f} GB | Turbo Engine: {tier}!", flush=True)
     return model, tok
 
 

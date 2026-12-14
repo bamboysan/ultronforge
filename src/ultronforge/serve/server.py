@@ -258,12 +258,18 @@ def build_torch_backend(
                 importlib.invalidate_caches()
                 import transformers
                 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, TextIteratorStreamer
-            if Path("/content").exists() and any("qwen4" in a.lower() or "qwen3_next" in a.lower() for a in archs):
+            if Path("/content").exists():
                 import importlib.util
 
-                if importlib.util.find_spec("fla") is None:
-                    print("[Setup] Installing flash-linear-attention (Triton Gated DeltaNet speedup)...", flush=True)
-                    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "flash-linear-attention"], check=False)
+                if shutil.which("ninja") is None:
+                    print("[Setup] Installing ninja (enables ULTRON-X v5.1 Native CUDA C++ SVQ JIT)...", flush=True)
+                    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "ninja"], check=False)
+                if any("qwen4" in a.lower() or "qwen3_next" in a.lower() for a in archs):
+                    if importlib.util.find_spec("fla") is None:
+                        print("[Setup] Installing flash-linear-attention (Triton Gated DeltaNet speedup)...", flush=True)
+                        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "flash-linear-attention"], check=False)
+                    if importlib.util.find_spec("causal_conv1d") is None:
+                        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--only-binary=:all:", "causal-conv1d"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:
             pass
 
