@@ -34,6 +34,7 @@ gpu = [
     "hf_transfer>=0.1.8",
     "sentencepiece>=0.2.0",
     "protobuf>=4.25.0",
+    "ninja>=1.11.0",
 ]
 dev = [
     "pytest>=8.0.0",

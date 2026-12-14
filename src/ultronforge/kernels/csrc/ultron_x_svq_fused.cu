@@ -430,17 +430,19 @@ torch::Tensor svq_outliers_fused_add_cuda(
                 );
             }
 
-            if (oidx_bank_opt.has_value() && oval_bank_opt.has_value() && oidx_bank_opt->size(1) > 0) {
-                const int K_out = (int)oidx_bank_opt->size(1);
-                const dim3 grid_out((K_out + 255) / 256, K);
-                sparse_outlier_indexed_add_fp32_kernel<scalar_t><<<grid_out, 256, 0, stream>>>(
-                    x.data_ptr<scalar_t>(),
-                    oidx_bank_opt->data_ptr<int32_t>(),
-                    oval_bank_opt->data_ptr<at::Half>(),
-                    e_ptr,
-                    y_fp32.data_ptr<float>(),
-                    K, M, N, n_shift, K_out, shared_x, use_eids
-                );
+            if (oidx_bank_opt.has_value() && oval_bank_opt.has_value() && oidx_bank_opt->numel() > 0) {
+                const int K_out = (oidx_bank_opt->dim() >= 2) ? (int)oidx_bank_opt->size(1) : (int)oidx_bank_opt->size(0);
+                if (K_out > 0) {
+                    const dim3 grid_out((K_out + 255) / 256, K);
+                    sparse_outlier_indexed_add_fp32_kernel<scalar_t><<<grid_out, 256, 0, stream>>>(
+                        x.data_ptr<scalar_t>(),
+                        oidx_bank_opt->data_ptr<int32_t>(),
+                        oval_bank_opt->data_ptr<at::Half>(),
+                        e_ptr,
+                        y_fp32.data_ptr<float>(),
+                        K, M, N, n_shift, K_out, shared_x, use_eids
+                    );
+                }
             }
 
             const int64_t total = (int64_t)K * M;

@@ -10,6 +10,7 @@ Compiles & caches `csrc/ultron_x_svq_fused.cu` via PyTorch JIT on CUDA GPUs with
 from __future__ import annotations
 
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -50,6 +51,13 @@ def load_ultron_x_svq_cuda_ext(*, verbose: bool = False) -> Optional[Any]:
     if not status["svq_cuda_cpp_ready"]:
         _CACHED_SVQ_EXT = None
         return None
+
+    if not status["has_ninja"]:
+        try:
+            print("[ULTRON-X v5.1 Turbo] Auto-installing ninja (1.5s) for Native CUDA C++ SVQ JIT...", flush=True)
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "ninja"], check=False)
+        except Exception:
+            pass
 
     try:
         from torch.utils.cpp_extension import load
@@ -269,7 +277,7 @@ def patch_transformers_causal_conv1d(model: Optional[Any] = None) -> bool:
         _wrapped._is_ultron_patched = True  # type: ignore[attr-defined]
         return _wrapped
 
-    patched_any = False
+    patched_mods = 0
     for mname, mod in list(sys.modules.items()):
         if not mname.startswith("transformers.models.") or mod is None:
             continue
@@ -278,8 +286,9 @@ def patch_transformers_causal_conv1d(model: Optional[Any] = None) -> bool:
             if orig is not None and getattr(orig, "_is_ultron_patched", False):
                 continue
             setattr(mod, "causal_conv1d_update", _make_wrapper(orig))
-            patched_any = True
+            patched_mods += 1
 
+    patched_sub = 0
     if model is not None:
         for submod in model.modules():
             if hasattr(submod, "causal_conv1d_update"):
@@ -287,9 +296,13 @@ def patch_transformers_causal_conv1d(model: Optional[Any] = None) -> bool:
                 if orig_s is not None and getattr(orig_s, "_is_ultron_patched", False):
                     continue
                 setattr(submod, "causal_conv1d_update", _make_wrapper(orig_s))
-                patched_any = True
+                patched_sub += 1
 
-    if patched_any and not _CONV1D_PATCHED:
+    patched_any = (patched_mods + patched_sub) > 0
+    if patched_any:
         _CONV1D_PATCHED = True
-        print("[ULTRON-X v5.1 Turbo] Patched transformers `causal_conv1d_update` with Native CUDA C++ kernel!", flush=True)
+        print(
+            f"[ULTRON-X v5.1 Turbo] Patched `causal_conv1d_update` with Native CUDA C++ kernel ({patched_mods} modules, {patched_sub} submodules)!",
+            flush=True,
+        )
     return patched_any or _CONV1D_PATCHED

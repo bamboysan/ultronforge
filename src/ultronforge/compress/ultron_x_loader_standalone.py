@@ -415,12 +415,20 @@ except Exception:
         if _STANDALONE_CUDA_EXT_CACHE is not False:
             return _STANDALONE_CUDA_EXT_CACHE
         import shutil as _shutil
+        import subprocess as _subprocess
+        import sys as _sys
         import tempfile as _tempfile
 
         cu_path = Path(__file__).with_name("ultron_x_svq_fused.cu")
         if not (torch.cuda.is_available() and _shutil.which("nvcc") and cu_path.exists()):
             _STANDALONE_CUDA_EXT_CACHE = None
             return None
+        if _shutil.which("ninja") is None:
+            try:
+                print("[ULTRON-X v5.1 Turbo] Auto-installing ninja (1.5s) for standalone CUDA C++ JIT...", flush=True)
+                _subprocess.run([_sys.executable, "-m", "pip", "install", "-q", "ninja"], check=False)
+            except Exception:
+                pass
         try:
             from torch.utils.cpp_extension import load as _cpp_load
 
@@ -2207,4 +2215,83 @@ def run_quick_intelligence_suite(
         gen = tokenizer.decode(new_toks, skip_special_tokens=True).strip()
         print(f"[{int(new_toks.numel())} tok in {dt_s:.1f}s -> {int(new_toks.numel())/dt_s:.2f} tok/s]", flush=True)
         results.append({"task": title, "prompt": prompt, "response": gen})
+
+    # Lightweight 12-token X-Ray Decode Latency Breakdown (MoE vs Attention/DeltaNet vs CPU N-Gram vs Other)
+    try:
+        profile_ultron_decode(model, tokenizer, num_tokens=12)
+    except Exception:
+        pass
     return results
+
+
+def profile_ultron_decode(model: Any, tokenizer: Any, *, num_tokens: int = 12) -> dict[str, float]:
+    """Measure exact per-token ms breakdown (MoE vs Attention/DeltaNet vs PLE N-Gram vs Other) on GPU."""
+    import time
+
+    cuda_dev = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
+    dev = cuda_dev or next((p.device for p in model.parameters() if p.device.type != "meta"), torch.device("cpu"))
+    is_cuda = dev.type == "cuda"
+
+    acc = {"moe": 0.0, "attn": 0.0, "ngram": 0.0}
+    starts: dict[int, float] = {}
+    handles = []
+
+    def _sync():
+        if is_cuda:
+            torch.cuda.synchronize(dev)
+
+    def _mk_pre(cat: str):
+        def _pre(mod, inp):
+            if inp and isinstance(inp[0], torch.Tensor) and inp[0].numel() > 0:
+                if (inp[0].ndim == 2 and inp[0].shape[0] == 1) or (inp[0].ndim == 3 and inp[0].shape[1] == 1) or cat == "ngram":
+                    _sync()
+                    starts[id(mod)] = time.perf_counter()
+        return _pre
+
+    def _mk_post(cat: str):
+        def _post(mod, inp, out):
+            t0 = starts.pop(id(mod), None)
+            if t0 is not None:
+                _sync()
+                acc[cat] += (time.perf_counter() - t0) * 1000.0
+        return _post
+
+    for mname, mod in model.named_modules():
+        if isinstance(mod, UltronXFusedMoEExperts):
+            handles.append(mod.register_forward_pre_hook(_mk_pre("moe")))
+            handles.append(mod.register_forward_hook(_mk_post("moe")))
+        elif isinstance(mod, UltronXShardedNgramEmbedding):
+            handles.append(mod.register_forward_pre_hook(_mk_pre("ngram")))
+            handles.append(mod.register_forward_hook(_mk_post("ngram")))
+        elif any(mname.endswith(s) for s in (".self_attn", ".linear_attn")):
+            handles.append(mod.register_forward_pre_hook(_mk_pre("attn")))
+            handles.append(mod.register_forward_hook(_mk_post("attn")))
+
+    try:
+        inputs = tokenizer("Explain gravity briefly:", return_tensors="pt")
+        inputs.pop("token_type_ids", None)
+        inputs = {k: v.to(dev) for k, v in inputs.items()}
+        # 2-token warmup before timing
+        with torch.no_grad():
+            _ = model.generate(**inputs, max_new_tokens=2, min_new_tokens=2, do_sample=False)
+        acc["moe"] = acc["attn"] = acc["ngram"] = 0.0
+        _sync()
+        t_all = time.perf_counter()
+        with torch.no_grad():
+            _ = model.generate(**inputs, max_new_tokens=num_tokens, min_new_tokens=num_tokens, do_sample=False)
+        _sync()
+        tot_ms = ((time.perf_counter() - t_all) * 1000.0) / max(num_tokens, 1)
+        moe_ms = acc["moe"] / max(num_tokens, 1)
+        attn_ms = acc["attn"] / max(num_tokens, 1)
+        ng_ms = acc["ngram"] / max(num_tokens, 1)
+        other_ms = max(0.0, tot_ms - moe_ms - attn_ms - ng_ms)
+        tps = 1000.0 / max(tot_ms, 1e-3)
+        print(
+            f"\n[Turbo X-Ray Profile] {tot_ms:.1f} ms/tok ({tps:.2f} tok/s) | "
+            f"MoE: {moe_ms:.1f} ms | Attn/DeltaNet: {attn_ms:.1f} ms | PLE N-Gram(CPU): {ng_ms:.1f} ms | Other: {other_ms:.1f} ms",
+            flush=True,
+        )
+        return {"total_ms": tot_ms, "tok_s": tps, "moe_ms": moe_ms, "attn_ms": attn_ms, "ngram_ms": ng_ms, "other_ms": other_ms}
+    finally:
+        for h in handles:
+            h.remove()
