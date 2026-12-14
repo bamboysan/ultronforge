@@ -806,6 +806,7 @@ class UltronXShardedNgramEmbedding(nn.Module):
         self._h_mat = _hadamard_matrix(self.width, torch.device("cpu")) if (self.width <= self.hadamard_block and (self.width & (self.width - 1)) == 0) else None
 
         starts, ends = [], []
+        row_counts: list[int] = []
         cur = 0
         self._packed: list[list[torch.Tensor]] = []
         self._scales: list[list[torch.Tensor]] = []
@@ -814,6 +815,7 @@ class UltronXShardedNgramEmbedding(nn.Module):
         self._svq_cb: list[Optional[torch.Tensor]] = []
         for sh in shards:
             rows = int(sh["shape"][0])
+            row_counts.append(rows)
             starts.append(cur)
             cur += rows
             ends.append(cur)
@@ -824,12 +826,70 @@ class UltronXShardedNgramEmbedding(nn.Module):
             cb = sh.get("svq_codebook")
             self._svq_cb.append(cb.float() if cb is not None else None)
         self.total_rows = cur
+        self._all_svq = all(x is not None for x in self._svq_idx) and len(self._svq_idx) > 0
+        self._uniform_rows = row_counts[0] if (row_counts and all(r == row_counts[0] for r in row_counts[:-1])) else 0
+        self._h_mat_dev_cache: dict[tuple[str, torch.dtype], torch.Tensor] = {}
         self.register_buffer("shard_starts", torch.tensor(starts, dtype=torch.long, device="cpu"), persistent=False)
         self.register_buffer("shard_ends", torch.tensor(ends, dtype=torch.long, device="cpu"), persistent=False)
+
+    def _get_h_mat_for(self, dev: torch.device, dtype: torch.dtype) -> Optional[torch.Tensor]:
+        if self._h_mat is None:
+            return None
+        key = (str(dev), dtype)
+        cached = self._h_mat_dev_cache.get(key)
+        if cached is None:
+            cached = self._h_mat.to(device=dev, dtype=dtype).contiguous()
+            self._h_mat_dev_cache[key] = cached
+        return cached
 
     def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
         orig_shape = input_ids.shape
         out_dev = input_ids.device
+        n_el = int(input_ids.numel())
+
+        # ULTRA-FAST DECODE PATH (<= 32 rows, SVQ shards): O(1) direct row lookup, ZERO OpenMP CPU BLAS wakeups!
+        if self._all_svq and n_el <= 32 and n_el > 0:
+            rids = input_ids.detach().reshape(-1).tolist()
+            rot_all = torch.empty((n_el, self.width), dtype=torch.float32, device="cpu")
+            max_row = self.total_rows - 1
+            n_sh = len(self._svq_idx)
+            u_rows = self._uniform_rows
+            starts_l = self.shard_starts.tolist() if u_rows == 0 else None
+            ends_l = self.shard_ends.tolist() if u_rows == 0 else None
+            for i, raw_id in enumerate(rids):
+                rid = 0 if raw_id < 0 else (max_row if raw_id > max_row else int(raw_id))
+                if u_rows > 0:
+                    sid = rid // u_rows
+                    if sid >= n_sh:
+                        sid = n_sh - 1
+                    loc = rid - sid * u_rows
+                else:
+                    # Binary search over shard ends
+                    lo, hi = 0, n_sh - 1
+                    while lo < hi:
+                        mid = (lo + hi) >> 1
+                        if rid < ends_l[mid]:  # type: ignore[index]
+                            hi = mid
+                        else:
+                            lo = mid + 1
+                    sid = lo
+                    loc = rid - starts_l[sid]  # type: ignore[index]
+                cb_f = self._svq_cb[sid]
+                idx_row = self._svq_idx[sid][loc].to(torch.long)  # type: ignore[index]
+                sc_row = self._svq_sc[sid][loc].float()  # type: ignore[index]
+                row_rot = cb_f[idx_row].reshape(-1)[: self.width]  # type: ignore[index]
+                if sc_row.numel() == 1:
+                    rot_all[i] = row_rot * sc_row
+                else:
+                    rot_all[i] = (row_rot.reshape(sc_row.numel(), self.group_size) * sc_row.unsqueeze(1)).reshape(self.width)
+
+            h_dev = self._get_h_mat_for(out_dev, self.target_dtype)
+            if h_dev is not None and self.width == h_dev.shape[0]:
+                rot_dev = rot_all.to(device=out_dev, dtype=self.target_dtype, non_blocking=True)
+                return (rot_dev @ h_dev).reshape(*orig_shape, self.width)
+            out_cpu = _block_hadamard(rot_all, max_block=self.hadamard_block)
+            return out_cpu.reshape(*orig_shape, self.width).to(device=out_dev, dtype=self.target_dtype, non_blocking=True)
+
         flat = input_ids.detach().to("cpu", dtype=torch.long).reshape(-1).clamp(0, self.total_rows - 1)
         out = torch.empty((flat.numel(), self.width), dtype=torch.float32, device="cpu")
         shard_ids = torch.searchsorted(self.shard_ends, flat, right=True).clamp(max=len(self._packed) - 1)
@@ -1275,7 +1335,7 @@ class UltronXFusedMoEExperts(nn.Module):
     ) -> torch.Tensor:
         # ULTRA-FAST ZERO-SYNC DECODE PATH (T == 1, GPU-resident experts) + Automatic Per-Layer CUDAGraph Replay!
         if hidden_states.shape[0] == 1 and not self._use_cache:
-            if hidden_states.is_cuda and not self._graph_disabled and not torch.is_grad_enabled():
+            if hidden_states.is_cuda and not self._graph_disabled and not _IN_ULTRON_GRAPH_CAPTURE and not torch.is_grad_enabled():
                 g_key = (hidden_states.dtype, tuple(top_k_index.shape), top_k_index.dtype, top_k_weights.dtype)
                 if self._t1_graph is not None and self._t1_graph_key == g_key:
                     self._g_h.copy_(hidden_states)
@@ -2136,11 +2196,197 @@ def load_ultron_x_model(
         cuda_ext = _LOAD_SVQ_CUDA_EXT()
         if _PATCH_CAUSAL_CONV1D is not None:
             _PATCH_CAUSAL_CONV1D(model)
+        g_counts = _arm_ultron_cuda_graphs(model)
         torch.cuda.empty_cache()
         alloc_gb = torch.cuda.memory_allocated(dev) / (1024**3)
-        tier = "Native CUDA C++ SVQ + Per-Layer CUDAGraph" if cuda_ext is not None else "Tiled Triton SVQ + Per-Layer CUDAGraph"
-        print(f"[ULTRON-X v5.1 Ready] Live GPU VRAM Used: {alloc_gb:.2f} GB | Turbo Engine: {tier}!", flush=True)
+        tier = "Native CUDA C++ SVQ" if cuda_ext is not None else "Tiled Triton SVQ"
+        print(
+            f"[ULTRON-X v5.2 Ready] Live GPU VRAM Used: {alloc_gb:.2f} GB | "
+            f"Turbo Engine: {tier} + Full-Block CUDAGraphs ({g_counts['mlp']} MLP + {g_counts['hc']} HyperConn)!",
+            flush=True,
+        )
     return model, tok
+
+
+_IN_ULTRON_GRAPH_CAPTURE = False
+
+
+def _is_decode_cuda_tensor(t: Any) -> bool:
+    if not isinstance(t, torch.Tensor) or not t.is_cuda:
+        return False
+    if t.ndim <= 1:
+        return int(t.numel()) <= 16384
+    if t.shape[0] != 1:
+        return False
+    if t.ndim >= 3 and t.shape[1] != 1:
+        return False
+    return int(t.numel()) <= 65536
+
+
+def _clone_graph_output(out: Any) -> Any:
+    if isinstance(out, torch.Tensor):
+        return out.clone()
+    if isinstance(out, tuple):
+        return tuple(x.clone() if isinstance(x, torch.Tensor) else x for x in out)
+    return out
+
+
+def _is_graphable_output(out: Any) -> bool:
+    if isinstance(out, torch.Tensor):
+        return out.is_cuda
+    if isinstance(out, tuple):
+        return all(x is None or (isinstance(x, torch.Tensor) and x.is_cuda) for x in out)
+    return False
+
+
+def _wrap_method_with_cuda_graph(mod: nn.Module, method_name: str, *, on_fail_cb: Optional[Any] = None) -> bool:
+    """Wrap a static-shape T=1 CUDA decode method with automatic multi-signature CUDAGraph capture & replay."""
+    orig_fn = getattr(mod, method_name, None)
+    if orig_fn is None or not callable(orig_fn) or getattr(orig_fn, "_is_ultron_graph_wrapped", False):
+        return False
+
+    graphs: dict[Any, dict[str, Any]] = {}
+    warmups: dict[Any, int] = {}
+    disabled: set[Any] = set()
+
+    def _wrapped(*args, **kwargs):
+        global _IN_ULTRON_GRAPH_CAPTURE
+        if _IN_ULTRON_GRAPH_CAPTURE or torch.is_grad_enabled():
+            return orig_fn(*args, **kwargs)
+        # Validate every positional & keyword argument is a decode CUDA Tensor or immutable primitive
+        t_pos: list[tuple[int, torch.Tensor]] = []
+        t_kw: list[tuple[str, torch.Tensor]] = []
+        s_pos: list[tuple[int, Any]] = []
+        s_kw: list[tuple[str, Any]] = []
+        for idx, a in enumerate(args):
+            if isinstance(a, torch.Tensor):
+                if not _is_decode_cuda_tensor(a):
+                    return orig_fn(*args, **kwargs)
+                t_pos.append((idx, a))
+            elif a is None or isinstance(a, (bool, int, float, str)):
+                s_pos.append((idx, a))
+            else:
+                return orig_fn(*args, **kwargs)
+        for k, v in sorted(kwargs.items()):
+            if isinstance(v, torch.Tensor):
+                if not _is_decode_cuda_tensor(v):
+                    return orig_fn(*args, **kwargs)
+                t_kw.append((k, v))
+            elif v is None or isinstance(v, (bool, int, float, str)):
+                s_kw.append((k, v))
+            else:
+                return orig_fn(*args, **kwargs)
+        if not t_pos and not t_kw:
+            return orig_fn(*args, **kwargs)
+
+        sig = (
+            tuple((i, tuple(t.shape), t.dtype) for i, t in t_pos),
+            tuple((k, tuple(t.shape), t.dtype) for k, t in t_kw),
+            tuple(s_pos),
+            tuple(s_kw),
+        )
+        if sig in disabled:
+            return orig_fn(*args, **kwargs)
+
+        entry = graphs.get(sig)
+        if entry is not None:
+            for (_, t_in), buf in zip(t_pos, entry["pos_bufs"]):
+                buf.copy_(t_in)
+            for (_, t_in), buf in zip(t_kw, entry["kw_bufs"]):
+                buf.copy_(t_in)
+            entry["graph"].replay()
+            return _clone_graph_output(entry["out"])
+
+        w_cnt = warmups.get(sig, 0)
+        if w_cnt < 2:
+            warmups[sig] = w_cnt + 1
+            return orig_fn(*args, **kwargs)
+        if len(graphs) >= 4:
+            return orig_fn(*args, **kwargs)
+
+        # Capture CUDAGraph on side stream (official PyTorch zero-warning capture recipe)
+        try:
+            dev = t_pos[0][1].device if t_pos else t_kw[0][1].device
+            pos_bufs = [t.detach().clone() for _, t in t_pos]
+            kw_bufs = [t.detach().clone() for _, t in t_kw]
+            a_list = list(args)
+            for (i, _), buf in zip(t_pos, pos_bufs):
+                a_list[i] = buf
+            kw_dict = dict(kwargs)
+            for (k, _), buf in zip(t_kw, kw_bufs):
+                kw_dict[k] = buf
+
+            s = torch.cuda.Stream(device=dev)
+            cur_s = torch.cuda.current_stream(device=dev)
+            s.wait_stream(cur_s)
+            with torch.cuda.stream(s):
+                probe_out = orig_fn(*a_list, **kw_dict)
+            cur_s.wait_stream(s)
+            if not _is_graphable_output(probe_out):
+                disabled.add(sig)
+                if on_fail_cb is not None:
+                    on_fail_cb()
+                return probe_out
+
+            g = torch.cuda.CUDAGraph()
+            _IN_ULTRON_GRAPH_CAPTURE = True
+            try:
+                with torch.cuda.graph(g):
+                    g_out = orig_fn(*a_list, **kw_dict)
+            finally:
+                _IN_ULTRON_GRAPH_CAPTURE = False
+            graphs[sig] = {"graph": g, "pos_bufs": pos_bufs, "kw_bufs": kw_bufs, "out": g_out}
+            g.replay()
+            return _clone_graph_output(g_out)
+        except Exception:
+            disabled.add(sig)
+            if on_fail_cb is not None:
+                on_fail_cb()
+            return orig_fn(*args, **kwargs)
+
+    _wrapped._is_ultron_graph_wrapped = True  # type: ignore[attr-defined]
+    _wrapped._ultron_graphs = graphs  # type: ignore[attr-defined]
+    setattr(mod, method_name, _wrapped)
+    return True
+
+
+def _arm_ultron_cuda_graphs(model: nn.Module) -> dict[str, int]:
+    """Arm Full-Block CUDAGraphs on every static-shape MLP block & HyperConnection block (Qwen4/DeepSeek/Mixtral/Llama)."""
+    nn_base_attrs = set(dir(nn.Module))
+    counts = {"mlp": 0, "hc": 0}
+    for mname, mod in model.named_modules():
+        if "visual" in mname or "vision" in mname:
+            continue
+        low = mname.lower()
+        if low.endswith(".mlp"):
+            # Skip outer MLP graph if child experts use CPU LRU cache (CPU->GPU dynamic copies cannot be graphed)
+            child_experts = [sm for sm in mod.modules() if isinstance(sm, UltronXFusedMoEExperts)]
+            if any(getattr(ex, "_use_cache", False) for ex in child_experts):
+                continue
+            for ex in child_experts:
+                ex._graph_disabled = True
+
+            def _restore_inner(ex_list=child_experts):
+                for ex in ex_list:
+                    ex._graph_disabled = False
+
+            if _wrap_method_with_cuda_graph(mod, "forward", on_fail_cb=_restore_inner):
+                counts["mlp"] += 1
+        elif "hyper_connection" in low and low.count("hyper_connection") == 1 and "." not in low.split("hyper_connection", 1)[1]:
+            wrapped_hc = False
+            if _wrap_method_with_cuda_graph(mod, "forward"):
+                wrapped_hc = True
+            # Also wrap any custom public tensor methods (e.g. width_connection / depth_connection / mix / combine)
+            for attr in dir(mod.__class__):
+                if attr.startswith("_") or attr in nn_base_attrs or attr == "forward":
+                    continue
+                val = getattr(mod.__class__, attr, None)
+                if callable(val) and not isinstance(val, (staticmethod, classmethod, property)):
+                    if _wrap_method_with_cuda_graph(mod, attr):
+                        wrapped_hc = True
+            if wrapped_hc:
+                counts["hc"] += 1
+    return counts
 
 
 def format_ultron_chat_prompt(tokenizer: Any, messages: list[dict[str, str]]) -> str:
@@ -2225,73 +2471,120 @@ def run_quick_intelligence_suite(
 
 
 def profile_ultron_decode(model: Any, tokenizer: Any, *, num_tokens: int = 12) -> dict[str, float]:
-    """Measure exact per-token ms breakdown (MoE vs Attention/DeltaNet vs PLE N-Gram vs Other) on GPU."""
+    """Measure TRUE un-hooked pure decode tok/s + 6-way ms/tok breakdown (MLP | HyperConn | Attn | N-Gram | LMHead | Other)."""
     import time
 
     cuda_dev = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
     dev = cuda_dev or next((p.device for p in model.parameters() if p.device.type != "meta"), torch.device("cpu"))
     is_cuda = dev.type == "cuda"
 
-    acc = {"moe": 0.0, "attn": 0.0, "ngram": 0.0}
-    starts: dict[int, float] = {}
-    handles = []
-
     def _sync():
         if is_cuda:
             torch.cuda.synchronize(dev)
 
+    inputs = tokenizer("Explain gravity briefly:", return_tensors="pt")
+    inputs.pop("token_type_ids", None)
+    inputs = {k: v.to(dev) for k, v in inputs.items()}
+
+    # 1. Measure TRUE un-hooked pure decode latency (subtract 1-token prefill from N+1 tokens -> 0 prefill/hook distortion!)
+    with torch.no_grad():
+        _ = model.generate(**inputs, max_new_tokens=3, min_new_tokens=3, do_sample=False)
+    _sync()
+    t0 = time.perf_counter()
+    with torch.no_grad():
+        _ = model.generate(**inputs, max_new_tokens=1, min_new_tokens=1, do_sample=False)
+    _sync()
+    t_prefill = (time.perf_counter() - t0) * 1000.0
+
+    _sync()
+    t1 = time.perf_counter()
+    with torch.no_grad():
+        _ = model.generate(**inputs, max_new_tokens=num_tokens + 1, min_new_tokens=num_tokens + 1, do_sample=False)
+    _sync()
+    t_total = (time.perf_counter() - t1) * 1000.0
+    pure_ms = max(0.1, (t_total - t_prefill) / max(num_tokens, 1))
+    pure_tps = 1000.0 / pure_ms
+
+    # Count active captured CUDA Graphs across the model
+    active_graphs = 0
+    for mod in model.modules():
+        if getattr(mod, "_t1_graph", None) is not None:
+            active_graphs += 1
+        for attr in dir(mod):
+            if attr.startswith("_"):
+                continue
+            fn = mod.__dict__.get(attr)
+            if fn is not None and getattr(fn, "_is_ultron_graph_wrapped", False):
+                active_graphs += len(getattr(fn, "_ultron_graphs", {}))
+
+    # 2. Detailed 6-token component breakdown
+    acc = {"mlp": 0.0, "hc": 0.0, "attn": 0.0, "ngram": 0.0, "lm_head": 0.0}
+    starts: dict[int, float] = {}
+    handles = []
+    p_toks = 6
+
     def _mk_pre(cat: str):
         def _pre(mod, inp):
-            if inp and isinstance(inp[0], torch.Tensor) and inp[0].numel() > 0:
-                if (inp[0].ndim == 2 and inp[0].shape[0] == 1) or (inp[0].ndim == 3 and inp[0].shape[1] == 1) or cat == "ngram":
+            if cat == "ngram":
+                if inp and isinstance(inp[0], torch.Tensor) and inp[0].numel() <= 32:
+                    _sync()
+                    starts[id(mod)] = time.perf_counter()
+            elif inp and isinstance(inp[0], torch.Tensor) and inp[0].numel() > 0:
+                if (inp[0].ndim == 2 and inp[0].shape[0] == 1) or (inp[0].ndim >= 3 and inp[0].shape[0] == 1 and inp[0].shape[1] == 1):
                     _sync()
                     starts[id(mod)] = time.perf_counter()
         return _pre
 
     def _mk_post(cat: str):
         def _post(mod, inp, out):
-            t0 = starts.pop(id(mod), None)
-            if t0 is not None:
+            t_s = starts.pop(id(mod), None)
+            if t_s is not None:
                 _sync()
-                acc[cat] += (time.perf_counter() - t0) * 1000.0
+                acc[cat] += (time.perf_counter() - t_s) * 1000.0
         return _post
 
     for mname, mod in model.named_modules():
-        if isinstance(mod, UltronXFusedMoEExperts):
-            handles.append(mod.register_forward_pre_hook(_mk_pre("moe")))
-            handles.append(mod.register_forward_hook(_mk_post("moe")))
+        if "visual" in mname or "vision" in mname:
+            continue
+        if mname.endswith(".mlp"):
+            handles.append(mod.register_forward_pre_hook(_mk_pre("mlp")))
+            handles.append(mod.register_forward_hook(_mk_post("mlp")))
+        elif "hyper_connection" in mname and "." not in mname.split("hyper_connection", 1)[1]:
+            handles.append(mod.register_forward_pre_hook(_mk_pre("hc")))
+            handles.append(mod.register_forward_hook(_mk_post("hc")))
         elif isinstance(mod, UltronXShardedNgramEmbedding):
             handles.append(mod.register_forward_pre_hook(_mk_pre("ngram")))
             handles.append(mod.register_forward_hook(_mk_post("ngram")))
         elif any(mname.endswith(s) for s in (".self_attn", ".linear_attn")):
             handles.append(mod.register_forward_pre_hook(_mk_pre("attn")))
             handles.append(mod.register_forward_hook(_mk_post("attn")))
+        elif mname == "lm_head" or mname.endswith(".lm_head"):
+            handles.append(mod.register_forward_pre_hook(_mk_pre("lm_head")))
+            handles.append(mod.register_forward_hook(_mk_post("lm_head")))
 
     try:
-        inputs = tokenizer("Explain gravity briefly:", return_tensors="pt")
-        inputs.pop("token_type_ids", None)
-        inputs = {k: v.to(dev) for k, v in inputs.items()}
-        # 2-token warmup before timing
         with torch.no_grad():
-            _ = model.generate(**inputs, max_new_tokens=2, min_new_tokens=2, do_sample=False)
-        acc["moe"] = acc["attn"] = acc["ngram"] = 0.0
-        _sync()
-        t_all = time.perf_counter()
-        with torch.no_grad():
-            _ = model.generate(**inputs, max_new_tokens=num_tokens, min_new_tokens=num_tokens, do_sample=False)
-        _sync()
-        tot_ms = ((time.perf_counter() - t_all) * 1000.0) / max(num_tokens, 1)
-        moe_ms = acc["moe"] / max(num_tokens, 1)
-        attn_ms = acc["attn"] / max(num_tokens, 1)
-        ng_ms = acc["ngram"] / max(num_tokens, 1)
-        other_ms = max(0.0, tot_ms - moe_ms - attn_ms - ng_ms)
-        tps = 1000.0 / max(tot_ms, 1e-3)
+            _ = model.generate(**inputs, max_new_tokens=p_toks + 1, min_new_tokens=p_toks + 1, do_sample=False)
+        mlp_ms = acc["mlp"] / p_toks
+        hc_ms = acc["hc"] / p_toks
+        attn_ms = acc["attn"] / p_toks
+        ng_ms = acc["ngram"] / p_toks
+        lm_ms = acc["lm_head"] / p_toks
         print(
-            f"\n[Turbo X-Ray Profile] {tot_ms:.1f} ms/tok ({tps:.2f} tok/s) | "
-            f"MoE: {moe_ms:.1f} ms | Attn/DeltaNet: {attn_ms:.1f} ms | PLE N-Gram(CPU): {ng_ms:.1f} ms | Other: {other_ms:.1f} ms",
+            f"\n[Turbo X-Ray Profile] Pure Decode: {pure_ms:.1f} ms/tok ({pure_tps:.2f} tok/s) | Active CUDAGraphs: {active_graphs}\n"
+            f"  Breakdown (synced): MLP+MoE={mlp_ms:.1f}ms | HyperConn={hc_ms:.1f}ms | Attn/DeltaNet={attn_ms:.1f}ms | PLE N-Gram={ng_ms:.1f}ms | LMHead={lm_ms:.1f}ms",
             flush=True,
         )
-        return {"total_ms": tot_ms, "tok_s": tps, "moe_ms": moe_ms, "attn_ms": attn_ms, "ngram_ms": ng_ms, "other_ms": other_ms}
+        return {
+            "pure_ms": pure_ms,
+            "pure_tok_s": pure_tps,
+            "active_graphs": float(active_graphs),
+            "mlp_ms": mlp_ms,
+            "hc_ms": hc_ms,
+            "attn_ms": attn_ms,
+            "ngram_ms": ng_ms,
+            "lm_head_ms": lm_ms,
+        }
     finally:
         for h in handles:
             h.remove()

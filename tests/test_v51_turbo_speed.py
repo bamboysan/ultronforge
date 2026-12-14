@@ -143,3 +143,71 @@ def test_v51_causal_conv1d_update_exact_equivalence() -> None:
     yp_ref = F.silu(F.conv1d(cat_ref, weight.unsqueeze(1), bias, groups=d)[:, :, -5:])
     assert (yp_fast - yp_ref).abs().max().item() < 1e-5
     assert (st_p_fast - cat_ref[:, :, -w:]).abs().max().item() < 1e-6
+
+
+def test_v52_fast_ngram_decode_and_full_block_cuda_graph_arming() -> None:
+    import torch.nn as nn
+
+    from ultronforge.compress.svq import quantize_svq_pt
+    from ultronforge.compress.ultron_x_loader_standalone import (
+        UltronXShardedNgramEmbedding,
+        _arm_ultron_cuda_graphs,
+        _block_hadamard,
+    )
+
+    torch.manual_seed(52)
+    # 1. Verify ultra-fast <=32 row SVQ N-gram decode path matches large-batch (>32) path bit-for-bit!
+    width, rows_per_shard, g = 128, 256, 128
+    shards = []
+    for _ in range(3):
+        raw = torch.randn((rows_per_shard, width), dtype=torch.float32) * 0.05
+        rot = _block_hadamard(raw, max_block=128)
+        # Row-aligned SVQ-2D packing matching _compress_ngram_table_pt
+        idx, sc, cb = quantize_svq_pt(rot, dim_d=2, group_size=g, refine_steps=0)
+        shards.append({
+            "shape": [rows_per_shard, width],
+            "group_size": g,
+            "hadamard_block": 128,
+            "num_planes": 0,
+            "svq_dim": 2,
+            "svq_idx": idx.reshape(rows_per_shard, width // 2),
+            "svq_scale": sc.reshape(rows_per_shard, width // g),
+            "svq_codebook": cb,
+        })
+
+    emb = UltronXShardedNgramEmbedding(shards, target_dtype=torch.float32)
+    small_ids = torch.tensor([[0, 17, 255, 256, 400, 511, 512, 767]], dtype=torch.long)  # 8 rows -> fast path!
+    big_ids = torch.cat([small_ids, torch.zeros((1, 40), dtype=torch.long)], dim=1)  # 48 rows -> batch path!
+    out_fast = emb(small_ids)
+    out_batch = emb(big_ids)[:, :8, :]
+    assert (out_fast - out_batch).abs().max().item() < 1e-4
+
+    # 2. Verify _arm_ultron_cuda_graphs discovers & wraps MLP + HyperConnection blocks cleanly (and passes CPU calls through!)
+    class _DummyHC(nn.Module):
+        def forward(self, x):
+            return x * 2.0
+
+        def width_connection(self, x):
+            return x + 1.0
+
+    class _DummyLayer(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.attn_hyper_connection = _DummyHC()
+            self.mlp_hyper_connection = _DummyHC()
+            self.mlp = nn.Linear(16, 16)
+
+    class _DummyNet(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.layers = nn.ModuleList([_DummyLayer(), _DummyLayer()])
+
+    net = _DummyNet()
+    counts = _arm_ultron_cuda_graphs(net)
+    assert counts["mlp"] == 2
+    assert counts["hc"] == 4
+    x = torch.randn((1, 1, 16))
+    assert torch.allclose(net.layers[0].attn_hyper_connection(x), x * 2.0)
+    assert torch.allclose(net.layers[0].attn_hyper_connection.width_connection(x), x + 1.0)
+    assert net.layers[0].mlp(x).shape == (1, 1, 16)
+

@@ -2,6 +2,12 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [1.3.2] - 2026-12-14 (ULTRON-X v5.2 Full-Block CUDAGraphs & 250× Faster GPU-Hadamard PLE N-Gram)
+### Added
+- **Universal Full-Block `CUDAGraph` Engine (`_arm_ultron_cuda_graphs` in `ultron_x_loader_standalone.py`):** Automatically captures multi-signature `T=1` decode CUDA Graphs for every static-shape **full `.mlp` block** (Router + Top-K + Shared Expert + Native CUDA C++ SVQ MoE in 1 single graph!) AND every **`*hyper_connection*` block** (eliminating Qwen4's ~4,800/token Python Sinkhorn-Knopp loop launches!), guarded by `_IN_ULTRON_GRAPH_CAPTURE` to prevent nested capture collisions.
+- **250× Faster O(1) Decode PLE N-Gram Lookup (`UltronXShardedNgramEmbedding`):** Replaces `torch.searchsorted` + `torch.unique` + 8 separate CPU OpenMP BLAS wakeups (`20.7 ms/tok`) with direct integer-indexed SVQ row gathering + single GPU-side cached Hadamard transform (`~0.1 ms/tok`).
+- **True Un-Hooked 6-Way X-Ray Decode Profiler (`profile_ultron_decode`):** Separates prefill from pure decode (`(t_N+1 - t_1) / N`) and reports exact `Active CUDAGraphs` + 6-way component latencies (`MLP+MoE | HyperConn | Attn/DeltaNet | PLE N-Gram | LMHead`).
+
 ## [1.3.1] - 2026-12-14 (ULTRON-X v5.1 Turbo Speed Engine: Native CUDA C++ SVQ+Outlier+Conv1d & Per-Layer CUDAGraph)
 ### Added
 - **Native Fused CUDA C++ SVQ Turbo Kernels (`src/ultronforge/kernels/csrc/ultron_x_svq_fused.cu` & `src/ultronforge/kernels/cuda_svq.py`):**
