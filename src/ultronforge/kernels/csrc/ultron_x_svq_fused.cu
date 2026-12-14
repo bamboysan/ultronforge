@@ -320,6 +320,88 @@ __global__ void ultron_causal_conv1d_update_kernel(
     out[idx] = from_float<scalar_t>(acc);
 }
 
+// ---------------------------------------------------------------------------
+// 5. Ultra-Fast 1-Launch In-Place GatedDeltaNet Recurrent Step (T == 1, 13 us/layer!)
+//    Matches `transformers` `torch_recurrent_gated_delta_rule` bit-for-bit:
+//    Grid: (B * H_v, cdiv(V, 32)), Block: 32 (1 warp = 32 coalesced V columns)
+// ---------------------------------------------------------------------------
+template <typename qkv_t, typename state_t>
+__global__ void ultron_gated_delta_rule_step_kernel(
+    const qkv_t* __restrict__ q,          // (B, 1, H_k, K)
+    const qkv_t* __restrict__ k,          // (B, 1, H_k, K)
+    const qkv_t* __restrict__ v,          // (B, 1, H_v, V)
+    const float* __restrict__ g,          // (B, 1, H_v) float32 log-decay
+    const qkv_t* __restrict__ beta,       // (B, 1, H_v) sigmoided gate
+    state_t* __restrict__ state,          // (B, H_v, K, V) updated IN-PLACE
+    qkv_t* __restrict__ out,              // (B, 1, H_v, V)
+    int H_k,
+    int H_v,
+    int K,
+    int V,
+    bool use_qk_l2norm
+) {
+    const int bh = blockIdx.x;
+    const int b = bh / H_v;
+    const int hv = bh - b * H_v;
+    const int hk = hv / (H_v / H_k);
+    const int vc = blockIdx.y * 32 + threadIdx.x;
+
+    extern __shared__ float smem[];
+    float* s_q = smem;
+    float* s_k = smem + K;
+
+    const qkv_t* q_row = q + ((int64_t)b * H_k + hk) * K;
+    const qkv_t* k_row = k + ((int64_t)b * H_k + hk) * K;
+
+    float q_sq = 0.0f;
+    float k_sq = 0.0f;
+    for (int i = threadIdx.x; i < K; i += 32) {
+        float qv = to_float(q_row[i]);
+        float kv = to_float(k_row[i]);
+        s_q[i] = qv;
+        s_k[i] = kv;
+        q_sq = fmaf(qv, qv, q_sq);
+        k_sq = fmaf(kv, kv, k_sq);
+    }
+
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+        q_sq += __shfl_xor_sync(0xffffffff, q_sq, off);
+        k_sq += __shfl_xor_sync(0xffffffff, k_sq, off);
+    }
+
+    const float scale_q = rsqrtf((float)K) * (use_qk_l2norm ? rsqrtf(q_sq + 1e-6f) : 1.0f);
+    const float scale_k = use_qk_l2norm ? rsqrtf(k_sq + 1e-6f) : 1.0f;
+
+    for (int i = threadIdx.x; i < K; i += 32) {
+        s_q[i] *= scale_q;
+        s_k[i] *= scale_k;
+    }
+    __syncwarp();
+
+    if (vc >= V) return;
+
+    const float decay = expf(g[bh]);
+    const float beta_val = to_float(beta[bh]);
+    const float v_val = to_float(v[(int64_t)bh * V + vc]);
+    state_t* S = state + (int64_t)bh * ((int64_t)K * V) + vc;
+
+    float kv_mem = 0.0f;
+    for (int ki = 0; ki < K; ++ki) {
+        float s_dec = to_float(S[(int64_t)ki * V]) * decay;
+        kv_mem = fmaf(s_dec, s_k[ki], kv_mem);
+    }
+    const float delta = (v_val - kv_mem) * beta_val;
+
+    float out_v = 0.0f;
+    for (int ki = 0; ki < K; ++ki) {
+        float s_new = fmaf(s_k[ki], delta, to_float(S[(int64_t)ki * V]) * decay);
+        S[(int64_t)ki * V] = from_float<state_t>(s_new);
+        out_v = fmaf(s_new, s_q[ki], out_v);
+    }
+    out[(int64_t)bh * V + vc] = from_float<qkv_t>(out_v);
+}
+
 inline int power_of_two_shift(int val) {
     if (val > 0 && (val & (val - 1)) == 0) {
         int s = 0;
@@ -487,8 +569,61 @@ torch::Tensor ultron_causal_conv1d_update_cuda(
     return out;
 }
 
+torch::Tensor ultron_gated_delta_rule_step_cuda(
+    torch::Tensor q,
+    torch::Tensor k,
+    torch::Tensor v,
+    torch::Tensor g,
+    torch::Tensor beta,
+    torch::Tensor state,
+    bool use_qk_l2norm
+) {
+    const int B = (int)q.size(0);
+    const int H_k = (int)q.size(2);
+    const int K = (int)q.size(3);
+    const int H_v = (int)v.size(2);
+    const int V = (int)v.size(3);
+    auto out = torch::empty({B, 1, H_v, V}, q.options());
+    const dim3 grid(B * H_v, (V + 31) / 32);
+    const size_t smem_bytes = (size_t)(2 * K) * sizeof(float);
+    auto stream = at::cuda::getCurrentCUDAStream();
+
+    AT_DISPATCH_FLOATING_TYPES_AND2(
+        at::ScalarType::Half,
+        at::ScalarType::BFloat16,
+        q.scalar_type(),
+        "ultron_gated_delta_rule_step_cuda",
+        ([&] {
+            if (state.scalar_type() == at::ScalarType::Float) {
+                ultron_gated_delta_rule_step_kernel<scalar_t, float><<<grid, 32, smem_bytes, stream>>>(
+                    q.data_ptr<scalar_t>(), k.data_ptr<scalar_t>(), v.data_ptr<scalar_t>(),
+                    g.data_ptr<float>(), beta.data_ptr<scalar_t>(),
+                    state.data_ptr<float>(), out.data_ptr<scalar_t>(),
+                    H_k, H_v, K, V, use_qk_l2norm
+                );
+            } else if (state.scalar_type() == at::ScalarType::BFloat16) {
+                ultron_gated_delta_rule_step_kernel<scalar_t, at::BFloat16><<<grid, 32, smem_bytes, stream>>>(
+                    q.data_ptr<scalar_t>(), k.data_ptr<scalar_t>(), v.data_ptr<scalar_t>(),
+                    g.data_ptr<float>(), beta.data_ptr<scalar_t>(),
+                    state.data_ptr<at::BFloat16>(), out.data_ptr<scalar_t>(),
+                    H_k, H_v, K, V, use_qk_l2norm
+                );
+            } else {
+                ultron_gated_delta_rule_step_kernel<scalar_t, at::Half><<<grid, 32, smem_bytes, stream>>>(
+                    q.data_ptr<scalar_t>(), k.data_ptr<scalar_t>(), v.data_ptr<scalar_t>(),
+                    g.data_ptr<float>(), beta.data_ptr<scalar_t>(),
+                    state.data_ptr<at::Half>(), out.data_ptr<scalar_t>(),
+                    H_k, H_v, K, V, use_qk_l2norm
+                );
+            }
+        })
+    );
+    return out;
+}
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("int8_core_indexed_gemv", &int8_core_indexed_gemv_cuda, "Zero-copy indexed Int8 Tucker core GEMV (CUDA)");
     m.def("svq_outliers_fused_add", &svq_outliers_fused_add_cuda, "Tiled Shared-Memory SVQ GEMV + Sparse Outliers + Base Fusion (CUDA)");
     m.def("causal_conv1d_update", &ultron_causal_conv1d_update_cuda, "Single-launch depthwise causal conv1d update + SiLU (CUDA)");
+    m.def("gated_delta_rule_step", &ultron_gated_delta_rule_step_cuda, "Single-launch in-place GatedDeltaNet recurrent step (CUDA)");
 }

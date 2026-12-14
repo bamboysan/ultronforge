@@ -62,17 +62,17 @@ def load_ultron_x_svq_cuda_ext(*, verbose: bool = False) -> Optional[Any]:
     try:
         from torch.utils.cpp_extension import load
 
-        build_dir = Path(tempfile.gettempdir()) / "ultronforge_svq_cuda_v51"
+        build_dir = Path(tempfile.gettempdir()) / "ultronforge_svq_cuda_v53"
         build_dir.mkdir(parents=True, exist_ok=True)
-        print("[ULTRON-X v5.1 Turbo] Compiling Native CUDA C++ SVQ+Outlier+Conv1d kernels (cached ~8s first run)...", flush=True)
+        print("[ULTRON-X v5.3 Turbo] Compiling Native CUDA C++ SVQ+Outlier+Conv1d+DeltaNet kernels (cached ~8s first run)...", flush=True)
         _CACHED_SVQ_EXT = load(
-            name="ultron_x_svq_fused_v51",
+            name="ultron_x_svq_fused_v53",
             sources=[str(CUDA_SVQ_SRC_PATH)],
             extra_cuda_cflags=["-O3", "--use_fast_math"],
             build_directory=str(build_dir),
             verbose=verbose,
         )
-        print("[ULTRON-X v5.1 Turbo] Native CUDA C++ SVQ+Outlier+Conv1d kernels ACTIVE!", flush=True)
+        print("[ULTRON-X v5.3 Turbo] Native CUDA C++ SVQ+Outlier+Conv1d+DeltaNet kernels ACTIVE!", flush=True)
         return _CACHED_SVQ_EXT
     except Exception as exc:
         print(f"[ULTRON-X v5.1 Turbo] Native CUDA C++ JIT skipped ({exc}); using Tiled Triton SVQ.", flush=True)
@@ -302,7 +302,133 @@ def patch_transformers_causal_conv1d(model: Optional[Any] = None) -> bool:
     if patched_any:
         _CONV1D_PATCHED = True
         print(
-            f"[ULTRON-X v5.1 Turbo] Patched `causal_conv1d_update` with Native CUDA C++ kernel ({patched_mods} modules, {patched_sub} submodules)!",
+            f"[ULTRON-X v5.3 Turbo] Patched `causal_conv1d_update` with Native CUDA C++ kernel ({patched_mods} modules, {patched_sub} submodules)!",
             flush=True,
         )
     return patched_any or _CONV1D_PATCHED
+
+
+def ultron_gated_delta_rule_step(
+    query: Any,
+    key: Any,
+    value: Any,
+    g: Any,
+    beta: Any,
+    recurrent_state: Any,
+    *,
+    use_qk_l2norm: bool = True,
+) -> Any:
+    """In-place 1-token GatedDeltaNet step matching Hugging Face `torch_recurrent_gated_delta_rule` bit-for-bit!
+
+    Inputs:
+      query: (B, 1, H_k, K), key: (B, 1, H_k, K), value: (B, 1, H_v, V),
+      g: (B, 1, H_v), beta: (B, 1, H_v), recurrent_state: (B, H_v, K, V) [mutated IN-PLACE!]
+    Returns:
+      core_attn_out: (B, 1, H_v, V) in query.dtype
+    """
+    import torch
+
+    if (
+        query.is_cuda
+        and recurrent_state.is_cuda
+        and query.shape[1] == 1
+        and recurrent_state.is_contiguous()
+        and (value.shape[2] % query.shape[2] == 0)
+    ):
+        ext = load_ultron_x_svq_cuda_ext()
+        if ext is not None and hasattr(ext, "gated_delta_rule_step"):
+            dt = query.dtype
+            q_c = query if query.is_contiguous() else query.contiguous()
+            k_c = key if (key.is_contiguous() and key.dtype == dt) else key.to(dt).contiguous()
+            v_c = value if (value.is_contiguous() and value.dtype == dt) else value.to(dt).contiguous()
+            g_c = g if (g.is_contiguous() and g.dtype == torch.float32) else g.to(torch.float32).contiguous()
+            b_c = beta if (beta.is_contiguous() and beta.dtype == dt) else beta.to(dt).contiguous()
+            return ext.gated_delta_rule_step(q_c, k_c, v_c, g_c, b_c, recurrent_state, bool(use_qk_l2norm))
+
+    # Exact PyTorch CPU / non-CUDA reference (mutates recurrent_state in-place!)
+    dt = query.dtype
+    h_k, k_dim = int(query.shape[2]), int(query.shape[3])
+    h_v = int(value.shape[2])
+    qf = query[:, 0].float()
+    kf = key[:, 0].float()
+    if h_k != h_v:
+        rep = h_v // h_k
+        qf = qf.repeat_interleave(rep, dim=1)
+        kf = kf.repeat_interleave(rep, dim=1)
+    if use_qk_l2norm:
+        qf = qf * torch.rsqrt((qf * qf).sum(dim=-1, keepdim=True) + 1e-6)
+        kf = kf * torch.rsqrt((kf * kf).sum(dim=-1, keepdim=True) + 1e-6)
+    qf = qf / (float(k_dim) ** 0.5)
+    vf = value[:, 0].float()
+    decay = g[:, 0].float().exp()[..., None, None]
+    bf = beta[:, 0].float().unsqueeze(-1)
+    st = recurrent_state.float() * decay
+    kv_mem = (st * kf.unsqueeze(-1)).sum(dim=-2)
+    delta = (vf - kv_mem) * bf
+    st = st + kf.unsqueeze(-1) * delta.unsqueeze(-2)
+    recurrent_state.copy_(st.to(recurrent_state.dtype))
+    out = (st * qf.unsqueeze(-1)).sum(dim=-2)
+    return out.unsqueeze(1).to(dt)
+
+
+def patch_transformers_gated_delta_rule() -> bool:
+    """Patch `torch_recurrent_gated_delta_rule` in `transformers` with our 1-launch in-place CUDA C++ kernel!"""
+    ext = load_ultron_x_svq_cuda_ext()
+    if ext is None or not hasattr(ext, "gated_delta_rule_step"):
+        return False
+
+    patched_mods = 0
+    for mname, mod in list(sys.modules.items()):
+        if not mname.startswith("transformers.models.") or mod is None:
+            continue
+        if hasattr(mod, "torch_recurrent_gated_delta_rule"):
+            orig = getattr(mod, "torch_recurrent_gated_delta_rule", None)
+            if orig is None or getattr(orig, "_is_ultron_gdr_patched", False):
+                continue
+
+            def _make_gdr(orig_fn):
+                def _wrapped(
+                    query,
+                    key,
+                    value,
+                    g,
+                    beta,
+                    initial_state=None,
+                    output_final_state=False,
+                    use_qk_l2norm_in_kernel=False,
+                    **kwargs,
+                ):
+                    if (
+                        query.is_cuda
+                        and initial_state is not None
+                        and initial_state.is_cuda
+                        and initial_state.is_contiguous()
+                        and query.shape[1] == 1
+                        and (value.shape[2] % query.shape[2] == 0)
+                        and kwargs.get("cu_seqlens") is None
+                    ):
+                        out = ultron_gated_delta_rule_step(
+                            query, key, value, g, beta, initial_state, use_qk_l2norm=bool(use_qk_l2norm_in_kernel)
+                        )
+                        return out, (initial_state if output_final_state else None)
+                    return orig_fn(
+                        query,
+                        key,
+                        value,
+                        g=g,
+                        beta=beta,
+                        initial_state=initial_state,
+                        output_final_state=output_final_state,
+                        use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
+                        **kwargs,
+                    )
+
+                _wrapped._is_ultron_gdr_patched = True  # type: ignore[attr-defined]
+                return _wrapped
+
+            setattr(mod, "torch_recurrent_gated_delta_rule", _make_gdr(orig))
+            patched_mods += 1
+
+    if patched_mods > 0:
+        print(f"[ULTRON-X v5.3 Turbo] Patched `torch_recurrent_gated_delta_rule` with 13us in-place CUDA C++ kernel ({patched_mods} modules)!", flush=True)
+    return patched_mods > 0

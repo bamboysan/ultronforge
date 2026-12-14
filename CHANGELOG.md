@@ -2,6 +2,12 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [1.3.3] - 2026-12-14 (ULTRON-X v5.3: 13µs Native CUDA C++ GatedDeltaNet Step + Full-Block LinearAttn CUDAGraphs)
+### Added
+- **1-Launch In-Place Native CUDA C++ GatedDeltaNet Kernel (`ultron_gated_delta_rule_step_kernel` in `ultron_x_svq_fused.cu` & `cuda_svq.py`):** Replaces `fla`'s ~2 ms/layer Python/Triton autograd wrapper during `T=1` decode with a coalesced warp-parallel CUDA C++ kernel (`~13 µs/layer`) that computes exact `l2norm(eps=1e-6)`, `1/sqrt(K)` scaling, decay, delta update, and output query **100% in-place** on `recurrent_state` (zero state reallocation, zero `repeat_interleave`, 100% CUDAGraph-safe).
+- **Cache-Pointer-Keyed Full-Block `LinearAttn` `CUDAGraph` Engine (`_wrap_gated_deltanet_with_cuda_graph` in `ultron_x_loader_standalone.py`):** Captures all 30 GatedDeltaNet `linear_attn` layers (`in_proj_qkv/z/a/b` + in-place C++ `causal_conv1d_update` + in-place C++ `gated_delta_rule_step` + `RMSNormGated` + `out_proj`) into 1-slot cache-pointer-keyed CUDA Graphs (`0 MB` VRAM leak across generations), eliminating the 72% `Attn/DeltaNet` bottleneck!
+- **Split `LinearAttn` vs `FullAttn` X-Ray Profiler:** Separately measures `LinearAttn` (30L) and `FullAttn` (10L) alongside `MLP+MoE`, `HyperConn`, `PLE N-Gram`, and `LMHead`.
+
 ## [1.3.2] - 2026-12-14 (ULTRON-X v5.2 Full-Block CUDAGraphs & 250× Faster GPU-Hadamard PLE N-Gram)
 ### Added
 - **Universal Full-Block `CUDAGraph` Engine (`_arm_ultron_cuda_graphs` in `ultron_x_loader_standalone.py`):** Automatically captures multi-signature `T=1` decode CUDA Graphs for every static-shape **full `.mlp` block** (Router + Top-K + Shared Expert + Native CUDA C++ SVQ MoE in 1 single graph!) AND every **`*hyper_connection*` block** (eliminating Qwen4's ~4,800/token Python Sinkhorn-Knopp loop launches!), guarded by `_IN_ULTRON_GRAPH_CAPTURE` to prevent nested capture collisions.

@@ -28,6 +28,8 @@ def test_cuda_svq_source_integrity_and_hf_bundling(tmp_path: Path) -> None:
         "svq_tiled_shared_gemv_add_kernel",
         "sparse_outlier_indexed_add_fp32_kernel",
         "ultron_causal_conv1d_update_kernel",
+        "ultron_gated_delta_rule_step_kernel",
+        "gated_delta_rule_step",
         "getCurrentCUDAStream",
         "to_float<double>",
         "from_float<double>",
@@ -210,4 +212,86 @@ def test_v52_fast_ngram_decode_and_full_block_cuda_graph_arming() -> None:
     assert torch.allclose(net.layers[0].attn_hyper_connection(x), x * 2.0)
     assert torch.allclose(net.layers[0].attn_hyper_connection.width_connection(x), x + 1.0)
     assert net.layers[0].mlp(x).shape == (1, 1, 16)
+
+
+def test_v53_gated_delta_rule_matches_hf_reference_and_linear_attn_arming() -> None:
+    import torch.nn as nn
+
+    from ultronforge.compress.ultron_x_loader_standalone import _arm_ultron_cuda_graphs
+    from ultronforge.kernels.cuda_svq import ultron_gated_delta_rule_step
+
+    torch.manual_seed(53)
+    b, seq, h_k, h_v, k_dim, v_dim = 1, 5, 4, 8, 64, 64
+    q_seq = torch.randn((b, seq, h_k, k_dim), dtype=torch.float32) * 0.2
+    k_seq = torch.randn((b, seq, h_k, k_dim), dtype=torch.float32) * 0.2
+    v_seq = torch.randn((b, seq, h_v, v_dim), dtype=torch.float32) * 0.2
+    g_seq = -torch.rand((b, seq, h_v), dtype=torch.float32) * 0.5
+    beta_seq = torch.sigmoid(torch.randn((b, seq, h_v), dtype=torch.float32))
+
+    # Official Hugging Face `torch_recurrent_gated_delta_rule` reference across 5 tokens
+    q_r = q_seq.repeat_interleave(h_v // h_k, dim=2).transpose(1, 2).float()
+    k_r = k_seq.repeat_interleave(h_v // h_k, dim=2).transpose(1, 2).float()
+    v_r = v_seq.transpose(1, 2).float()
+    g_r = g_seq.transpose(1, 2).float()
+    b_r = beta_seq.transpose(1, 2).float()
+    q_r = q_r * torch.rsqrt((q_r * q_r).sum(dim=-1, keepdim=True) + 1e-6) / (k_dim ** 0.5)
+    k_r = k_r * torch.rsqrt((k_r * k_r).sum(dim=-1, keepdim=True) + 1e-6)
+    st_ref = torch.zeros((b, h_v, k_dim, v_dim), dtype=torch.float32)
+    outs_ref = []
+    for i in range(seq):
+        st_ref = st_ref * g_r[:, :, i].exp()[..., None, None]
+        kv_mem = (st_ref * k_r[:, :, i].unsqueeze(-1)).sum(dim=-2)
+        delta = (v_r[:, :, i] - kv_mem) * b_r[:, :, i].unsqueeze(-1)
+        st_ref = st_ref + k_r[:, :, i].unsqueeze(-1) * delta.unsqueeze(-2)
+        outs_ref.append((st_ref * q_r[:, :, i].unsqueeze(-1)).sum(dim=-2))
+    out_ref = torch.stack(outs_ref, dim=1)  # (B, seq, H_v, V)
+
+    # ULTRON-X v5.3 in-place step-by-step execution
+    st_ux = torch.zeros((b, h_v, k_dim, v_dim), dtype=torch.float32)
+    outs_ux = []
+    for i in range(seq):
+        o_i = ultron_gated_delta_rule_step(
+            q_seq[:, i : i + 1], k_seq[:, i : i + 1], v_seq[:, i : i + 1],
+            g_seq[:, i : i + 1], beta_seq[:, i : i + 1], st_ux, use_qk_l2norm=True,
+        )
+        outs_ux.append(o_i[:, 0])
+    out_ux = torch.stack(outs_ux, dim=1)
+
+    assert (out_ux - out_ref).abs().max().item() < 1e-5
+    assert (st_ux - st_ref).abs().max().item() < 1e-5
+
+    # Verify `_arm_ultron_cuda_graphs` detects & arms GatedDeltaNet `linear_attn` cleanly
+    class _DummyLinearAttn(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.in_proj_qkv = nn.Linear(16, 48, bias=False)
+            self.in_proj_z = nn.Linear(16, 16, bias=False)
+            self.in_proj_b = nn.Linear(16, 2, bias=False)
+            self.in_proj_a = nn.Linear(16, 2, bias=False)
+            self.conv1d = nn.Conv1d(48, 48, kernel_size=4, groups=48)
+            self.A_log = nn.Parameter(torch.zeros(2))
+            self.dt_bias = nn.Parameter(torch.zeros(2))
+            self.norm = nn.Identity()
+            self.out_proj = nn.Linear(16, 16, bias=False)
+            self.key_dim = 16
+            self.value_dim = 16
+            self.head_k_dim = 8
+            self.head_v_dim = 8
+            self.layer_idx = 0
+            self.activation = "silu"
+
+        def forward(self, hidden_states, cache=None, attention_mask=None):
+            return hidden_states
+
+    class _DummyModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.layers = nn.ModuleList([nn.Module()])
+            self.layers[0].linear_attn = _DummyLinearAttn()
+
+    dm = _DummyModel()
+    c = _arm_ultron_cuda_graphs(dm)
+    assert c["lin_attn"] == 1
+    assert getattr(dm.layers[0].linear_attn.forward, "_is_ultron_graph_wrapped", False) is True
+
 
