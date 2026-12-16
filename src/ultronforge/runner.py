@@ -856,7 +856,23 @@ def run_compression_pipeline(
                     except OSError:
                         pass
 
-            if (not _stale_pre_v423_vo) and state.is_stage_done(gguf_out_stage) and verify_gguf_file(out_gguf, expected_size=out_stage_meta.get("size_bytes")):
+            _prev_tgt = out_stage_meta.get("target_size_gb")
+            if _prev_tgt is None and isinstance(out_stage_meta.get("knapsack_plan"), dict):
+                _prev_tgt = out_stage_meta["knapsack_plan"].get("target_gb")
+            _target_size_changed = (
+                qcfg.target_size_gb is not None
+                and _prev_tgt is not None
+                and abs(float(qcfg.target_size_gb) - float(_prev_tgt)) > 0.25
+            )
+            if _target_size_changed and state.is_stage_done(gguf_out_stage):
+                print(
+                    f"[GGUF Target Change] TARGET_SIZE_GB changed ({float(_prev_tgt):.2f} GB -> {float(qcfg.target_size_gb):.2f} GB) -> "
+                    "re-quantizing to new target (reusing cached source_checkpoint & AGD checkpoint!).",
+                    flush=True,
+                )
+                state.unmark_stage_done(gguf_out_stage)
+
+            if (not _stale_pre_v423_vo) and (not _target_size_changed) and state.is_stage_done(gguf_out_stage) and verify_gguf_file(out_gguf, expected_size=out_stage_meta.get("size_bytes")):
                 rotation_report = out_stage_meta.get("rotation_report")
                 knapsack_summary = out_stage_meta.get("knapsack_plan")
                 brecq_report = out_stage_meta.get("brecq_refiner")
@@ -1194,6 +1210,7 @@ def run_compression_pipeline(
                         str(out_gguf),
                         meta={
                             "agd_version": "2.2",
+                            "target_size_gb": qcfg.target_size_gb,
                             "size_bytes": out_gguf.stat().st_size,
                             "rotation_report": rotation_report,
                             "knapsack_plan": knapsack_summary or direct_gguf_report.get("knapsack_plan"),
@@ -1449,6 +1466,7 @@ def run_compression_pipeline(
                         str(out_gguf),
                         meta={
                             "agd_version": "2.2",
+                            "target_size_gb": qcfg.target_size_gb,
                             "size_bytes": out_gguf.stat().st_size,
                             "rotation_report": rotation_report,
                             "knapsack_plan": knapsack_summary,
