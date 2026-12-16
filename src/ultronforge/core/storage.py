@@ -659,3 +659,69 @@ class ResumeCheckpointState:
             except OSError:
                 pass
         atomic_write_json(self.path, self.data)
+
+
+_CHECKPOINT_WEIGHT_EXTS: frozenset[str] = frozenset(
+    {".safetensors", ".bin", ".pt", ".pth", ".gguf", ".onnx", ".msgpack", ".h5", ".ot"}
+)
+_CHECKPOINT_SKIP_DIRS: frozenset[str] = frozenset({"__pycache__", "original", "ultron_work"})
+_MAX_AUX_METADATA_BYTES: int = 256 * 1024 * 1024  # 256 MiB safety cap against stray weight blobs
+
+
+def copy_checkpoint_metadata(
+    source_dir: str | Path,
+    output_dir: str | Path,
+    *,
+    overwrite: bool = False,
+) -> int:
+    """Copy non-weight checkpoint metadata files AND auxiliary subdirectories (e.g. `tokenizer-compat/`).
+
+    Preserves tokenizer compatibility assets, chat templates, custom modeling/tokenization `.py` files,
+    `tiktoken.model`, `generation_config.json`, etc. while skipping weight shards (`.safetensors`,
+    `.bin`, `.pt`, `.pth`, `.gguf`), `model.safetensors.index.json`, hidden/cache dirs, and `original/`.
+    When `overwrite=False`, existing files in `output_dir` (such as updated `config.json`) are kept intact.
+    """
+    src = Path(source_dir)
+    dst = Path(output_dir)
+    if not src.exists() or src.resolve() == dst.resolve():
+        return 0
+    dst.mkdir(parents=True, exist_ok=True)
+    copied = 0
+
+    def _copy_tree(cur_src: Path, cur_dst: Path, *, is_root: bool) -> None:
+        nonlocal copied
+        for entry in sorted(cur_src.iterdir(), key=lambda p: p.name):
+            name = entry.name
+            if name.startswith(".") or name in _CHECKPOINT_SKIP_DIRS:
+                continue
+            if entry.is_dir():
+                sub_dst = cur_dst / name
+                before = copied
+                _copy_tree(entry, sub_dst, is_root=False)
+                if copied == before and sub_dst.exists():
+                    try:
+                        if not any(sub_dst.iterdir()):
+                            sub_dst.rmdir()
+                    except OSError:
+                        pass
+                continue
+            if not entry.is_file():
+                continue
+            if entry.suffix.lower() in _CHECKPOINT_WEIGHT_EXTS:
+                continue
+            if is_root and name == "model.safetensors.index.json":
+                continue
+            try:
+                if entry.stat().st_size > _MAX_AUX_METADATA_BYTES:
+                    continue
+            except OSError:
+                continue
+            target = cur_dst / name
+            if target.exists() and not overwrite:
+                continue
+            cur_dst.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(entry, target)
+            copied += 1
+
+    _copy_tree(src, dst, is_root=True)
+    return copied

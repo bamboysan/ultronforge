@@ -36,7 +36,7 @@ import shutil
 from typing import Any, Optional
 
 from ultronforge.compress.gguf_knapsack import TensorSensitivityItem
-from ultronforge.core.storage import atomic_save_safetensors, atomic_write_json
+from ultronforge.core.storage import atomic_save_safetensors, atomic_write_json, copy_checkpoint_metadata
 
 
 @dataclass
@@ -545,10 +545,8 @@ def compact_moe_checkpoint_streaming(
         or 0
     )
 
-    # Copy non-weight files
-    for f in src.iterdir():
-        if f.is_file() and f.suffix.lower() not in (".safetensors", ".bin", ".pt", ".pth") and f.name != "model.safetensors.index.json":
-            shutil.copy2(f, dst / f.name)
+    # Copy non-weight files & auxiliary subdirectories (e.g. tokenizer-compat/, chat templates, etc.)
+    copy_checkpoint_metadata(src, dst, overwrite=True)
 
     idx_p = src / "model.safetensors.index.json"
     if idx_p.exists():

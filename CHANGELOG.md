@@ -2,6 +2,17 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [4.2.2] - 2026-12-16 (Hotfix: Recursive Auxiliary Checkpoint Subdir Sync (`tokenizer-compat/`), Transformers v5 `.vocab` Tokenizer Shim & Split-MoE / PLE Knapsack Regex Hardening)
+### Fixed
+- **Recursive Auxiliary Subdirectory Sync (`copy_checkpoint_metadata` in `src/ultronforge/core/storage.py`, `gguf_rotation.py`, `gguf_gauge.py`, `gguf_reap.py`, `runner.py`):**
+  - Preserves non-weight auxiliary subdirectories (such as `tokenizer-compat/tokenizer.json`, `chat_template.jinja`, `vocab.json`, `merges.txt`) whenever AGD/Rotation/REAP creates a transformed checkpoint mirror, AND automatically syncs any missing auxiliary assets from `source_checkpoint` into resumed `agd_gauge_checkpoint` directories before `convert_hf_to_gguf.py` runs (preventing `llama.cpp` converters like `qwen4exp.py` from missing `tokenizer-compat/` and falling back to custom tokenizers!).
+- **Universal `transformers v5` / Custom Tokenizer `.vocab` Compatibility Shim (`src/ultronforge/runner.py`):**
+  - Normalizes custom `PreTrainedTokenizer` instances returned by `AutoTokenizer.from_pretrained` so `.vocab` transparently delegates to `.get_vocab()` when absent (fixing `AttributeError: ... has no attribute vocab` in `llama.cpp/conversion/base.py:get_vocab_base`), plus automatic `PreTrainedTokenizerFast` retry scanning both `<dir>/tokenizer.json` and `<dir>/tokenizer-compat/tokenizer.json`.
+- **PLE Token-Embedding Pinning & Split-MoE Regex Coverage (`src/ultronforge/compress/gguf_knapsack.py`):**
+  - Always emits `--tensor-type "^per_layer_token_embd\.weight$=<type>"` even when matching `base_q` so `llama-quantize`'s `--token-embedding-type` never overrides its block-size-legal quant; maps fused HF `experts.gate_up_proj` overrides to `ffn_(gate|up|gate_up)_exps\.weight` so split-GGUF architectures (`ffn_gate_exps` + `ffn_up_exps`) receive exact per-layer overrides.
+- **Adaptive `llama-imatrix` Chunk Scaling (`src/ultronforge/runner.py`):**
+  - Scales `--chunks` (`12` GPU / `8` CPU fallback) on `>50 GB` intermediates (~2× faster multi-domain imatrix calibration on 100+ GB BF16 models).
+
 ## [4.2.1] - 2026-12-16 (Hotfix: Universal Auto-Install + `tokenizer.json` Fallback in GGUF Converter, Exact PLE Knapsack Isolation & Marginal-Utility Budget Relaxation)
 ### Fixed
 - **Universal Dynamic-Module Auto-Install & Direct `tokenizer.json` Fallback (`src/ultronforge/runner.py`):**

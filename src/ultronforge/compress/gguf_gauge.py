@@ -31,7 +31,7 @@ import shutil
 from typing import Any, Optional
 
 from ultronforge.compress.gguf_rotation import apply_global_orthogonal_pt
-from ultronforge.core.storage import atomic_save_safetensors, atomic_write_json
+from ultronforge.core.storage import atomic_save_safetensors, atomic_write_json, copy_checkpoint_metadata
 
 # Architectures whose fused `gate_up_proj` uses interleaved `[gate0, up0, gate1, up1, ...]` layout
 _INTERLEAVED_GATE_UP_MODELS = frozenset({"gpt_oss", "gpt-oss"})
@@ -465,10 +465,8 @@ def apply_agd_checkpoint_streaming(
                 for k in f.keys():
                     wmap[k] = sn
 
-    # Copy non-weight files
-    for f in cur_src.iterdir():
-        if f.is_file() and f.suffix.lower() not in (".safetensors", ".bin", ".pt", ".pth") and f.name != "model.safetensors.index.json":
-            shutil.copy2(f, dst / f.name)
+    # Copy non-weight files & auxiliary subdirectories (e.g. tokenizer-compat/, chat templates, etc.)
+    copy_checkpoint_metadata(cur_src, dst, overwrite=True)
 
     # Identify layer groups (`layers.<L>` or pass-through) so coupled tensors transform atomically
     # while massive non-coupled tables (e.g. PLE N-gram shards) NEVER bloat RAM or trigger disk copies!

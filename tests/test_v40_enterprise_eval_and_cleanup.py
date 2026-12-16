@@ -471,3 +471,138 @@ def test_v40_colab_notebook_studio_ui_and_legacy_cleanup_audit() -> None:
     assert r_suites.status_code == 200
     assert len(r_suites.json()["suites"]) == 9
     assert set(r_suites.json()["profiles"].keys()) == {"quick", "standard", "full"}
+
+
+def test_v422_copy_checkpoint_metadata_preserves_tokenizer_compat_and_skips_weights(tmp_path: Path) -> None:
+    from ultronforge.core.storage import copy_checkpoint_metadata
+
+    src = tmp_path / "source_checkpoint"
+    dst = tmp_path / "agd_gauge_checkpoint"
+    (src / "tokenizer-compat").mkdir(parents=True)
+    (src / "original").mkdir(parents=True)
+    (src / ".cache").mkdir(parents=True)
+    dst.mkdir(parents=True)
+
+    (src / "config.json").write_text('{"model_type": "orig"}', encoding="utf-8")
+    (src / "model.safetensors.index.json").write_text('{"weight_map": {}}', encoding="utf-8")
+    (src / "model-00001.safetensors").write_bytes(b"FAKE_WEIGHTS")
+    (src / "tokenizer-compat" / "tokenizer.json").write_text('{"model": {"ignore_merges": true}}', encoding="utf-8")
+    (src / "tokenizer-compat" / "chat_template.jinja").write_text("{{ messages }}", encoding="utf-8")
+    (src / "original" / "consolidated.00.pth").write_bytes(b"BIG_ORIGINAL_PTH")
+    (src / ".cache" / "secret.tmp").write_text("skip", encoding="utf-8")
+
+    # Pre-existing AGD config.json must NOT be overwritten when overwrite=False
+    (dst / "config.json").write_text('{"model_type": "agd_rotated"}', encoding="utf-8")
+
+    copied = copy_checkpoint_metadata(src, dst, overwrite=False)
+    assert copied == 2
+    assert (dst / "tokenizer-compat" / "tokenizer.json").is_file()
+    assert (dst / "tokenizer-compat" / "chat_template.jinja").is_file()
+    assert json.loads((dst / "config.json").read_text(encoding="utf-8"))["model_type"] == "agd_rotated"
+    assert not (dst / "model-00001.safetensors").exists()
+    assert not (dst / "model.safetensors.index.json").exists()
+    assert not (dst / "original").exists()
+    assert not (dst / ".cache").exists()
+
+
+def test_v422_convert_hf_to_gguf_patches_missing_vocab_attribute(tmp_path: Path) -> None:
+    from ultronforge.runner import _run_convert_hf_to_gguf
+
+    src_dir = tmp_path / "custom_ckpt"
+    src_dir.mkdir()
+    (src_dir / "config.json").write_text('{"auto_map": {"AutoTokenizer": "tok.CustomTok"}}', encoding="utf-8")
+
+    # Fake transformers module + fake llama.cpp/convert_hf_to_gguf.py verifying `.vocab` shim!
+    fake_site = tmp_path / "fake_site"
+    fake_pkg = fake_site / "transformers"
+    fake_pkg.mkdir(parents=True)
+    (fake_pkg / "dynamic_module_utils.py").write_text(
+        "def resolve_trust_remote_code(trust_remote_code, *a, **kw):\n"
+        "    if trust_remote_code is None:\n"
+        "        raise EOFError('interactive prompt')\n"
+        "    return bool(trust_remote_code)\n",
+        encoding="utf-8",
+    )
+    (fake_pkg / "__init__.py").write_text(
+        "class _CustomTokNoVocabAttr:\n"
+        "    def get_vocab(self):\n"
+        "        return {'<bos>': 0, 'hello': 1}\n"
+        "class AutoTokenizer:\n"
+        "    @classmethod\n"
+        "    def from_pretrained(cls, path, trust_remote_code=None, **kw):\n"
+        "        assert trust_remote_code is True\n"
+        "        return _CustomTokNoVocabAttr()\n"
+        "class AutoConfig:\n"
+        "    @classmethod\n"
+        "    def from_pretrained(cls, path, **kw):\n"
+        "        return {}\n"
+        "class AutoProcessor:\n"
+        "    @classmethod\n"
+        "    def from_pretrained(cls, path, **kw):\n"
+        "        return None\n",
+        encoding="utf-8",
+    )
+
+    llama_dir = tmp_path / "llama"
+    llama_dir.mkdir()
+    out_gguf = tmp_path / "out.gguf"
+    (llama_dir / "convert_hf_to_gguf.py").write_text(
+        "import sys\n"
+        "from transformers import AutoTokenizer\n"
+        "tok = AutoTokenizer.from_pretrained(sys.argv[1])\n"
+        "assert hasattr(tok, 'vocab'), 'missing .vocab shim!'\n"
+        "assert tok.vocab == {'<bos>': 0, 'hello': 1}\n"
+        "out_idx = sys.argv.index('--outfile') + 1\n"
+        "open(sys.argv[out_idx], 'wb').write(b'GGUF' + b'\\x00' * 16)\n",
+        encoding="utf-8",
+    )
+
+    import os
+    old_pp = os.environ.get("PYTHONPATH")
+    os.environ["PYTHONPATH"] = str(fake_site) + (os.pathsep + old_pp if old_pp else "")
+    try:
+        _run_convert_hf_to_gguf(llama_dir, src_dir, out_gguf, "bf16", trust_remote_code=True)
+    finally:
+        if old_pp is None:
+            os.environ.pop("PYTHONPATH", None)
+        else:
+            os.environ["PYTHONPATH"] = old_pp
+    assert out_gguf.exists() and out_gguf.read_bytes().startswith(b"GGUF")
+
+
+def test_v422_knapsack_flags_pin_ple_even_when_matching_base_and_split_gate_up_regex() -> None:
+    import re
+    from ultronforge.compress.gguf_knapsack import KnapsackMixedPrecisionPlan
+
+    plan = KnapsackMixedPrecisionPlan(
+        target_bytes=18 * 1024**3,
+        predicted_bytes=18 * 1024**3,
+        total_params=55_000_000_000,
+        effective_bpw=2.8,
+        dominant_base_quant="IQ4_NL",
+        total_distortion=1.0,
+        uniform_baseline_distortion=1.2,
+        distortion_reduction_ratio=1.2,
+        assignments={},
+        gguf_assignments={
+            "token_embd.weight": "Q6_K",
+            "output.weight": "Q6_K",
+            "per_layer_token_embd.weight": "IQ4_NL",  # Matches base_q, MUST STILL emit explicit override!
+            "blk.0.ffn_gate_up_exps.weight": "IQ2_XXS",
+            "blk.1.ffn_gate_up_exps.weight": "IQ2_XXS",
+        },
+        tier_histogram={"IQ4_NL": 1, "IQ2_XXS": 2},
+    )
+    flags = plan.to_llama_quantize_flags()
+    joined = " ".join(flags)
+    assert '--tensor-type "^per_layer_token_embd\\.weight$=IQ4_NL"' in joined
+
+    # Regex emitted for ffn_gate_up_exps must match BOTH split (Qwen4/Qwen3) AND fused GGUF tensor names!
+    gate_up_flags = [f for f in flags if "ffn_" in f]
+    assert len(gate_up_flags) >= 1
+    m_pat = re.search(r'"([^"]+)=IQ2_XXS"', gate_up_flags[0])
+    assert m_pat is not None
+    pat = re.compile(m_pat.group(1))
+    assert pat.search("blk.0.ffn_gate_exps.weight")
+    assert pat.search("blk.0.ffn_up_exps.weight")
+    assert pat.search("blk.0.ffn_gate_up_exps.weight")

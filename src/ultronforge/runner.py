@@ -35,6 +35,7 @@ from ultronforge.core.storage import (
     atomic_save_safetensors,
     atomic_write_json,
     cleanup_stale_tmp_files,
+    copy_checkpoint_metadata,
     gguf_has_tensor_name,
     probe_free_disk_gb,
     resumable_download_hf_file,
@@ -108,20 +109,47 @@ def _run_convert_hf_to_gguf(
         _run_live_cmd(f'"{sys.executable}" "{conv_script}" "{src_dir}" --outfile "{outfile}" --outtype {outtype}')
         return
 
-    def _build_shim(allow_fast_tok_fallback: bool) -> str:
+    def _build_shim(*, allow_fast_tok_fallback: bool, force_fast_tok: bool) -> str:
+        norm_tok_code = (
+            "def _normalize_tok(_tok):\n"
+            "    if _tok is not None and not hasattr(_tok, 'vocab') and hasattr(_tok, 'get_vocab'):\n"
+            "        try:\n"
+            "            setattr(type(_tok), 'vocab', property(lambda self: self.get_vocab()))\n"
+            "        except Exception:\n"
+            "            try:\n"
+            "                _tok.vocab = _tok.get_vocab()\n"
+            "            except Exception:\n"
+            "                pass\n"
+            "    return _tok\n"
+            "def _load_fast_tok(_src_p):\n"
+            "    from transformers import PreTrainedTokenizerFast\n"
+            "    for _cand in (_src_p, os.path.join(_src_p, 'tokenizer-compat')):\n"
+            "        if _cand and os.path.isfile(os.path.join(_cand, 'tokenizer.json')):\n"
+            "            return _normalize_tok(PreTrainedTokenizerFast.from_pretrained(_cand))\n"
+            "    return None\n"
+        )
+        force_code = (
+            "                    if _cname == 'AutoTokenizer' and args:\n"
+            "                        _ft = _load_fast_tok(str(args[0]))\n"
+            "                        if _ft is not None:\n"
+            "                            return _ft\n"
+            if force_fast_tok
+            else ""
+        )
         fb_code = (
-            "                    except ImportError:\n"
-            "                        _src_p = str(args[0]) if args else ''\n"
-            "                        if _cls_name == 'AutoTokenizer' and _src_p and os.path.isfile(os.path.join(_src_p, 'tokenizer.json')):\n"
-            "                            from transformers import PreTrainedTokenizerFast\n"
-            "                            return PreTrainedTokenizerFast.from_pretrained(_src_p)\n"
+            "                    except (ImportError, AttributeError):\n"
+            "                        if _cname == 'AutoTokenizer' and args:\n"
+            "                            _ft = _load_fast_tok(str(args[0]))\n"
+            "                            if _ft is not None:\n"
+            "                                return _ft\n"
             "                        raise\n"
             if allow_fast_tok_fallback
-            else ""
+            else "                    except Exception:\n                        raise\n"
         )
         return (
             "import os, runpy, sys\n"
-            "try:\n"
+            + norm_tok_code
+            + "try:\n"
             "    import transformers\n"
             "    import transformers.dynamic_module_utils as _dmu\n"
             "    _orig_resolve = getattr(_dmu, 'resolve_trust_remote_code', None)\n"
@@ -149,9 +177,11 @@ def _run_convert_hf_to_gguf(
             "                def _wrapped(cls, *args, **kwargs):\n"
             "                    if kwargs.get('trust_remote_code') is None:\n"
             "                        kwargs['trust_remote_code'] = True\n"
-            "                    try:\n"
-            "                        return _fn(cls, *args, **kwargs)\n"
-            + (fb_code.replace("_cls_name", "_cname") if fb_code else "                    except Exception:\n                        raise\n")
+            + force_code
+            + "                    try:\n"
+            "                        _res = _fn(cls, *args, **kwargs)\n"
+            "                        return _normalize_tok(_res) if _cname == 'AutoTokenizer' else _res\n"
+            + fb_code
             + "                return _wrapped\n"
             "            _cls.from_pretrained = _make_wrap(_orig_fp)\n"
             "except Exception:\n"
@@ -171,13 +201,14 @@ def _run_convert_hf_to_gguf(
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
     installed_pkgs: set[str] = set()
+    force_fast_next = False
 
     for attempt in range(3):
         use_fast_fb = attempt >= 1
         cmd_list = [
             sys.executable,
             "-c",
-            _build_shim(allow_fast_tok_fallback=use_fast_fb),
+            _build_shim(allow_fast_tok_fallback=use_fast_fb, force_fast_tok=force_fast_next),
             str(conv_script),
             str(src_dir),
             "--outfile",
@@ -219,13 +250,19 @@ def _run_convert_hf_to_gguf(
                 if pkg and pkg not in installed_pkgs:
                     missing_pkgs.append(pkg)
 
-        if attempt < 2 and (missing_pkgs or "ImportError" in joined or "ModuleNotFoundError" in joined):
+        is_tok_attr_err = (
+            ("AttributeError" in joined or "has no attribute" in joined)
+            and any(mk in joined for mk in ("get_vocab_base", "set_vocab", "Tokenizer", "tokenizer"))
+        )
+        if attempt < 2 and (missing_pkgs or "ImportError" in joined or "ModuleNotFoundError" in joined or is_tok_attr_err):
             if missing_pkgs:
                 print(f"[GGUF] Custom checkpoint requested missing package(s): {missing_pkgs} -> auto-installing...", flush=True)
                 for pkg in missing_pkgs:
                     installed_pkgs.add(pkg)
                 subprocess.run([sys.executable, "-m", "pip", "install", "-q", *missing_pkgs], check=False)
-            print("[GGUF] Retrying convert_hf_to_gguf.py (with direct tokenizer.json fallback if needed)...", flush=True)
+            if is_tok_attr_err:
+                force_fast_next = True
+            print("[GGUF] Retrying convert_hf_to_gguf.py (with tokenizer compatibility fallback)...", flush=True)
             if outfile.exists():
                 try:
                     outfile.unlink()
@@ -1142,6 +1179,10 @@ def run_compression_pipeline(
                             shutil.rmtree(reap_dir, ignore_errors=True)
 
                 elif target_fmt in ("F16", "BF16"):
+                    if source_dir is not None and gguf_src_dir != source_dir:
+                        synced = copy_checkpoint_metadata(source_dir, gguf_src_dir, overwrite=False)
+                        if synced > 0:
+                            print(f"[GGUF] Synced {synced} auxiliary metadata/tokenizer file(s) -> {gguf_src_dir.name}", flush=True)
                     tmp_out = out_gguf.with_name(f".{out_gguf.name}.ultron.tmp")
                     if tmp_out.exists():
                         tmp_out.unlink()
@@ -1153,6 +1194,10 @@ def run_compression_pipeline(
                     state.mark_stage_done(gguf_out_stage, str(out_gguf), meta={"size_bytes": out_gguf.stat().st_size})
                 else:
                     if not inter_ready:
+                        if source_dir is not None and gguf_src_dir != source_dir:
+                            synced = copy_checkpoint_metadata(source_dir, gguf_src_dir, overwrite=False)
+                            if synced > 0:
+                                print(f"[GGUF] Synced {synced} auxiliary metadata/tokenizer file(s) -> {gguf_src_dir.name}", flush=True)
                         tmp_inter = inter_gguf.with_name(f".{inter_gguf.name}.ultron.tmp")
                         for _old in (inter_gguf, tmp_inter):
                             if _old.exists():
@@ -1192,20 +1237,22 @@ def run_compression_pipeline(
                                 ngl = 99 if safe_ratio >= 0.98 else max(0, int(profile.num_layers * safe_ratio))
                             else:
                                 ngl = 0
+                            imat_chunks = 12 if inter_gb > 50.0 else 24
+                            imat_chunks_cpu = 8 if inter_gb > 50.0 else 16
                             print(
-                                f"[GGUF] Computing Balanced Multi-Domain imatrix (inter={inter_gb:.1f} GB, VRAM={vram_gb:.1f} GB -> -ngl {ngl}"
+                                f"[GGUF] Computing Balanced Multi-Domain imatrix (inter={inter_gb:.1f} GB, chunks={imat_chunks}, VRAM={vram_gb:.1f} GB -> -ngl {ngl}"
                                 + (" + PLE CPU offload" if has_ple_embd else "")
                                 + ")...",
                                 flush=True,
                             )
                             rc = _run_live_cmd(
-                                f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 --chunks 24 -ngl {ngl} {ple_ot_arg}'.strip(),
+                                f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 --chunks {imat_chunks} -ngl {ngl} {ple_ot_arg}'.strip(),
                                 check=False,
                             )
                             if rc != 0 and ngl > 0:
                                 print("[GGUF] GPU imatrix hit memory/op limit; retrying safely with -ngl 0 (CPU)...", flush=True)
                                 rc = _run_live_cmd(
-                                    f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 --chunks 16 -ngl 0',
+                                    f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 --chunks {imat_chunks_cpu} -ngl 0',
                                     check=False,
                                 )
                             if rc == 0 and tmp_imat.exists() and tmp_imat.stat().st_size > 0:

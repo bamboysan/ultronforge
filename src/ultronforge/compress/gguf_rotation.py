@@ -21,7 +21,7 @@ import re
 import shutil
 from typing import Any, Optional
 
-from ultronforge.core.storage import atomic_save_safetensors, atomic_write_json
+from ultronforge.core.storage import atomic_save_safetensors, atomic_write_json, copy_checkpoint_metadata
 
 # Verified strictly Pre-RMSNorm Transformer architectures where `RMSNorm(x Q) == RMSNorm(x) Q`
 # holds algebraically after absorbing RMSNorm weights into downstream projections.
@@ -523,10 +523,8 @@ def rotate_checkpoint_streaming(
     if not compat.compatible:
         return {"applied": False, "reason": compat.reason, "model_type": compat.model_type, "output_dir": str(src)}
 
-    # Copy non-weight files (tokenizer, generation_config, etc.)
-    for f in src.iterdir():
-        if f.is_file() and f.suffix.lower() not in (".safetensors", ".bin", ".pt", ".pth") and f.name != "model.safetensors.index.json":
-            shutil.copy2(f, dst / f.name)
+    # Copy non-weight files & auxiliary subdirectories (e.g. tokenizer-compat/, generation_config, etc.)
+    copy_checkpoint_metadata(src, dst, overwrite=True)
 
     d = compat.hidden_size
     attn_norms: dict[int, torch.Tensor] = {}
