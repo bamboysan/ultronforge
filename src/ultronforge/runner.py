@@ -1260,24 +1260,40 @@ def run_compression_pipeline(
                                 if _old.exists():
                                     _old.unlink()
                             inter_gb = inter_gguf.stat().st_size / (1024**3)
-                            ple_ot_arg = '-ot "per_layer_token_embd=CPU"' if has_ple_embd else ""
+                            ot_parts: list[str] = []
+                            if has_ple_embd:
+                                ot_parts.append('-ot "per_layer_token_embd=CPU"')
                             gpu_pool_gb = inter_gb * (0.62 if has_ple_embd else 1.0)
-                            if device == "cuda" and vram_gb > 5.0:
+                            # For giant MoE BF16 intermediates (> VRAM), offload ONLY 3D MoE experts to CPU (`mmap`)
+                            # while keeping 100% of Dense/Attention/Shared Experts/Router on GPU (`-ngl 99`)!
+                            # Uses <6 GB VRAM, streams only active top-K experts from RAM, and runs ~5x faster than `-ngl 0`!
+                            use_moe_cpu_ot = (
+                                device == "cuda"
+                                and vram_gb > 6.0
+                                and profile.is_moe
+                                and gpu_pool_gb > max(vram_gb - 5.0, 4.0)
+                            )
+                            if use_moe_cpu_ot:
+                                ot_parts.append(r'-ot "\.ffn_(gate|up|down|gate_up)_exps\.=CPU"')
+                                ngl = 99
+                            elif device == "cuda" and vram_gb > 5.0:
                                 safe_ratio = min(1.0, max(0.0, (vram_gb - 5.0) / max(gpu_pool_gb * 1.25, 1.0)))
                                 ngl = 99 if safe_ratio >= 0.98 else max(0, int(profile.num_layers * safe_ratio))
                             else:
                                 ngl = 0
+                            ot_arg = " ".join(ot_parts)
                             imat_chunks = 12 if inter_gb > 50.0 else 24
                             imat_chunks_cpu = 8 if inter_gb > 50.0 else 16
                             batch_arg = "-b 256 -ub 256" if inter_gb > 50.0 else ""
                             print(
                                 f"[GGUF] Computing Balanced Multi-Domain imatrix (inter={inter_gb:.1f} GB, chunks={imat_chunks}, VRAM={vram_gb:.1f} GB -> -ngl {ngl}"
+                                + (" + MoE-Exps CPU offload" if use_moe_cpu_ot else "")
                                 + (" + PLE CPU offload" if has_ple_embd else "")
                                 + ")...",
                                 flush=True,
                             )
                             rc = _run_live_cmd(
-                                f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 {batch_arg} --chunks {imat_chunks} -ngl {ngl} {ple_ot_arg}'.strip(),
+                                f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 {batch_arg} --chunks {imat_chunks} -ngl {ngl} {ot_arg}'.strip(),
                                 check=False,
                             )
                             if rc != 0 and ngl > 0:

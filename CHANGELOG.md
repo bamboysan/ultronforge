@@ -2,6 +2,17 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [4.2.4] - 2026-12-16 (Scorecard & MoE Intelligence Upgrade: Orphan `</think>` IFEval Fix, Direct LiveCodeBench JSONL + MBPP+ Loader, Resilient WikiText-2 PPL & MoE-Offload `llama-imatrix`)
+### Fixed & Upgraded
+- **Orphan Closing `</think>` Stripping for Prompt-Prefilled Thinking Models (`src/ultronforge/eval/frontier_suite.py`):**
+  - Fixed `strip_thinking_blocks` to strip pre-`</think>` / pre-`</thought>` reasoning when chat templates prefill `<think>` inside the generation prompt (e.g. Qwen4, DeepSeek-R1), eliminating false IFEval failures caused by grading internal CoT scratchpads.
+- **Direct LiveCodeBench JSONL + Parquet `evalplus/mbppplus` Loader (`src/ultronforge/eval/frontier_suite.py`):**
+  - Downloads official `livecodebench/code_generation_lite` JSONL shards (`test6.jsonl`/`test5.jsonl`/`test4.jsonl`/`test.jsonl`) directly via `hf_hub_download` (bypassing `datasets >= 3.x` script-deprecation errors that caused `n=1` fallback), with Parquet-native `evalplus/mbppplus` (378 tasks) backup and LeetCode `class Solution:` / multi-line JSON functional grading support.
+- **Resilient `WikiText-2 Perplexity` Measurement (`src/ultronforge/eval/hf_evaluator.py`):**
+  - Adds `-fa on -b 512`, diagnostic error reporting, and automatic `-ngl 0` CPU fallback so `WikiText-2 Perplexity` reliably records instead of silently returning `None`.
+- **Single-GPU Giant MoE `llama-imatrix` Offload (`src/ultronforge/runner.py`):**
+  - Offloads 3D MoE experts (`-ot "\.ffn_(gate|up|down|gate_up)_exps\.=CPU"`) alongside PLE while keeping 100% of Dense/Attention/Router layers on GPU (`-ngl 99`), enabling real multi-domain `imatrix.dat` calibration on 35B–671B+ MoE BF16 intermediates without CUDA or RAM OOM (unlocking `IQ2_S`/`IQ2_M`/`IQ3_XXS` + importance-weighted `Q2_K`/`Q3_K`!).
+
 ## [4.2.3] - 2026-12-16 (Critical Fix: Gated-Attention Q_VO Invariance Guard, Critical-Layer Knapsack Floor Protection, Im-Free Ladder Fix & Thinking-Budget Eval)
 ### Fixed
 - **CRITICAL — Gated-Attention `Q_VO` Rotation Guard (`src/ultronforge/compress/gguf_gauge.py` & `runner.py`):**

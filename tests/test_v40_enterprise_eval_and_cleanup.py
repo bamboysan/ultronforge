@@ -755,3 +755,42 @@ def test_v423_eval_fingerprint_resets_stale_jsonl_and_sends_reasoning_budget(tmp
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_v424_orphan_close_think_ifeval_and_livecodebench_functional_assert() -> None:
+    from ultronforge.eval.frontier_suite import (
+        grade_ifeval,
+        grade_livecodebench,
+        strip_thinking_blocks,
+    )
+
+    # 1. Prompt-prefilled `<think>` (Qwen4 / DeepSeek-R1) emits raw CoT + orphan `</think>` + final answer!
+    raw_qwen4_out = (
+        "Let me think carefully, avoiding commas, and writing ALL CAPS...\n"
+        "Wait: I should output ONLY uppercase words.\n"
+        "</think>\n"
+        "ULTRONFORGE IS FAST AND ACCURATE"
+    )
+    assert strip_thinking_blocks(raw_qwen4_out) == "ULTRONFORGE IS FAST AND ACCURATE"
+    ok_if, det_if = grade_ifeval(
+        raw_qwen4_out,
+        ["change_case:english_capital", "punctuation:no_comma", "length_constraints:number_words"],
+        [{}, {}, {"num_words": 4, "relation": "at least"}],
+    )
+    assert ok_if is True, f"IFEval failed on orphan </think>: {det_if}"
+
+    # 2. LiveCodeBench functional `class Solution:` with multi-line JSON inputs & MBPP+ `assert` test type
+    sol_code = "```python\nclass Solution:\n    def addTwo(self, a: int, b: int) -> int:\n        return a + b\n```"
+    ok_fn, det_fn = grade_livecodebench(
+        sol_code,
+        fn_name="addTwo",
+        test_cases=[{"testtype": "functional", "input": "3\n7", "output": "10"}],
+    )
+    assert ok_fn is True, f"Functional Solution grading failed: {det_fn}"
+
+    mbpp_code = "```python\ndef square(x):\n    return x * x\n```"
+    ok_mbpp, det_mbpp = grade_livecodebench(
+        mbpp_code,
+        test_cases=[{"testtype": "assert", "test_code": "assert square(4) == 16\nassert square(-3) == 9"}],
+    )
+    assert ok_mbpp is True, f"MBPP+ assert grading failed: {det_mbpp}"

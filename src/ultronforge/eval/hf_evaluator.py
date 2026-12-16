@@ -137,31 +137,56 @@ def measure_gguf_wikitext2_ppl(
     try:
         from ultronforge.core.storage import gguf_has_tensor_name
 
-        cmd = [
-            ppl_bin,
-            "-m",
-            str(gguf_file),
-            "-f",
-            corpus_path,
-            "-c",
-            str(ctx_size),
-            "--chunks",
-            str(chunks),
-            "-ngl",
-            "99",
-        ]
-        if gguf_has_tensor_name(gguf_file, "per_layer_token_embd"):
-            cmd.extend(["-ot", "per_layer_token_embd=CPU"])
-        print(f"[Eval:PPL] Measuring WikiText-2 Perplexity ({chunks} chunks, ctx={ctx_size})...", flush=True)
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False)
-        out_all = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        m = re.search(r"Final estimate:\s*PPL\s*=\s*([0-9]+(?:\.[0-9]+)?)", out_all)
-        if not m:
-            matches = re.findall(r"\[(\d+)\]([0-9]+(?:\.[0-9]+)?)", out_all)
+        has_ple = gguf_has_tensor_name(gguf_file, "per_layer_token_embd")
+
+        def _run_ppl(ngl_val: int, chunks_val: int) -> tuple[int, str]:
+            cmd = [
+                ppl_bin,
+                "-m",
+                str(gguf_file),
+                "-f",
+                corpus_path,
+                "-c",
+                str(ctx_size),
+                "-b",
+                str(min(ctx_size, 512)),
+                "--chunks",
+                str(chunks_val),
+                "-ngl",
+                str(ngl_val),
+            ]
+            if ngl_val > 0:
+                cmd.extend(["-fa", "on"])
+            if has_ple:
+                cmd.extend(["-ot", "per_layer_token_embd=CPU"])
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False)
+            return proc.returncode, (proc.stdout or "") + "\n" + (proc.stderr or "")
+
+        def _parse_ppl(out_text: str) -> Optional[float]:
+            m = re.search(r"Final estimate:\s*PPL\s*=\s*([0-9]+(?:\.[0-9]+)?)", out_text)
+            if m:
+                return round(float(m.group(1)), 4)
+            matches = re.findall(r"\[(\d+)\]([0-9]+(?:\.[0-9]+)?)", out_text)
             if matches:
                 return round(float(matches[-1][1]), 4)
             return None
-        return round(float(m.group(1)), 4)
+
+        print(f"[Eval:PPL] Measuring WikiText-2 Perplexity ({chunks} chunks, ctx={ctx_size})...", flush=True)
+        rc, out_all = _run_ppl(99, chunks)
+        val = _parse_ppl(out_all)
+        if val is not None:
+            print(f"[Eval:PPL] WikiText-2 Perplexity = {val}", flush=True)
+            return val
+        tail_err = " | ".join(ln.strip() for ln in out_all.splitlines()[-5:] if ln.strip())
+        print(f"[Eval:PPL] GPU perplexity attempt failed (rc={rc}: {tail_err[:240]}); retrying safely on CPU (-ngl 0)...", flush=True)
+        rc2, out2 = _run_ppl(0, min(chunks, 16))
+        val2 = _parse_ppl(out2)
+        if val2 is not None:
+            print(f"[Eval:PPL] WikiText-2 Perplexity (CPU) = {val2}", flush=True)
+            return val2
+        tail_err2 = " | ".join(ln.strip() for ln in out2.splitlines()[-5:] if ln.strip())
+        print(f"[Eval:PPL] Perplexity unavailable (rc={rc2}: {tail_err2[:240]}).", flush=True)
+        return None
     except Exception as exc:
         print(f"[Eval:PPL] Perplexity measurement failed cleanly: {exc}", flush=True)
         return None

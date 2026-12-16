@@ -190,11 +190,20 @@ class CompletionTelemetry:
 # ---------------------------------------------------------------------------
 
 def strip_thinking_blocks(text: str) -> str:
-    """Remove `<think>...</think>` or `<thought>...</thought>` scratchpads from reasoning LLMs."""
+    """Remove `<think>...</think>` or `<thought>...</thought>` scratchpads from reasoning LLMs.
+
+    Also handles chat templates that prefill `<think>` inside the generation prompt (e.g. Qwen4 / DeepSeek-R1),
+    where the completion begins with raw reasoning followed by an orphan closing `</think>` tag!
+    """
     if not text:
         return ""
     cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
     cleaned = re.sub(r"<thought>.*?</thought>", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    # Prompt-prefilled `<think>` produces an orphan closing `</think>` / `</thought>` in the completion
+    if "</think>" in cleaned.lower():
+        cleaned = re.split(r"</think>", cleaned, flags=re.IGNORECASE)[-1]
+    if "</thought>" in cleaned.lower():
+        cleaned = re.split(r"</thought>", cleaned, flags=re.IGNORECASE)[-1]
     # If an unclosed <think> consumed the whole max_tokens budget, keep the tail as fallback
     if "<think>" in cleaned.lower():
         cleaned = re.sub(r"<think>.*", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
@@ -471,14 +480,29 @@ def grade_livecodebench(
         tc_type = str(tc.get("testtype", "stdin")).lower()
         tc_in = str(tc.get("input", ""))
         tc_out = str(tc.get("output", "")).strip()
-        if tc_type == "functional" or fn_name:
+        if tc_type == "assert":
+            harness = f"{code}\n\n{tc.get('test_code', '')}\n"
+            ok, _, stderr = run_python_code_sandbox(harness, timeout_sec=timeout_sec)
+            if ok:
+                passed += 1
+            else:
+                last_err = stderr[-200:]
+                break
+        elif tc_type == "functional" or fn_name:
             call_fn = fn_name or tc.get("fn_name") or "solve"
             harness = (
                 f"{code}\n\n"
                 f"import json\n"
-                f"_args = json.loads({json.dumps(tc_in)})\n"
+                f"_raw_in = {json.dumps(tc_in)}\n"
+                f"_lines = [ln for ln in _raw_in.splitlines() if ln.strip()]\n"
+                f"if len(_lines) > 1:\n"
+                f"    _args = [json.loads(ln) for ln in _lines]\n"
+                f"else:\n"
+                f"    _p = json.loads(_raw_in)\n"
+                f"    _args = _p if isinstance(_p, list) else [_p]\n"
                 f"_exp = json.loads({json.dumps(tc_out)})\n"
-                f"_res = {call_fn}(*_args) if isinstance(_args, list) else {call_fn}(_args)\n"
+                f"_target = getattr(Solution(), {json.dumps(call_fn)}) if 'Solution' in globals() and hasattr(Solution, {json.dumps(call_fn)}) else globals()[{json.dumps(call_fn)}]\n"
+                f"_res = _target(*_args)\n"
                 f"assert _res == _exp, f'Got {{_res!r}}, expected {{_exp!r}}'\n"
             )
             ok, _, stderr = run_python_code_sandbox(harness, timeout_sec=timeout_sec)
@@ -1093,52 +1117,98 @@ def load_frontier_suite_items(
             return items
 
         if suite == "livecodebench":
-            ds = None
-            for cfg in ("release_v5", "release_v4", "release_v2", None):
-                try:
-                    ds = load_dataset("livecodebench/code_generation_lite", cfg, split="test", token=token, trust_remote_code=False)
-                    break
-                except Exception:
-                    continue
-            if ds is None:
-                return build_offline_fixtures("livecodebench", limit)
-            items = []
-            for idx in _take_indices(len(ds), limit):
-                row = ds[idx]
-                raw_tests = row.get("public_test_cases") or "[]"
-                try:
-                    tcs = json.loads(raw_tests) if isinstance(raw_tests, str) else list(raw_tests)
-                except Exception:
+            rows: list[dict[str, Any]] = []
+            # 1. Primary: Direct JSONL download from official `livecodebench/code_generation_lite`
+            #    (100% immune to `datasets >= 3.x` deprecated loading-script errors!)
+            try:
+                from huggingface_hub import hf_hub_download
+
+                for fname in ("test6.jsonl", "test5.jsonl", "test4.jsonl", "test.jsonl"):
                     try:
-                        import zlib
-                        tcs = json.loads(zlib.decompress(base64.b64decode(raw_tests)).decode("utf-8"))
+                        local_jl = hf_hub_download(
+                            repo_id="livecodebench/code_generation_lite",
+                            filename=fname,
+                            repo_type="dataset",
+                            token=token,
+                        )
+                        with open(local_jl, "r", encoding="utf-8") as fh:
+                            for line in fh:
+                                if line.strip():
+                                    rows.append(json.loads(line))
+                        if len(rows) >= max(limit * 2, 160):
+                            break
                     except Exception:
-                        tcs = []
-                if not tcs:
-                    continue
-                meta_raw = row.get("metadata") or "{}"
-                meta_obj = json.loads(meta_raw) if isinstance(meta_raw, str) else dict(meta_raw)
-                fn_name = meta_obj.get("func_name") or None
-                starter = row.get("starter_code") or ""
-                mode_hint = (
-                    f"Implement `{fn_name}` starting from:\n```python\n{starter}\n```"
-                    if fn_name
-                    else "Write a standalone Python 3 program reading from stdin and printing the exact output to stdout."
-                )
-                items.append(
-                    EvalItem(
-                        suite="livecodebench",
-                        item_id=f"lcb_{row.get('question_id', idx)}",
-                        system_prompt="Write a correct, fast Python 3 solution inside a ```python``` block.",
-                        prompt=f"Problem: {row.get('question_title', '')}\n\n{row.get('question_content', '')}\n\n{mode_hint}",
-                        reference={"fn_name": fn_name, "test_cases": tcs[:8]},
-                        metadata={"difficulty": row.get("difficulty", "")},
-                        max_tokens=2048,
+                        continue
+            except Exception:
+                pass
+
+            if rows:
+                items = []
+                for idx in _take_indices(len(rows), min(len(rows), max(limit * 2, limit))):
+                    row = rows[idx]
+                    raw_tests = row.get("public_test_cases") or "[]"
+                    try:
+                        tcs = json.loads(raw_tests) if isinstance(raw_tests, str) else list(raw_tests)
+                    except Exception:
+                        try:
+                            import zlib
+                            tcs = json.loads(zlib.decompress(base64.b64decode(raw_tests)).decode("utf-8"))
+                        except Exception:
+                            tcs = []
+                    if not tcs:
+                        continue
+                    meta_raw = row.get("metadata") or "{}"
+                    meta_obj = json.loads(meta_raw) if isinstance(meta_raw, str) else dict(meta_raw)
+                    fn_name = meta_obj.get("func_name") or None
+                    starter = row.get("starter_code") or ""
+                    mode_hint = (
+                        f"Implement `{fn_name}` starting from:\n```python\n{starter}\n```"
+                        if fn_name
+                        else "Write a standalone Python 3 program reading from stdin and printing the exact output to stdout."
                     )
-                )
-                if len(items) >= limit:
-                    break
-            return items or build_offline_fixtures("livecodebench", limit)
+                    items.append(
+                        EvalItem(
+                            suite="livecodebench",
+                            item_id=f"lcb_{row.get('question_id', idx)}",
+                            system_prompt="Write a correct, fast Python 3 solution inside a ```python``` block.",
+                            prompt=f"Problem: {row.get('question_title', '')}\n\n{row.get('question_content', '')}\n\n{mode_hint}",
+                            reference={"fn_name": fn_name, "test_cases": tcs[:8]},
+                            metadata={"difficulty": row.get("difficulty", ""), "source": "livecodebench"},
+                            max_tokens=2048,
+                        )
+                    )
+                    if len(items) >= limit:
+                        break
+                if items:
+                    return items
+
+            # 2. Secondary Parquet-native backup: `evalplus/mbppplus` (378 verified Python coding tasks)
+            try:
+                ds_mbpp = load_dataset("evalplus/mbppplus", split="test", token=token)
+                items = []
+                for idx in _take_indices(len(ds_mbpp), limit):
+                    row = ds_mbpp[idx]
+                    test_code = str(row.get("test") or "\n".join(row.get("test_list") or []))
+                    if not test_code.strip():
+                        continue
+                    items.append(
+                        EvalItem(
+                            suite="livecodebench",
+                            item_id=f"mbpp_{row.get('task_id', idx)}",
+                            system_prompt="Write a clean, correct Python 3 function inside a ```python``` block.",
+                            prompt=f"{row.get('prompt', '')}\n\nYour code must pass:\n```python\n{test_code[:400]}\n```",
+                            reference={"fn_name": None, "test_cases": [{"testtype": "assert", "test_code": test_code}]},
+                            metadata={"source": "mbppplus"},
+                            max_tokens=1536,
+                        )
+                    )
+                    if len(items) >= limit:
+                        break
+                if items:
+                    return items
+            except Exception:
+                pass
+            return build_offline_fixtures("livecodebench", limit)
 
         if suite == "ifeval":
             ds = load_dataset("google/IFEval", split="train", token=token)
