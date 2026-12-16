@@ -1,9 +1,9 @@
-"""End-to-End Hugging Face Repository Evaluator & Auto-Publisher (GGUF + ULTRON-X + Transformers).
+"""End-to-End Hugging Face Repository Evaluator & Auto-Publisher (GGUF + Transformers Safetensors).
 
 Given ANY Hugging Face Repo URL/ID or local directory/GGUF file:
-  1. Crash-resumably downloads the artifact (if remote) and auto-detects `.gguf` vs `ULTRON-X` vs `transformers`.
+  1. Crash-resumably downloads the artifact (if remote) and auto-detects `.gguf` vs `transformers` safetensors.
   2. Launches the appropriate high-speed inference backend (`ManagedLlamaServer` with `/health` gate for GGUF,
-     or local OpenAI FastAPI server for ULTRON-X / HF safetensors) — or connects directly to `--api-url`.
+     or local OpenAI FastAPI server for HF safetensors) — or connects directly to `--api-url`.
   3. Runs the Enterprise 9-Suite Frontier Benchmark (MMLU-Pro, MMLU, GSM8K, MATH-500, GPQA Diamond,
      HumanEval+, LiveCodeBench, IFEval, BBH+LongCtx+ToolCall) with concurrent workers and crash-safe JSONL resume.
   4. Optionally computes exact WikiText-2 Perplexity via `llama-perplexity` for GGUF artifacts.
@@ -212,7 +212,6 @@ def evaluate_hf_repo(
     measure_ppl: bool = True,
     backend: str = "native",
     trust_remote_code: bool = False,
-    expert_cache_fraction: float = 1.0,
     hf_token: Optional[str] = None,
     offline_fixtures: bool = False,
     base_scores: Optional[dict[str, float]] = None,
@@ -323,13 +322,12 @@ def evaluate_hf_repo(
         else:
             import uvicorn
 
-            print(f"[Eval-HF] Detected Safetensors / ULTRON-X checkpoint: {local_dir} ({artifact_size_gb:.2f} GB)", flush=True)
+            print(f"[Eval-HF] Detected Safetensors checkpoint: {local_dir} ({artifact_size_gb:.2f} GB)", flush=True)
             tb = build_torch_backend(
                 local_dir,
                 model_alias=norm_id,
                 trust_remote_code=trust_remote_code,
                 low_vram=True,
-                expert_cache_fraction=expert_cache_fraction,
                 hf_token=hf_token,
             )
             api_app = create_openai_app(tb)
@@ -344,7 +342,7 @@ def evaluate_hf_repo(
                 extra_tel = {
                     **hw,
                     "artifact_size_gb": artifact_size_gb,
-                    "artifact_format": "ULTRON-X" if (local_dir / "ultron_x_manifest.json").exists() else "Safetensors",
+                    "artifact_format": "Safetensors",
                     "wikitext2_ppl": None,
                     "eval_backend": backend,
                 }

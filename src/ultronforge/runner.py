@@ -411,7 +411,7 @@ def run_compression_pipeline(
         except Exception:
             free_ext_init = 0.0
 
-    needs_full_copy = not (target_fmt.startswith("ULTRON_X_") or target_fmt in ("FP8_E4M3", "FP8_E5M2", "FULL_BF16", "FULL_FP16"))
+    needs_full_copy = target_fmt not in ("FP8_E4M3", "FP8_E5M2", "FULL_BF16", "FULL_FP16")
     need_src_gb = max(profile.source_disk_gb * 1.05, 2.0)
     need_out_gb = max((float(qcfg.target_size_gb) if qcfg.target_size_gb else profile.source_disk_gb * 0.30) + 2.5, 4.0)
     need_inter_gb = max(profile.source_disk_gb * 0.56, 20.0) if (needs_full_copy and not qcfg.direct_gguf_streaming and target_fmt not in ("F16", "BF16")) else 0.0
@@ -464,7 +464,7 @@ def run_compression_pipeline(
                 f"[DiskGuard Pre-Flight] Insufficient disk space to download {profile.source_disk_gb:.1f} GB source checkpoint "
                 f"(need >= {need_src_gb:.1f} GB on one volume; Local NVMe={free_local_init:.1f} GB, External Drive={free_ext_init:.1f} GB). "
                 "Mount a larger external volume (>= 150 GB free), use a high-disk GPU runtime, "
-                "or switch OUTPUT_FORMAT to 'ULTRON_X_HYPER' / 'FP8_E4M3' (zero-blob shard streaming uses < 25 GB!)."
+                "or switch OUTPUT_FORMAT to 'FP8_E4M3' (zero-blob shard streaming uses < 25 GB)."
             )
         if need_inter_gb > 0.0:
             src_on_ext = str(source_download_root).startswith(str(ext_mount))
@@ -475,8 +475,8 @@ def run_compression_pipeline(
                     f"[DiskGuard Pre-Flight] After downloading {profile.source_disk_gb:.1f} GB source checkpoint, "
                     f"neither volume will have {need_inter_gb:.1f} GB free for intermediate GGUF conversion "
                     f"(remaining Local NVMe={rem_local:.1f} GB, remaining External Drive={rem_ext:.1f} GB). "
-                    "Use a Google Drive with >= 100 GB free (or 200+ GB high-disk runtime), "
-                    "OR enable DIRECT_GGUF_STREAMING=True, OR use OUTPUT_FORMAT='ULTRON_X_HYPER'."
+                    "Use an external volume with >= 100 GB free (or 200+ GB high-disk runtime), "
+                    "OR enable DIRECT_GGUF_STREAMING=True, OR use OUTPUT_FORMAT='FP8_E4M3'."
                 )
 
     active_root = (ext_mount / recipe.name) if use_ext_persistent else (local_base / recipe.name)
@@ -498,7 +498,7 @@ def run_compression_pipeline(
             flush=True,
         )
 
-    # Format-isolated staging directory so outputs from different formats (ULTRON-X vs GGUF vs FP8) NEVER contaminate each other!
+    # Format-isolated staging directory so outputs from different formats (GGUF vs FP8 vs GPU quants) NEVER contaminate each other!
     staging_dir = active_root / f"publish_staging_{target_fmt.lower()}"
     staging_dir.mkdir(parents=True, exist_ok=True)
     cleanup_stale_tmp_files(staging_dir)
@@ -506,56 +506,14 @@ def run_compression_pipeline(
     out_dtype = torch.bfloat16 if qcfg.full_dtype == "bfloat16" else torch.float16
     produced_artifact: dict[str, Any] = {}
 
-    # --- PATH A0: ULTRON-X Zero-Blob Shard-by-Shard GPU Streaming (supports 3D fused MoE & 2D Separated-Expert MoE!) ---
-    if target_fmt.startswith("ULTRON_X_"):
-        from ultronforge.compress.ultron_x_stream_pt import stream_compress_hf_to_ultron_x
-
-        act_hessians = None
-        if hessian_file is not None and Path(hessian_file).exists():
-            from ultronforge.compress.hessian_calib import load_activation_hessian
-
-            act_hessians = load_activation_hessian(hessian_file)
-            print(f"[ULTRON-X] Loaded Activation Hessian calibration ({len(act_hessians)} layers) -> {hessian_file}", flush=True)
-        elif auto_hessian_calib:
-            from ultronforge.compress.hessian_calib import auto_calibrate_hessian_for_checkpoint
-
-            calib_target = source_dir if source_dir is not None else repo_id
-            act_hessians = auto_calibrate_hessian_for_checkpoint(
-                calib_target,
-                save_path=active_root / "activation_hessian.safetensors",
-                max_samples=hessian_samples,
-                trust_remote_code=trust_rc,
-            )
-
-        print(f"[ULTRON-X] Starting Zero-Blob Shard-by-Shard {target_fmt} HSR-Codec on {device.upper()}...", flush=True)
-        produced_artifact = stream_compress_hf_to_ultron_x(
-            repo_id=repo_id,
-            revision=revision,
-            raw_cfg=raw_cfg,
-            weight_index=weight_index,
-            source_dir=source_dir,
-            active_root=active_root,
-            staging_dir=staging_dir,
-            state=state,
-            mode=target_fmt,
-            group_size=qcfg.group_size,
-            token=token,
-            device=device,
-            download_retry_fn=_download_with_retry,
-            purge_blob_fn=_purge_file_and_blob,
-            activation_hessians=act_hessians,
-        )
-
     # --- PATH A: Direct Zero-Blob Shard-by-Shard Streaming for FP8 / FULL_BF16 / FULL_FP16 (Remote HF & Local/Cached!) ---
-    elif target_fmt in ("FP8_E4M3", "FP8_E5M2", "FULL_BF16", "FULL_FP16"):
+    if target_fmt in ("FP8_E4M3", "FP8_E5M2", "FULL_BF16", "FULL_FP16"):
         is_fp8_target = target_fmt.startswith("FP8_")
         fp8_dt = torch.float8_e4m3fn if target_fmt == "FP8_E4M3" else torch.float8_e5m2
         stage_key = f"single_output_{target_fmt.lower()}"
         if not state.is_stage_done(stage_key):
             if source_dir is not None:
-                for f in source_dir.iterdir():
-                    if f.is_file() and f.suffix.lower() not in (".safetensors", ".gguf", ".bin", ".pt", ".pth") and f.name != "model.safetensors.index.json":
-                        shutil.copy2(f, staging_dir / f.name)
+                copy_checkpoint_metadata(source_dir, staging_dir)
                 shards = sorted(set(weight_index["weight_map"].values())) if weight_index else [p.name for p in sorted(source_dir.glob("*.safetensors"))]
             else:
                 meta_tmp = active_root / "_meta_tmp"
@@ -568,9 +526,7 @@ def run_compression_pipeline(
                     max_workers=2,
                     ignore_patterns=["*.safetensors", "*.gguf", "*.bin", "*.pt", "*.pth"],
                 )
-                for f in meta_tmp.iterdir():
-                    if f.is_file() and f.name != "model.safetensors.index.json":
-                        shutil.copy2(f, staging_dir / f.name)
+                copy_checkpoint_metadata(meta_tmp, staging_dir)
                 shutil.rmtree(meta_tmp, ignore_errors=True)
                 shards = sorted(set(weight_index["weight_map"].values())) if weight_index else ["model.safetensors"]
 
@@ -761,7 +717,7 @@ def run_compression_pipeline(
                 except ImportError as exc:
                     raise RuntimeError(
                         "AWQ_INT4 requires `autoawq` (`pip install autoawq`). "
-                        "Alternatively select `ULTRON_X_HYPER`, `ULTRON_X_EXTREME`, `FP8_E4M3`, `BNB_NF4`, or a GGUF format."
+                        "Alternatively select `ULTRON_GGUF_DYNAMIC`, `Q4_K_M`, `FP8_E4M3`, or `BNB_NF4`."
                     ) from exc
                 awq_model = AutoAWQForCausalLM.from_pretrained(str(source_dir), trust_remote_code=trust_rc)
                 awq_model.quantize(tok, quant_config={"zero_point": True, "q_group_size": qcfg.group_size, "w_bit": 4, "version": "GEMM"})
@@ -1545,7 +1501,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser = argparse.ArgumentParser(description="UltronForge 1-to-1 High-Fidelity Model Compression Runner")
     parser.add_argument("--recipe", type=str, default=None, help="Path to ForgeRecipe YAML.")
     parser.add_argument("--input", type=str, default=None, help="HF URL, Repo ID, 'ollama run ...', or local path.")
-    parser.add_argument("--format", type=str, default="ULTRON_GGUF_DYNAMIC", help="Single target output format (e.g. ULTRON_GGUF_DYNAMIC, Q4_K_M, IQ4_XS, ULTRON_X_EXTREME, FP8_E4M3).")
+    parser.add_argument("--format", type=str, default="ULTRON_GGUF_DYNAMIC", help="Single target output format (e.g. ULTRON_GGUF_DYNAMIC, Q4_K_M, IQ4_XS, FP8_E4M3).")
     parser.add_argument("--target-size-gb", type=float, default=None, help="Exact target GGUF size in GB for ULTRON_GGUF_DYNAMIC KL-Knapsack solver.")
     parser.add_argument("--target-bpw", type=float, default=None, help="Optional target average bits-per-weight for ULTRON_GGUF_DYNAMIC.")
     parser.add_argument("--direct-gguf", action="store_true", help="Compile safetensors DIRECTLY to GGUF v3 layer-by-layer (zero intermediate GGUF file!).")
@@ -1554,8 +1510,8 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser.add_argument("--name", type=str, default=None, help="Output model run name.")
     parser.add_argument("--push-to-hub", type=str, default=None, help="Hugging Face target repo_id ('username/repo-name').")
     parser.add_argument("--private", action="store_true", help="Create private Hugging Face repository.")
-    parser.add_argument("--hessian-file", type=str, default=None, help="Optional pre-calibrated activation Hessian .safetensors file for ULTRON-X.")
-    parser.add_argument("--auto-hessian-calib", action="store_true", help="Automatically run 1-pass activation Hessian calibration before ULTRON-X compression.")
+    parser.add_argument("--hessian-file", type=str, default=None, help="Optional pre-calibrated activation Hessian .safetensors file for GGUF BRECQ/OBC refinement.")
+    parser.add_argument("--auto-hessian-calib", action="store_true", help="Automatically run 1-pass activation Hessian calibration before GGUF refinement.")
     parser.add_argument("--hessian-samples", type=int, default=16, help="Calibration sample count for --auto-hessian-calib.")
     parser.add_argument("--trust-remote-code", action="store_true", help="Explicit opt-in for custom repo Python code.")
     args = parser.parse_args(argv)

@@ -1,7 +1,7 @@
 """Universal OpenAI-Compatible & Ollama-Compatible Inference Server + Instant HTTPS Tunnel.
 
-Serves ANY UltronForge output (ULTRON-X Low-VRAM On-the-Fly checkpoints, GGUF via llama-server,
-or standard Hugging Face / FP8 / BNB / HQQ checkpoints) locally or in Cloud/Colab with:
+Serves ANY UltronForge output (native GGUF via llama-server, or standard Hugging Face /
+FP8 / BNB / HQQ safetensors checkpoints) locally or in Cloud/Colab with:
   - OpenAI REST API: GET /v1/models, POST /v1/chat/completions (streaming SSE & JSON), POST /v1/completions
   - Ollama REST API: GET /api/tags, POST /api/chat, POST /api/generate
   - Zero-signup Cloudflare Quick Tunnel (`cloudflared`) for instant public HTTPS URLs
@@ -93,7 +93,7 @@ def _flatten_content(content: Any) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Backend Adapter (ULTRON-X Low-VRAM / Transformers / Mockable for tests)
+# Backend Adapter (Transformers / Safetensors / Mockable for tests)
 # ---------------------------------------------------------------------------
 
 class InferenceBackend:
@@ -224,10 +224,9 @@ def build_torch_backend(
     model_alias: Optional[str] = None,
     trust_remote_code: bool = False,
     low_vram: bool = True,
-    expert_cache_fraction: float = 1.0,
     hf_token: Optional[str] = None,
 ) -> InferenceBackend:
-    """Load an ULTRON-X or standard Hugging Face checkpoint into an InferenceBackend."""
+    """Load a standard Hugging Face safetensors checkpoint into an InferenceBackend."""
     import gc
     import importlib
     import torch
@@ -266,9 +265,6 @@ def build_torch_backend(
             if Path("/content").exists():
                 import importlib.util
 
-                if shutil.which("ninja") is None:
-                    print("[Setup] Installing ninja (enables ULTRON-X v5.1 Native CUDA C++ SVQ JIT)...", flush=True)
-                    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "ninja"], check=False)
                 if any("qwen4" in a.lower() or "qwen3_next" in a.lower() for a in archs):
                     if importlib.util.find_spec("fla") is None:
                         print("[Setup] Installing flash-linear-attention (Triton Gated DeltaNet speedup)...", flush=True)
@@ -279,31 +275,14 @@ def build_torch_backend(
             pass
 
     model_name = model_alias or target.name
-    if (target / "ultron_x_manifest.json").exists():
-        from ultronforge.compress.ultron_x_runtime import write_ultron_x_hf_loader
+    cfg = AutoConfig.from_pretrained(str(target), trust_remote_code=trust_remote_code)
+    tokenizer = AutoTokenizer.from_pretrained(str(target), trust_remote_code=trust_remote_code)
+    import transformers
 
-        write_ultron_x_hf_loader(target)
-        if str(target) not in sys.path:
-            sys.path.insert(0, str(target))
-        if "ultron_x_loader" in sys.modules:
-            del sys.modules["ultron_x_loader"]
-        from ultron_x_loader import load_ultron_x_model  # type: ignore[import-not-found]
-
-        model, tokenizer = load_ultron_x_model(
-            target,
-            low_vram=low_vram,
-            expert_cache_fraction=expert_cache_fraction,
-            trust_remote_code=trust_remote_code,
-        )
-    else:
-        cfg = AutoConfig.from_pretrained(str(target), trust_remote_code=trust_remote_code)
-        tokenizer = AutoTokenizer.from_pretrained(str(target), trust_remote_code=trust_remote_code)
-        import transformers
-
-        archs = getattr(cfg, "architectures", None) or []
-        model_cls = getattr(transformers, archs[0], AutoModelForCausalLM) if archs else AutoModelForCausalLM
-        model = model_cls.from_pretrained(str(target), torch_dtype="auto", device_map="auto", trust_remote_code=trust_remote_code)
-        model.eval()
+    archs = getattr(cfg, "architectures", None) or []
+    model_cls = getattr(transformers, archs[0], AutoModelForCausalLM) if archs else AutoModelForCausalLM
+    model = model_cls.from_pretrained(str(target), torch_dtype="auto", device_map="auto", trust_remote_code=trust_remote_code)
+    model.eval()
 
     cuda_dev = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
     dev = cuda_dev or next((p.device for p in model.parameters() if p.device.type != "meta"), torch.device("cpu"))
@@ -538,7 +517,7 @@ def create_openai_app(backend: InferenceBackend, *, api_key: Optional[str] = Non
                 {
                     "name": backend.model_id,
                     "model": backend.model_id,
-                    "details": {"family": "ultronforge", "format": "ultron-x"},
+                    "details": {"family": "ultronforge", "format": "safetensors"},
                 }
             ]
         }
@@ -1054,12 +1033,11 @@ def serve_model(
     api_key: Optional[str] = None,
     trust_remote_code: bool = False,
     low_vram: bool = True,
-    expert_cache_fraction: float = 1.0,
     ctx_size: int = 8192,
     parallel: int = 4,
     hf_token: Optional[str] = None,
 ) -> None:
-    """Serve any ULTRON-X, GGUF, or Hugging Face URL/Repo ID via OpenAI/Ollama-compatible API (+ optional public Tunnel)."""
+    """Serve any GGUF or Hugging Face URL/Repo ID via OpenAI/Ollama-compatible API (+ optional public Tunnel)."""
     resolved_local = _ensure_local_model_dir(model_path_or_repo, hf_token=hf_token)
     gguf_file = find_gguf_file(resolved_local)
     tunnel_proc: Optional[subprocess.Popen[str]] = None
@@ -1099,7 +1077,6 @@ def serve_model(
                 resolved_local,
                 trust_remote_code=trust_remote_code,
                 low_vram=low_vram,
-                expert_cache_fraction=expert_cache_fraction,
                 hf_token=hf_token,
             )
             api_app = create_openai_app(backend, api_key=api_key)

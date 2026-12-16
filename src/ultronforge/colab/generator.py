@@ -1,9 +1,9 @@
-"""Unified UltronForge v4.0 Cloud/Colab GPU Notebook (.ipynb) & Python Pipeline Compiler.
+"""Unified UltronForge v5.0 Cloud/Colab GPU Notebook (.ipynb) & Python Pipeline Compiler.
 
 Single Source of Truth replacing legacy duplicated notebook templates:
   - `generate_universal_colab_notebook`: canonical 5-cell `notebooks/run_ultronforge_colab.ipynb`
-    (HYPERION-GGUF Fases 1-5, ULTRON-X v5.3, GGUF-native Enterprise 9-Suite Frontier Benchmark
-     with Auto-Publish to HF README.md, and ManagedLlamaServer + Cloudflare HTTPS Tunnel!)
+    (HYPERION-GGUF native Ollama/llama.cpp engine, 9-Suite Enterprise Frontier Benchmark
+     with Auto-Publish to HF README.md, and ManagedLlamaServer + Cloudflare HTTPS Tunnel)
   - `generate_serve_colab_notebook`: 3-cell `notebooks/serve_ultronforge_colab.ipynb`
   - `generate_github_colab_notebook`: recipe-bound GitHub runner notebook
   - `generate_colab_notebook` & `compile_cloud_python_script`: self-bootstrapping cloud notebook & script
@@ -62,17 +62,14 @@ def generate_universal_colab_notebook(
     github_repo: str = "bamboysan/ultronforge",
     github_branch: str = "main",
 ) -> nbformat.NotebookNode:
-    """Build the flagship 5-cell UltronForge v4.0 Universal Colab Notebook (single source of truth)."""
-    intro_md = f"""# UltronForge v{__version__} — Enterprise LLM Compression, 9-Suite Frontier Benchmark & Serving Platform
+    """Build the flagship 5-cell UltronForge v5.0 Universal Colab Notebook (single source of truth)."""
+    intro_md = f"""# UltronForge v{__version__} — HYPERION-GGUF Compression, 9-Suite Frontier Benchmark & Serving Platform
 
-Runs directly from GitHub (`{github_repo}`) with our **2-Pillar Compression Architecture**:
-- **Pillar 1 — `HYPERION-GGUF` (`ULTRON_GGUF_DYNAMIC`, Native Ollama / `llama.cpp` Max `tok/s`):**
-  - Fase 1: Offline-Fusable Global Orthogonal Rotation + Automated KL-Divergence Knapsack (`TARGET_SIZE_GB`) + Balanced `imatrix`
-  - Fase 2: Intra-MLA / GQA `Q_VO` Orthogonal Rotation + SwiGLU Balanced Gauge + Coupled BRECQ + Exact DCD Refiner
-  - Fase 3: `REAP-OMP+` Functional MoE Compaction + Zipfian PLE Compaction
-  - Fase 4: On-Policy `HYPERION-JSD-CG` Continuous Distillation + Direct-to-GGUF v3 Zero-Intermediate Streaming (`0%` Ollama overhead!)
-- **Pillar 2 — `ULTRON-X v5.3` (`ULTRON_X_EXTREME` / `HYPER` / `ULTRA`):** Adaptive SVQ-2D/3D/4D, Native CUDA C++ SVQ + `13 us` GatedDeltaNet kernels, Full-Block `CUDAGraphs`, 2D/3D DeltaMoE, OCP MXFP4/NVFP4.
-- **Enterprise 9-Suite Frontier Benchmark & Auto-HF Publisher (Cell 4):** Paste ANY published HF Repo URL (`.gguf`, `ULTRON-X`, or standard HF) to evaluate **MMLU-Pro, MMLU, GSM8K, MATH-500 (SymPy), GPQA Diamond, HumanEval+ (Real Execution), LiveCodeBench (Real Execution), IFEval (25 Rules), and BBH + LongCtx Needle + Strict JSON ToolCall** + `tok/s`, WikiText-2 PPL, and live VRAM — then automatically update the HF repo's `README.md` with official `model-index:` YAML & SVG Scorecard!
+Runs directly from GitHub (`{github_repo}`) with our **HYPERION-GGUF Native Compression Pipeline** (100% unmodified Ollama / LM Studio / `llama.cpp` compatible, `0%` runtime overhead):
+- **Stage 1 — Automated Gauge Discovery (AGD):** Offline-fusable Global Orthogonal Rotation + Intra-MLA/GQA `Q_VO` Rotation (with Gated-Attention safety) + SwiGLU Balanced Gauge Sorting.
+- **Stage 2 — KL-Divergence Knapsack + MoE-Offload `imatrix`:** Exact `TARGET_SIZE_GB` mixed-precision solver protecting attention, routers, shared experts, and embeddings (`Q6_K`/`Q8_0`) while compacting routed experts.
+- **Stage 3 — `REAP-OMP+` Functional MoE Compaction + In-Place BRECQ/OBC/DCD + On-Policy `HYPERION-JSD-CG`:** Zero-byte continuous logit distillation and direct-to-GGUF v3 zero-intermediate streaming.
+- **Enterprise 9-Suite Frontier Benchmark & Auto-HF Publisher (Cell 4):** Paste ANY published HF Repo URL (`.gguf` or safetensors) to evaluate **MMLU-Pro, MMLU, GSM8K, MATH-500 (SymPy), GPQA Diamond, HumanEval+ (Real Execution), LiveCodeBench (Real Execution), IFEval (25 Rules), and BBH + LongCtx Needle + Strict JSON ToolCall** + `tok/s`, WikiText-2 PPL, and live VRAM — then automatically update the HF repo's `README.md` with official `model-index:` YAML & SVG Scorecard!
 
 ### Setup Secrets in Google Colab (Left Sidebar Key Icon)
 1. `HF_TOKEN`: Hugging Face Token (`Write` scope) for gated models, publishing compressed artifacts, and updating benchmark scorecards.
@@ -80,8 +77,8 @@ Runs directly from GitHub (`{github_repo}`) with our **2-Pillar Compression Arch
 
 Select **Runtime -> Change runtime type -> GPU**:
 - **Workflow A (Compress & Publish):** Run **Cell 1 -> Cell 2 -> Cell 3** (then optionally **Cell 4** to benchmark & update HF `README.md`, or **Cell 5** to serve).
-- **Workflow B (Benchmark ANY Published HF GGUF / ULTRON-X Model -> Auto-Update HF README):** Run **Cell 1 -> jump straight to Cell 4**!
-- **Workflow C (Serve ANY HF GGUF / ULTRON-X Model -> Instant Public HTTPS Tunnel):** Run **Cell 1 -> jump straight to Cell 5**!
+- **Workflow B (Benchmark ANY Published HF GGUF Model -> Auto-Update HF README):** Run **Cell 1 -> jump straight to Cell 4**!
+- **Workflow C (Serve ANY HF GGUF Model -> Instant Public HTTPS Tunnel):** Run **Cell 1 -> jump straight to Cell 5**!
 
 ### Zero-Loss Disconnect & Auto-Resume (Google Drive Vault)
 - Keep `MOUNT_EXTERNAL_STORAGE = True` in **Cell 2** (and `MOUNT_GOOGLE_DRIVE_EVAL = True` in **Cell 4**) so every shard checkpoint, partial download, compressed output, and per-item `eval_details.jsonl` benchmark log persists atomically across Colab disconnects and resumes right where it left off!
@@ -133,11 +130,11 @@ importlib.invalidate_caches()
 print(f"[UltronForge v{__version__}] Ready from github.com/{{GITHUB_REPO}} ({{GITHUB_BRANCH}})", flush=True)
 '''
 
-    c2 = '''# @title 2. Configure 1 Input Model -> 1 Output Format (HYPERION-GGUF / ULTRON-X / FP8), Storage & HF Hub
+    c2 = '''# @title 2. Configure 1 Input Model -> 1 Output Format (HYPERION-GGUF / FP8), Storage & HF Hub
 import os, re
 
 MODEL_INPUT = ""  # @param {type:"string"}
-OUTPUT_FORMAT = "ULTRON_GGUF_DYNAMIC"  # @param ["ULTRON_GGUF_DYNAMIC", "ULTRON_X_EXTREME", "ULTRON_X_HYPER", "ULTRON_X_ULTRA", "Q4_K_M", "IQ4_XS", "IQ4_NL", "Q5_K_M", "Q6_K", "Q8_0", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "FULL_BF16", "AUTO"]
+OUTPUT_FORMAT = "ULTRON_GGUF_DYNAMIC"  # @param ["ULTRON_GGUF_DYNAMIC", "Q4_K_M", "IQ4_XS", "IQ4_NL", "Q5_K_M", "Q6_K", "Q8_0", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "FULL_BF16", "AUTO"]
 TARGET_SIZE_GB = 0.0  # @param {type:"number"}
 DIRECT_GGUF_STREAMING = False  # @param {type:"boolean"}
 ENABLE_REAP_COMPACTION = True  # @param {type:"boolean"}
@@ -223,7 +220,7 @@ if hub_target:
 print("=" * 72, flush=True)
 '''
 
-    c4 = f'''# @title 4. Enterprise 9-Suite Frontier Benchmark & Auto-Publish Scorecard to Hugging Face (GGUF / ULTRON-X / HF!)
+    c4 = f'''# @title 4. Enterprise 9-Suite Frontier Benchmark & Auto-Publish Scorecard to Hugging Face (GGUF / HF)
 import importlib, os, subprocess, sys
 from pathlib import Path
 
@@ -272,7 +269,7 @@ if not target_eval:
     else:
         raise ValueError(
             "Paste ANY Hugging Face Repo URL (https://huggingface.co/user/model-GGUF), Repo ID (user/model), "
-            "or local .gguf / ULTRON-X path into MODEL_TO_EVAL!"
+            "or local .gguf / safetensors path into MODEL_TO_EVAL!"
         )
 
 suite_list = None if SUITES.strip().lower() in ("", "all") else [s.strip() for s in SUITES.split(",") if s.strip()]
@@ -310,7 +307,7 @@ if "suites" in eval_report:
     print("=" * 78, flush=True)
 '''
 
-    c5 = f'''# @title 5. Standalone: Download & Serve ANY Hugging Face / GGUF / ULTRON-X Model -> Public HTTPS Tunnel
+    c5 = f'''# @title 5. Standalone: Download & Serve ANY Hugging Face / GGUF Model -> Public HTTPS Tunnel
 import importlib, os, subprocess, sys
 from pathlib import Path
 
@@ -320,7 +317,6 @@ CTX_SIZE = 8192  # @param {{type:"integer"}}
 PARALLEL_SLOTS = 4  # @param {{type:"integer"}}
 ENABLE_PUBLIC_TUNNEL = True  # @param {{type:"boolean"}}
 MOUNT_GOOGLE_DRIVE_CACHE = False  # @param {{type:"boolean"}}
-EXPERT_CACHE_FRACTION = 1.0  # @param {{type:"number"}}
 API_KEY = ""  # @param {{type:"string"}}
 TRUST_REMOTE_CODE_SERVE = False  # @param {{type:"boolean"}}
 
@@ -354,7 +350,7 @@ if not target:
     else:
         raise ValueError(
             "Paste ANY Hugging Face URL (https://huggingface.co/user/model), Repo ID (user/model), "
-            "local ULTRON-X folder, or .gguf file into MODEL_TO_SERVE!"
+            "local safetensors folder, or .gguf file into MODEL_TO_SERVE!"
         )
 
 print(f"[UltronForge Serve] Launching OpenAI + Ollama API (with /health gate before Tunnel) for: {{target}}", flush=True)
@@ -366,7 +362,6 @@ serve_model(
     api_key=API_KEY.strip() or None,
     ctx_size=int(CTX_SIZE),
     parallel=int(PARALLEL_SLOTS),
-    expert_cache_fraction=float(EXPERT_CACHE_FRACTION),
     trust_remote_code=bool(TRUST_REMOTE_CODE_SERVE or globals().get("TRUST_REMOTE_CODE", False)),
     low_vram=True,
     hf_token=os.environ.get("HF_TOKEN"),
@@ -403,7 +398,7 @@ def generate_serve_colab_notebook(
     """Generate a lean 3-cell Serve-Only Colab notebook (Markdown + Setup + Serve & Tunnel)."""
     md = f"""# UltronForge v{__version__} — Instant Cloud Model Server (OpenAI & Ollama API + Public HTTPS Tunnel)
 
-Paste ANY Hugging Face Repo URL/ID (`.gguf` via high-speed `llama-server`, `ULTRON-X`, or standard HF safetensors) to launch an OpenAI & Ollama-compatible endpoint with a zero-signup Cloudflare HTTPS Tunnel URL!
+Paste ANY Hugging Face Repo URL/ID (`.gguf` via high-speed `llama-server` or standard HF safetensors) to launch an OpenAI & Ollama-compatible endpoint with a zero-signup Cloudflare HTTPS Tunnel URL!
 
 - Set `HF_TOKEN` in Colab Secrets if accessing a private/gated repository.
 - Tunnel opens strictly AFTER `/health == 200` confirms the model is fully loaded on GPU.
@@ -428,12 +423,11 @@ CTX_SIZE = 8192  # @param {{type:"integer"}}
 PARALLEL_SLOTS = 4  # @param {{type:"integer"}}
 ENABLE_PUBLIC_TUNNEL = True  # @param {{type:"boolean"}}
 MOUNT_GOOGLE_DRIVE_CACHE = False  # @param {{type:"boolean"}}
-EXPERT_CACHE_FRACTION = 1.0  # @param {{type:"number"}}
 API_KEY = ""  # @param {{type:"string"}}
 TRUST_REMOTE_CODE = False  # @param {{type:"boolean"}}
 
 if not MODEL_TO_SERVE.strip():
-    raise ValueError("Paste any Hugging Face URL or Repo ID (GGUF or ULTRON-X) into MODEL_TO_SERVE.")
+    raise ValueError("Paste any Hugging Face URL or Repo ID (GGUF or safetensors) into MODEL_TO_SERVE.")
 
 if MOUNT_GOOGLE_DRIVE_CACHE:
     try:
@@ -464,7 +458,6 @@ serve_model(
     api_key=API_KEY.strip() or None,
     ctx_size=int(CTX_SIZE),
     parallel=int(PARALLEL_SLOTS),
-    expert_cache_fraction=float(EXPERT_CACHE_FRACTION),
     trust_remote_code=bool(TRUST_REMOTE_CODE),
     low_vram=True,
     hf_token=os.environ.get("HF_TOKEN"),
@@ -561,7 +554,7 @@ print(f"[Frontier Eval] Composite Index: {eval_report.get('overall_score')}/100"
 
 
 def _standalone_cells_for_recipe(recipe: ForgeRecipe) -> list[str]:
-    """Generate clean, hardware-agnostic, crash-resilient Python cells delegating directly to UltronForge v4.0."""
+    """Generate clean, hardware-agnostic, crash-resilient Python cells delegating directly to UltronForge v5.0."""
     recipe_json = json.dumps(recipe.model_dump(mode="json"), indent=2, ensure_ascii=False)
     c1 = f'''# @title 1. Runtime Detection, Crash-Safe Download Helpers & UltronForge v{__version__} Bootstrap
 import importlib, os, platform, shutil, subprocess, sys, time

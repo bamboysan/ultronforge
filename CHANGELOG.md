@@ -2,6 +2,21 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [5.0.0] - 2026-12-17 (Clean-Room Enterprise Architecture: 100% HYPERION-GGUF Focus, Removal of Custom Loaders/Kernels, BRECQ Hybrid/Shared-Expert Hardening & Brand Refresh)
+### Removed
+- **Legacy `ULTRON-X` Custom Codec, Standalone Loader & Custom CUDA/Triton Kernels:** Removed `ultron_x_loader_standalone.py`, `ultron_x_stream_pt.py`, `ultron_x_runtime.py`, `ultron_x_verify.py`, `svq.py`, `gguf_next.py`, `src/ultronforge/kernels/`, `serve/vllm_plugin.py`, `docs/VLLM_INTEGRATION.md`, `docs/GGUF_NEXT_RFC.md`, and legacy custom-loader test suites so the repository maintains a single, rock-solid, zero-lock-in production architecture.
+- **Unnecessary Build Dependencies:** Dropped `ninja` from `[gpu]` optional dependencies in `pyproject.toml`.
+
+### Fixed & Hardened
+- **In-Place BRECQ Hybrid Gated-Q & MoE Shared-Expert Refinement (`src/ultronforge/compress/gguf_brecq.py`):**
+  - Fixed a bug where gated-Q hybrid attention layers (`q_proj.shape[0] != num_heads * head_dim`) executed `continue` and skipped the entire layer (including Dense MLP and MoE Shared Experts). Now refines `q_proj`/`k_proj`/`v_proj` per-tensor via OBC+DCD using exact input activations AND runs Coupled SwiGLU BRECQ on both standard MLP (`ffn_{gate,up,down}`) and MoE Shared Experts (`ffn_{gate,up,down}_shexp`).
+- **Recursive Metadata Sync on FP8 / Full Safetensors Streaming (`src/ultronforge/runner.py`):**
+  - Switched FP8 / `FULL_BF16` metadata staging to `copy_checkpoint_metadata(...)` so auxiliary subdirectories (e.g. `tokenizer-compat/`) are preserved consistently across every output path.
+- **Native GGUF Structural Verifier (`ultronforge verify <model.gguf>` in `src/ultronforge/cli.py`):**
+  - Replaced legacy ULTRON-X audit with a fast GGUF v2/v3 binary header verifier reporting exact tensor count, element count, effective BPW, and per-type `ggml` quantization histogram.
+- **Clean Branding, Banners, Studio UI v5.0 & Colab Notebooks:**
+  - Rebuilt `docs/assets/banner.svg`, `docs/assets/benchmark_pareto.svg`, `README.md`, `docs/WHITEPAPER.md`, `docs/LAUNCH_PLAYBOOK.md`, Studio Web UI (`index.html`/`app.js`/`app.py`), and regenerated `notebooks/run_ultronforge_colab.ipynb` & `notebooks/serve_ultronforge_colab.ipynb` cleanly for `v5.0.0`.
+
 ## [4.2.4] - 2026-12-16 (Scorecard & MoE Intelligence Upgrade: Orphan `</think>` IFEval Fix, Direct LiveCodeBench JSONL + MBPP+ Loader, Resilient WikiText-2 PPL & MoE-Offload `llama-imatrix`)
 ### Fixed & Upgraded
 - **Orphan Closing `</think>` Stripping for Prompt-Prefilled Thinking Models (`src/ultronforge/eval/frontier_suite.py`):**

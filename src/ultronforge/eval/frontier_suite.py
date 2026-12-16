@@ -1,7 +1,7 @@
-"""UltronForge v4.0 Enterprise 9-Suite Frontier Benchmark Engine.
+"""UltronForge v5.0 Enterprise 9-Suite Frontier Benchmark Engine.
 
 Evaluates any OpenAI-compatible inference server (`llama-server`, Ollama, vLLM,
-ULTRON-X, or remote API) across 9 industry-standard frontier benchmarks with:
+or remote API) across 9 industry-standard frontier benchmarks with:
   1. MMLU-Pro          (TIGER-Lab/MMLU-Pro — 10-choice expert reasoning)
   2. MMLU              (cais/mmlu — 57-subject academic knowledge)
   3. GSM8K             (openai/gsm8k — multi-step grade-school math)

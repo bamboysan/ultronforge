@@ -2,7 +2,7 @@
 
 Enables UltronForge to ingest modern 4-bit QAT / Microscaling frontier checkpoints (2D Dense and
 3D Fused MoE checkpoints using either flat `(..., N//2)` or blocked `(..., num_blocks, 16)` layouts)
-and convert/compress them seamlessly into ULTRON-X, FP8, or GGUF outputs.
+and convert/compress them seamlessly into native GGUF or FP8 outputs.
 """
 
 from __future__ import annotations

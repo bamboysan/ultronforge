@@ -1,4 +1,4 @@
-"""UltronForge v4.0 Flagship Compression Engines: HYPERION-GGUF (Fases 1–5) & ULTRON-X v5.3."""
+"""UltronForge v5.0 Flagship Compression Engine: HYPERION-GGUF (100% Native Ollama / llama.cpp GGUF)."""
 
 from ultronforge.compress.calibration import BALANCED_CALIBRATION_CORPUS, write_calibration_text_file
 from ultronforge.compress.gguf_brecq import (
@@ -22,13 +22,6 @@ from ultronforge.compress.gguf_knapsack import (
     profile_checkpoint_for_knapsack,
     profile_empirical_kl_distortions,
     solve_knapsack_mixed_precision,
-)
-from ultronforge.compress.gguf_next import (
-    deltamoe_svq_factored_gemv,
-    pack_deltamoe_svq_tensor,
-    pack_qtip_2b_blocks,
-    unpack_deltamoe_svq_tensor,
-    unpack_qtip_2b_blocks,
 )
 from ultronforge.compress.gguf_obc import (
     dcd_refine_ggml_blocks,
@@ -64,11 +57,6 @@ from ultronforge.compress.quantize import (
     profile_checkpoint_quantization,
     quantize_groupwise_symmetric,
 )
-from ultronforge.compress.svq import (
-    dequantize_svq_pt,
-    get_universal_svq_codebook,
-    quantize_svq_pt,
-)
 
 __all__ = [
     "BALANCED_CALIBRATION_CORPUS",
@@ -86,19 +74,14 @@ __all__ = [
     "compact_moe_checkpoint_streaming",
     "compile_checkpoint_direct_gguf_v3",
     "dcd_refine_ggml_blocks",
-    "deltamoe_svq_factored_gemv",
-    "dequantize_svq_pt",
     "distill_ggml_scales_zero_overhead",
     "distill_gguf_continuous_jsd",
     "distill_gguf_file_inplace",
     "fuse_orthogonal_rotation_state_dict",
     "generate_ollama_modelfile",
     "get_full_quantization_catalog",
-    "get_universal_svq_codebook",
     "inspect_gguf_tensors",
-    "pack_deltamoe_svq_tensor",
     "pack_ggml_tensor",
-    "pack_qtip_2b_blocks",
     "patch_gguf_tensors_inplace",
     "profile_checkpoint_for_knapsack",
     "profile_checkpoint_quantization",
@@ -108,15 +91,12 @@ __all__ = [
     "quantize_coupled_swiglu_ggml",
     "quantize_groupwise_symmetric",
     "quantize_obc_ggml",
-    "quantize_svq_pt",
     "refine_gguf_inplace_from_checkpoint",
     "rotate_checkpoint_streaming",
     "scale_ggml_superblock_headers_inplace",
     "solve_joint_reap_knapsack_budget",
     "solve_knapsack_mixed_precision",
     "topk_tail_jsd_loss",
-    "unpack_deltamoe_svq_tensor",
     "unpack_ggml_tensor",
-    "unpack_qtip_2b_blocks",
     "write_calibration_text_file",
 ]

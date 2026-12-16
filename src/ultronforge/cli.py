@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+from collections import Counter
 from pathlib import Path
 from typing import Optional
 
@@ -21,7 +23,7 @@ from ultronforge.hub.publisher import generate_hf_model_card
 
 app = typer.Typer(
     name="ultronforge",
-    help="UltronForge — Universal High-Fidelity LLM Compression, Quantization & Hugging Face Publishing Platform.",
+    help="UltronForge — HYPERION-GGUF LLM Compression, 9-Suite Frontier Benchmark & Serving Platform.",
     no_args_is_help=True,
 )
 console = Console()
@@ -29,17 +31,17 @@ console = Console()
 
 @app.command()
 def info() -> None:
-    """Display local runtime capabilities, fused kernel tier, and UltronForge version."""
-    from ultronforge.kernels.cuda_ext import get_kernel_backend_status
-
+    """Display local runtime capabilities, llama.cpp toolchain status, and UltronForge version."""
     caps = get_runtime_capabilities()
-    kstat = get_kernel_backend_status()
+    has_q = bool(shutil.which("llama-quantize"))
+    has_srv = bool(shutil.which("llama-server"))
+    has_im = bool(shutil.which("llama-imatrix"))
     console.print(
         Panel.fit(
-            f"[bold cyan]UltronForge v{__version__}[/bold cyan]\n"
+            f"[bold cyan]UltronForge v{__version__}[/bold cyan] (HYPERION-GGUF Engine)\n"
             f"Runtime Device: [green]{caps['device_name']}[/green]\n"
             f"PyTorch: {caps['has_torch']} | CUDA: {caps['has_cuda']} | BF16: {caps['bf16_supported']}\n"
-            f"Kernel Tier: [bold]{kstat['active_tier']}[/bold] (CUDA C++: {kstat['cuda_cpp_ext_ready']} | Triton: {kstat['triton_cuda_ready']})",
+            f"llama.cpp PATH: quantize={has_q} | imatrix={has_im} | server={has_srv}",
             title="Runtime Capabilities",
         )
     )
@@ -99,7 +101,7 @@ def validate(recipe_path: Path = typer.Argument(..., exists=True, help="Path to 
 def colab(
     recipe_path: Path = typer.Argument(..., exists=True, help="Path to ForgeRecipe YAML."),
     output: Optional[Path] = typer.Option(None, "-o", "--output", help="Output .ipynb path."),
-    mode: str = typer.Option("github", "--mode", "-m", help="Notebook mode: 'github' (private GitHub runner) or 'standalone'."),
+    mode: str = typer.Option("github", "--mode", "-m", help="Notebook mode: 'github' (GitHub runner) or 'standalone'."),
 ) -> None:
     """Compile a ForgeRecipe YAML into a Cloud/Colab GPU notebook (.ipynb)."""
     recipe = ForgeRecipe.from_yaml(recipe_path)
@@ -134,7 +136,7 @@ def bench(
         None,
         "--model",
         "-m",
-        help="Optional local ULTRON-X dir, HF Repo ID, or OpenAI HTTP URL to benchmark live. Omit to run the 3-Architecture Frontier Arena.",
+        help="Optional local HF dir, Repo ID, or OpenAI HTTP URL to benchmark live. Omit to run the HYPERION-GGUF Arena.",
     ),
     reference: Optional[str] = typer.Option(
         None,
@@ -142,20 +144,10 @@ def bench(
         "-r",
         help="Optional full-precision reference model for exact Logit KL-Divergence & Top-1 Agreement.",
     ),
-    arena: bool = typer.Option(
-        False,
-        "--arena",
-        help="Run the reproducible 3-Architecture Frontier Stress Arena (Dense, 2D MoE, 3D MoE+PLE).",
-    ),
     gguf_arena: bool = typer.Option(
         False,
         "--gguf-arena",
-        help="Run the HYPERION-GGUF v3.0 Head-to-Head Arena (AGD + Coupled BRECQ + OBC + DCD + On-Policy JSD vs Stock GGUF).",
-    ),
-    gguf_next_arena: bool = typer.Option(
-        False,
-        "--gguf-next-arena",
-        help="Run the Fase 5 GGUF-Next Arena (GGML_TYPE_QTIP_2B zero-LUT trellis & GGML_TYPE_DELTAMOE_SVQ breaking single-matrix Shannon!).",
+        help="Run the HYPERION-GGUF Head-to-Head Arena (AGD + Coupled BRECQ/OBC/DCD + On-Policy JSD vs Stock GGUF).",
     ),
     anti_lobotomy: bool = typer.Option(
         False,
@@ -182,43 +174,8 @@ def bench(
     max_new_tokens: int = typer.Option(96, "--max-new-tokens", help="Max generated tokens per GSM8K/reasoning item in live mode."),
     trust_remote_code: bool = typer.Option(False, "--trust-remote-code", help="Explicit opt-in for custom repo Python code."),
 ) -> None:
-    """Run UltronForge Public Benchmark Arena (ULTRON-X 3-Arch, HYPERION-GGUF v3.0, GGUF-Next Fase 5, Anti-Lobotomy, OR Live Model/API)."""
-    from ultronforge.eval.arena import (
-        benchmark_live_model,
-        run_gguf_next_benchmark,
-        run_gguf_v2_benchmark,
-        run_three_architecture_arena,
-    )
-
-    if gguf_next_arena:
-        console.print(f"[bold cyan]Running HYPERION-GGUF Fase 5 (GGUF-Next) Proof Arena (seed={seed})...[/bold cyan]")
-        rep_gn = run_gguf_next_benchmark(seed=seed, output_dir=output)
-        t1 = Table(title="1. GGML_TYPE_QTIP_2B (Zero-LUT Register Trellis) vs Stock Q2_K & Shannon Limit")
-        t1.add_column("Codec", style="cyan")
-        t1.add_column("Eff. BPW", justify="right")
-        t1.add_column("LUT Bytes", justify="right")
-        t1.add_column("Gaussian SQNR (dB)", justify="right", style="bold green")
-        for r in rep_gn["single_matrix_qtip_2b"]:
-            t1.add_row(r["method"], f"{r['effective_bpw']:.4f}", str(r["lut_bytes"]), f"{r['sqnr_db']:.2f}")
-        console.print(t1)
-
-        t2 = Table(title="2. GGML_TYPE_DELTAMOE_SVQ (32E MoE, 0 Experts Pruned -> Breaking Single-Matrix Shannon!)")
-        t2.add_column("Method", style="cyan")
-        t2.add_column("Eff. BPW", justify="right")
-        t2.add_column("Ratio", justify="right", style="magenta")
-        t2.add_column("ActOut SQNR", justify="right", style="bold green")
-        t2.add_column("vs Shannon", justify="right", style="yellow")
-        for r in rep_gn["deltamoe_svq_3d_moe"]:
-            t2.add_row(
-                r["method"],
-                f"{r['effective_bpw']:.3f}",
-                f"{r['ratio_vs_bf16']:.2f}x",
-                f"{r['act_out_sqnr_db']:.2f} dB",
-                f"{r['gain_above_shannon_db']:+.2f} dB",
-            )
-        console.print(t2)
-        console.print(f"[bold green]Complete in {rep_gn['elapsed_seconds']}s[/bold green] -> [cyan]{output / 'gguf_next_arena_report.json'}[/cyan]")
-        return
+    """Run UltronForge Benchmark Arena (HYPERION-GGUF Head-to-Head, Anti-Lobotomy Protocol, OR Live Model/API)."""
+    from ultronforge.eval.arena import benchmark_live_model, run_gguf_v2_benchmark
 
     if anti_lobotomy:
         from ultronforge.eval.anti_lobotomy import build_openai_generate_fn, run_anti_lobotomy_protocol
@@ -248,38 +205,7 @@ def bench(
         console.print(f"Saved report -> [cyan]{output / 'anti_lobotomy_report.json'}[/cyan]")
         return
 
-    if gguf_arena:
-        console.print(f"[bold cyan]Running HYPERION-GGUF v3.0 Head-to-Head Arena (seed={seed})...[/bold cyan]")
-        rep = run_gguf_v2_benchmark(seed=seed, output_dir=output)
-        rot_r = rep["rotation_report"]
-        console.print(
-            f"[green]Offline-Fusable Rotation:[/green] Kurtosis {rot_r['mean_kurtosis_before']} -> "
-            f"{rot_r['mean_kurtosis_after']} ({rot_r['outlier_kurtosis_reduction']}x smoother) | "
-            f"Exact Invariance KL={rep['rotation_invariance_kl']:.7f}"
-        )
-        tbl = Table(title="HYPERION-GGUF v3.0 vs Stock llama.cpp (100% Native Ollama Binary Blocks, 0% Runtime Overhead)")
-        tbl.add_column("Method", style="cyan", no_wrap=True)
-        tbl.add_column("Eff. BPW", justify="right")
-        tbl.add_column("Ratio", justify="right", style="magenta")
-        tbl.add_column("PPL", justify="right")
-        tbl.add_column("Logit KL ↓", justify="right", style="yellow")
-        tbl.add_column("Top-1 ↑", justify="right", style="bold green")
-        tbl.add_column("Gate 1", justify="center")
-        for r in rep["results"]:
-            tbl.add_row(
-                f"[bold]{r['method']}[/bold]" if ("ULTRON-GGUF" in r["method"] or "HYPERION" in r["method"]) else r["method"],
-                f"{r['effective_bpw']:.2f}",
-                f"{r['ratio_vs_bf16']:.2f}x",
-                f"{r['ppl']:.3f}",
-                f"{r['kl_div']:.5f}",
-                f"{r['top1_agree_pct']:.1f}%",
-                str(r.get("anti_lobotomy_tier", "-")),
-            )
-        console.print(tbl)
-        console.print(f"[bold green]Complete in {rep['elapsed_seconds']}s[/bold green] -> [cyan]{output / 'gguf_v2_arena_report.json'}[/cyan]")
-        return
-
-    if model and not arena:
+    if model and not gguf_arena:
         console.print(f"[bold cyan]Benchmarking live target:[/bold cyan] {model}")
         res = benchmark_live_model(
             model,
@@ -292,46 +218,44 @@ def bench(
         console.print(f"Saved report -> [green]{output / 'live_bench_report.json'}[/green]")
         return
 
-    console.print(f"[bold cyan]Running UltronForge v{__version__} 3-Architecture Benchmark Arena (seed={seed})...[/bold cyan]")
-    report = run_three_architecture_arena(seed=seed, output_dir=output)
-
-    arch_titles = {
-        "dense_swiglu": "1. Frontier Dense Transformer (SwiGLU)",
-        "moe_2d_separated": "2. 2D Separated-Expert MoE (16E top-2)",
-        "moe_3d_fused_ple": "3. 3D Fused MoE + PLE N-Gram Hybrid (32E top-4)",
-    }
-    for key, title in arch_titles.items():
-        tbl = Table(title=title)
-        tbl.add_column("Method", style="cyan", no_wrap=True)
-        tbl.add_column("Eff. BPW", justify="right")
-        tbl.add_column("Ratio", justify="right", style="magenta")
-        tbl.add_column("PPL", justify="right")
-        tbl.add_column("Logit KL ↓", justify="right", style="yellow")
-        tbl.add_column("Top-1 ↑", justify="right", style="bold green")
-        tbl.add_column("Pareto", justify="center")
-        for r in report["architectures"][key]:
-            tbl.add_row(
-                f"[bold]{r['method']}[/bold]" if r["method"].startswith("ULTRON_X") else r["method"],
-                f"{r['effective_bpw']:.2f}",
-                f"{r['ratio_vs_bf16']:.2f}x",
-                f"{r['ppl']:.2f}",
-                f"{r['kl_div']:.5f}",
-                f"{r['top1_agree_pct']:.1f}%",
-                "[bold green]YES[/bold green]" if r.get("is_pareto") else "[dim]-[/dim]",
-            )
-        console.print(tbl)
-
+    console.print(f"[bold cyan]Running HYPERION-GGUF v{__version__} Head-to-Head Arena (seed={seed})...[/bold cyan]")
+    rep = run_gguf_v2_benchmark(seed=seed, output_dir=output)
+    rot_r = rep["rotation_report"]
     console.print(
-        f"[bold green]Arena Complete in {report['elapsed_seconds']}s![/bold green]\n"
-        f"  JSON     -> [cyan]{output / 'arena_report.json'}[/cyan]\n"
-        f"  Markdown -> [cyan]{output / 'arena_report.md'}[/cyan]\n"
-        f"  SVG Chart-> [cyan]{output / 'arena_pareto.svg'}[/cyan]"
+        f"[green]Offline-Fusable Rotation:[/green] Kurtosis {rot_r['mean_kurtosis_before']} -> "
+        f"{rot_r['mean_kurtosis_after']} ({rot_r['outlier_kurtosis_reduction']}x smoother) | "
+        f"Exact Invariance KL={rep['rotation_invariance_kl']:.7f}"
+    )
+    tbl = Table(title="HYPERION-GGUF vs Stock llama.cpp (100% Native Ollama Binary Blocks, 0% Runtime Overhead)")
+    tbl.add_column("Method", style="cyan", no_wrap=True)
+    tbl.add_column("Eff. BPW", justify="right")
+    tbl.add_column("Ratio", justify="right", style="magenta")
+    tbl.add_column("PPL", justify="right")
+    tbl.add_column("Logit KL ↓", justify="right", style="yellow")
+    tbl.add_column("Top-1 ↑", justify="right", style="bold green")
+    tbl.add_column("Gate 1", justify="center")
+    for r in rep["results"]:
+        tbl.add_row(
+            f"[bold]{r['method']}[/bold]" if ("ULTRON-GGUF" in r["method"] or "HYPERION" in r["method"]) else r["method"],
+            f"{r['effective_bpw']:.2f}",
+            f"{r['ratio_vs_bf16']:.2f}x",
+            f"{r['ppl']:.3f}",
+            f"{r['kl_div']:.5f}",
+            f"{r['top1_agree_pct']:.1f}%",
+            str(r.get("anti_lobotomy_tier", "-")),
+        )
+    console.print(tbl)
+    console.print(
+        f"[bold green]Complete in {rep['elapsed_seconds']}s![/bold green]\n"
+        f"  JSON     -> [cyan]{output / 'gguf_v2_arena_report.json'}[/cyan]\n"
+        f"  Markdown -> [cyan]{output / 'gguf_v2_arena_report.md'}[/cyan]\n"
+        f"  SVG Chart-> [cyan]{output / 'gguf_v2_arena_pareto.svg'}[/cyan]"
     )
 
 
 @app.command("eval-hf")
 def eval_hf(
-    model_repo: str = typer.Argument(..., help="Hugging Face Repo URL/ID or local GGUF/ULTRON-X path."),
+    model_repo: str = typer.Argument(..., help="Hugging Face Repo URL/ID or local GGUF / safetensors path."),
     profile: str = typer.Option("standard", "--profile", "-p", help="Benchmark profile: 'quick' (~3m), 'standard' (~20m), or 'full' (leaderboard)."),
     suites: Optional[str] = typer.Option(None, "--suites", help="Comma-separated suite subset (default: all 9 frontier suites)."),
     api_url: Optional[str] = typer.Option(None, "--api-url", help="Optional existing OpenAI API base URL (skips local server launch)."),
@@ -345,7 +269,7 @@ def eval_hf(
     offline_fixtures: bool = typer.Option(False, "--offline-fixtures", help="Use deterministic built-in smoke fixtures (zero dataset download)."),
     trust_remote_code: bool = typer.Option(False, "--trust-remote-code", help="Explicit opt-in for custom repo Python code."),
 ) -> None:
-    """Benchmark any published HF Repo (GGUF / ULTRON-X / HF) across 9 frontier suites & auto-publish results to HF README.md."""
+    """Benchmark any published HF Repo (GGUF / Safetensors) across 9 frontier suites & auto-publish results to HF README.md."""
     from ultronforge.eval.hf_evaluator import evaluate_hf_repo
 
     suite_list = [s.strip() for s in suites.split(",") if s.strip()] if suites else None
@@ -394,36 +318,56 @@ def eval_hf(
 
 @app.command()
 def verify(
-    original_dir: Path = typer.Argument(..., exists=True, help="Original full-precision checkpoint directory."),
-    compressed_dir: Path = typer.Argument(..., exists=True, help="ULTRON-X compressed checkpoint directory."),
-    max_tensors: int = typer.Option(12, "--max-tensors", help="Max tensors audited per codec type (0 = all)."),
+    gguf_path: Path = typer.Argument(..., exists=True, help="Path to a .gguf artifact to audit."),
 ) -> None:
-    """Audit real numerical & activation-output fidelity between an original and ULTRON-X compressed checkpoint."""
-    from ultronforge.compress.ultron_x_verify import verify_ultron_x_checkpoint
+    """Verify GGUF binary header integrity, tensor bounds, and per-type quantization histogram."""
+    import math
+    import struct
+    from ultronforge.compress.gguf_obc import GGML_ID_TO_NAME, inspect_gguf_tensors
+    from ultronforge.core.storage import verify_gguf_file
 
-    rep = verify_ultron_x_checkpoint(original_dir, compressed_dir, max_tensors_per_codec=max_tensors)
-    console.print_json(json.dumps(rep, indent=2))
+    if not verify_gguf_file(gguf_path, min_bytes=64):
+        console.print(f"[bold red]GGUF Verification FAILED:[/bold red] Invalid GGUF magic or truncated file: {gguf_path}")
+        raise typer.Exit(code=1)
+
+    with gguf_path.open("rb") as fh:
+        fh.seek(4)
+        gguf_ver = struct.unpack("<I", fh.read(4))[0]
+    data_start, entries = inspect_gguf_tensors(gguf_path)
+    file_sz = gguf_path.stat().st_size
+    hist: Counter[str] = Counter()
+    total_elems = 0
+    for ent in entries.values():
+        qname = GGML_ID_TO_NAME.get(ent.ggml_type, f"TYPE_{ent.ggml_type}")
+        hist[qname] += 1
+        total_elems += int(math.prod(ent.dims)) if ent.dims else 0
+
+    report = {
+        "file": str(gguf_path),
+        "valid": True,
+        "gguf_version": int(gguf_ver),
+        "data_offset_bytes": int(data_start),
+        "size_gb": round(file_sz / (1024.0**3), 3),
+        "tensor_count": len(entries),
+        "total_elements": total_elems,
+        "avg_bpw": round((file_sz * 8.0) / max(total_elems, 1), 3),
+        "quant_histogram": dict(hist.most_common()),
+    }
+    console.print_json(json.dumps(report, indent=2))
 
 
 @app.command()
 def serve(
-    model: str = typer.Argument(..., help="Local ULTRON-X folder, .gguf file, or Hugging Face Repo ID."),
+    model: str = typer.Argument(..., help="Local .gguf file, safetensors directory, or Hugging Face Repo ID."),
     host: str = typer.Option("0.0.0.0", help="Server bind host."),
     port: int = typer.Option(8000, help="Server bind port."),
     tunnel: bool = typer.Option(False, "--tunnel", help="Expose an instant public HTTPS URL via Cloudflare Quick Tunnel."),
     api_key: Optional[str] = typer.Option(None, "--api-key", help="Optional Bearer API key protecting ALL OpenAI & Ollama endpoints."),
     ctx_size: int = typer.Option(8192, "--ctx-size", min=512, help="Per-slot context window for GGUF llama-server."),
     parallel: int = typer.Option(4, "--parallel", min=1, max=32, help="Concurrent request slots for GGUF llama-server."),
-    expert_cache_fraction: float = typer.Option(
-        1.0,
-        "--expert-cache-fraction",
-        min=0.05,
-        max=1.0,
-        help="Fraction of ULTRON-X MoE expert cores kept in GPU VRAM LRU cache (e.g. 0.30 for 200B-600B+ models).",
-    ),
     trust_remote_code: bool = typer.Option(False, "--trust-remote-code", help="Explicit opt-in for custom repo Python code."),
 ) -> None:
-    """Serve any ULTRON-X, GGUF, or Hugging Face model via OpenAI & Ollama-compatible API (+ optional public HTTPS tunnel)."""
+    """Serve any GGUF or Hugging Face model via OpenAI & Ollama-compatible API (+ optional public HTTPS tunnel)."""
     from ultronforge.serve.server import serve_model
 
     serve_model(
@@ -434,7 +378,6 @@ def serve(
         api_key=api_key,
         ctx_size=ctx_size,
         parallel=parallel,
-        expert_cache_fraction=expert_cache_fraction,
         trust_remote_code=trust_remote_code,
     )
 
@@ -444,12 +387,12 @@ def studio(
     host: str = typer.Option("127.0.0.1", help="Bind host (localhost recommended for IDE file access)."),
     port: int = typer.Option(8765, help="Bind port."),
 ) -> None:
-    """Launch the UltronForge Full Code-Centric IDE Workbench."""
+    """Launch the UltronForge Studio Workbench."""
     import uvicorn
 
     console.print(
         Panel.fit(
-            f"[bold cyan]UltronForge IDE Workbench[/bold cyan] running at [bold green]http://{host}:{port}[/bold green]\n"
+            f"[bold cyan]UltronForge Studio v{__version__}[/bold cyan] running at [bold green]http://{host}:{port}[/bold green]\n"
             "Press Ctrl+C to stop.",
             title="UltronForge",
         )

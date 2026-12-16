@@ -297,8 +297,6 @@ def generate_hf_model_card(
     library_name = "gguf" if is_gguf else "transformers"
 
     tags = ["ultronforge", "compressed", "high-fidelity"]
-    if target_fmt.startswith("ULTRON_X_"):
-        tags.extend(["ultron-x", "svq-codec"])
     if target_fmt == "ULTRON_GGUF_DYNAMIC":
         tags.extend(["hyperion-gguf", "ultron-gguf-v2", "ollama"])
     if is_gguf:
@@ -323,13 +321,7 @@ def generate_hf_model_card(
     ratio_tag = f" ({measured_ratio}x smaller)" if measured_ratio else ""
 
     art_rows = []
-    if target_fmt.startswith("ULTRON_X_"):
-        sz = measured_gb if measured_gb is not None else est.artifact_sizes_gb.get(target_fmt, 0.0)
-        prefix = "" if measured_gb is not None else "~"
-        art_rows.append(
-            f"| `./` (Repo Root + `ultron_x_loader.py`) | **ULTRON-X SVQ Codec (`{target_fmt}`)** | {prefix}{sz:.2f} GB{ratio_tag} | On-the-Fly Low-VRAM `ultron_x_loader.py` / `ultronforge serve` |"
-        )
-    elif qcfg.export_full_safetensors:
+    if qcfg.export_full_safetensors:
         sz = measured_gb if measured_gb is not None else est.full_artifact_gb
         prefix = "" if measured_gb is not None else "~"
         art_rows.append(
@@ -390,32 +382,7 @@ def generate_hf_model_card(
             + "\n"
         )
 
-    if target_fmt.startswith("ULTRON_X_"):
-        usage_block = f"""## Download & Usage (ULTRON-X Codec)
-
-### 1. Download from Hugging Face
-```bash
-pip install -U huggingface_hub safetensors torch transformers
-huggingface-cli download {hub_repo} --local-dir ./{recipe.name}
-```
-
-### 2. Load & Run in Python (Auto-Bundled `ultron_x_loader.py`)
-```python
-import sys
-sys.path.insert(0, "./{recipe.name}")
-from ultron_x_loader import load_ultron_x_model
-
-model, tokenizer = load_ultron_x_model("./{recipe.name}")
-inputs = tokenizer("Hello! Explain quantum computing simply:", return_tensors="pt").to(model.device)
-out = model.generate(**inputs, max_new_tokens=128)
-print(tokenizer.decode(out[0], skip_special_tokens=True))
-```
-
-### 3. One-Command OpenAI & Ollama-Compatible API Server + Public HTTPS Tunnel
-```bash
-ultronforge serve {hub_repo} --port 8000 --tunnel
-```"""
-    elif is_gguf:
+    if is_gguf:
         gg_tag = qcfg.gguf_quants[0].upper()
         v2_notes = ""
         if actual_artifact:

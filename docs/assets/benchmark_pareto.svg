@@ -1,146 +1,102 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 396" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 400" fill="none">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1140" y2="396" gradientUnits="userSpaceOnUse">
+    <linearGradient id="bg" x1="0" y1="0" x2="1140" y2="400" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFFFFF"/>
       <stop offset="100%" stop-color="#FAFAFA"/>
     </linearGradient>
   </defs>
-  <rect x="1.5" y="1.5" width="1137" height="393" rx="18" fill="url(#bg)" stroke="#0A0A0A" stroke-width="1.5"/>
-  <text x="28" y="34" font-family="Inter, Segoe UI, sans-serif" font-size="18" font-weight="900" letter-spacing="-0.4" fill="#0A0A0A">ULTRONFORGE v1.1.0 — 3-ARCHITECTURE PARETO BENCHMARK ARENA</text>
-  <text x="28" y="54" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5" fill="#52525B">Measured PyTorch Next-Token Top-1 Agreement (% ↑) vs Effective Bits-Per-Weight (BPW ↓) · Smaller &amp; Higher = Better</text>
-  <rect x="28" y="72" width="344" height="258" rx="12" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.2"/>
-  <text x="42" y="96" font-family="Inter, Segoe UI, sans-serif" font-size="13" font-weight="800" fill="#0A0A0A">Dense Transformer (SwiGLU)</text>
-  <line x1="72" y1="290.0" x2="354" y2="290.0" stroke="#E4E4E7" stroke-dasharray="3 3"/>
-  <text x="66" y="293.5" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">0%</text>
-  <line x1="72" y1="246.0" x2="354" y2="246.0" stroke="#E4E4E7" stroke-dasharray="3 3"/>
-  <text x="66" y="249.5" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">25%</text>
-  <line x1="72" y1="202.0" x2="354" y2="202.0" stroke="#E4E4E7" stroke-dasharray="3 3"/>
-  <text x="66" y="205.5" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">50%</text>
-  <line x1="72" y1="158.0" x2="354" y2="158.0" stroke="#E4E4E7" stroke-dasharray="3 3"/>
-  <text x="66" y="161.5" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">75%</text>
-  <line x1="72" y1="114.0" x2="354" y2="114.0" stroke="#E4E4E7" stroke-dasharray="3 3"/>
-  <text x="66" y="117.5" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">100%</text>
-  <line x1="72.0" y1="114" x2="72.0" y2="290" stroke="#F4F4F5"/>
-  <text x="72.0" y="305" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">0b</text>
-  <line x1="140.4" y1="114" x2="140.4" y2="290" stroke="#F4F4F5"/>
-  <text x="140.4" y="305" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">4b</text>
-  <line x1="208.7" y1="114" x2="208.7" y2="290" stroke="#F4F4F5"/>
-  <text x="208.7" y="305" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">8b</text>
-  <line x1="277.1" y1="114" x2="277.1" y2="290" stroke="#F4F4F5"/>
-  <text x="277.1" y="305" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">12b</text>
-  <line x1="345.5" y1="114" x2="345.5" y2="290" stroke="#F4F4F5"/>
-  <text x="345.5" y="305" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">16b</text>
-  <line x1="72" y1="290" x2="354" y2="290" stroke="#0A0A0A" stroke-width="1"/>
-  <line x1="72" y1="114" x2="72" y2="290" stroke="#0A0A0A" stroke-width="1"/>
-  <text x="213.0" y="322" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#52525B">Effective BPW (lower = smaller)</text>
-  <polyline points="128.6,128.2 130.7,132.0 170.5,114.0" fill="none" stroke="#0A0A0A" stroke-width="2.2"/>
-  <circle cx="345.5" cy="114.0" r="4.2" fill="#FFFFFF" stroke="#71717A" stroke-width="1.8"/>
-  <text x="338.5" y="127.0" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600" fill="#71717A">BF16</text>
-  <circle cx="213.0" cy="115.9" r="4.2" fill="#FFFFFF" stroke="#52525B" stroke-width="1.8"/>
-  <text x="220.0" y="128.9" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600" fill="#52525B">FP8</text>
-  <circle cx="148.9" cy="132.9" r="4.2" fill="#FFFFFF" stroke="#52525B" stroke-width="1.8"/>
-  <text x="155.9" y="146.9" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600" fill="#52525B">INT4</text>
-  <path d="M110.7 212.2 L118.7 220.2 M118.7 212.2 L110.7 220.2" stroke="#B91C1C" stroke-width="2" stroke-linecap="round"/>
-  <text x="121.7" y="229.2" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600" fill="#B91C1C">INT2</text>
-  <circle cx="170.5" cy="114.0" r="8.5" fill="#0A0A0A" fill-opacity="0.09"/>
-  <circle cx="170.5" cy="114.0" r="5.2" fill="#0A0A0A" stroke="#FFFFFF" stroke-width="1.5"/>
-  <text x="177.5" y="128.0" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="800" fill="#0A0A0A">UX-Ultra</text>
-  <circle cx="130.7" cy="132.0" r="8.5" fill="#0A0A0A" fill-opacity="0.09"/>
-  <circle cx="130.7" cy="132.0" r="5.2" fill="#0A0A0A" stroke="#FFFFFF" stroke-width="1.5"/>
-  <text x="137.7" y="146.0" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="800" fill="#18181B">UX-Ext</text>
-  <circle cx="128.6" cy="128.2" r="8.5" fill="#0A0A0A" fill-opacity="0.09"/>
-  <circle cx="128.6" cy="128.2" r="5.2" fill="#0A0A0A" stroke="#FFFFFF" stroke-width="1.5"/>
-  <text x="120.6" y="121.2" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9" font-weight="800" fill="#0A0A0A">UX-Hyper</text>
-  <rect x="396" y="72" width="344" height="258" rx="12" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.2"/>
-  <text x="410" y="96" font-family="Inter, Segoe UI, sans-serif" font-size="13" font-weight="800" fill="#0A0A0A">2D Separated-Expert MoE</text>
-  <line x1="440" y1="290.0" x2="722" y2="290.0" stroke="#E4E4E7" stroke-dasharray="3 3"/>
-  <text x="434" y="293.5" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">0%</text>
-  <line x1="440" y1="246.0" x2="722" y2="246.0" stroke="#E4E4E7" stroke-dasharray="3 3"/>
-  <text x="434" y="249.5" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">25%</text>
-  <line x1="440" y1="202.0" x2="722" y2="202.0" stroke="#E4E4E7" stroke-dasharray="3 3"/>
-  <text x="434" y="205.5" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">50%</text>
-  <line x1="440" y1="158.0" x2="722" y2="158.0" stroke="#E4E4E7" stroke-dasharray="3 3"/>
-  <text x="434" y="161.5" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">75%</text>
-  <line x1="440" y1="114.0" x2="722" y2="114.0" stroke="#E4E4E7" stroke-dasharray="3 3"/>
-  <text x="434" y="117.5" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">100%</text>
-  <line x1="440.0" y1="114" x2="440.0" y2="290" stroke="#F4F4F5"/>
-  <text x="440.0" y="305" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">0b</text>
-  <line x1="508.4" y1="114" x2="508.4" y2="290" stroke="#F4F4F5"/>
-  <text x="508.4" y="305" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">4b</text>
-  <line x1="576.7" y1="114" x2="576.7" y2="290" stroke="#F4F4F5"/>
-  <text x="576.7" y="305" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">8b</text>
-  <line x1="645.1" y1="114" x2="645.1" y2="290" stroke="#F4F4F5"/>
-  <text x="645.1" y="305" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">12b</text>
-  <line x1="713.5" y1="114" x2="713.5" y2="290" stroke="#F4F4F5"/>
-  <text x="713.5" y="305" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">16b</text>
-  <line x1="440" y1="290" x2="722" y2="290" stroke="#0A0A0A" stroke-width="1"/>
-  <line x1="440" y1="114" x2="440" y2="290" stroke="#0A0A0A" stroke-width="1"/>
-  <text x="581.0" y="322" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#52525B">Effective BPW (lower = smaller)</text>
-  <polyline points="475.0,130.6 508.2,120.4 546.5,122.9" fill="none" stroke="#0A0A0A" stroke-width="2.2"/>
-  <circle cx="713.5" cy="114.0" r="4.2" fill="#FFFFFF" stroke="#71717A" stroke-width="1.8"/>
-  <text x="706.5" y="127.0" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600" fill="#71717A">BF16</text>
-  <circle cx="581.0" cy="115.3" r="4.2" fill="#FFFFFF" stroke="#52525B" stroke-width="1.8"/>
-  <text x="588.0" y="128.3" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600" fill="#52525B">FP8</text>
-  <circle cx="516.9" cy="131.8" r="4.2" fill="#FFFFFF" stroke="#52525B" stroke-width="1.8"/>
-  <text x="523.9" y="145.8" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600" fill="#52525B">INT4</text>
-  <path d="M478.7 222.2 L486.7 230.2 M486.7 222.2 L478.7 230.2" stroke="#B91C1C" stroke-width="2" stroke-linecap="round"/>
-  <text x="489.7" y="239.2" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600" fill="#B91C1C">INT2</text>
-  <circle cx="546.5" cy="122.9" r="8.5" fill="#0A0A0A" fill-opacity="0.09"/>
-  <circle cx="546.5" cy="122.9" r="5.2" fill="#0A0A0A" stroke="#FFFFFF" stroke-width="1.5"/>
-  <text x="553.5" y="136.9" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="800" fill="#0A0A0A">UX-Ultra</text>
-  <circle cx="508.2" cy="120.4" r="8.5" fill="#0A0A0A" fill-opacity="0.09"/>
-  <circle cx="508.2" cy="120.4" r="5.2" fill="#0A0A0A" stroke="#FFFFFF" stroke-width="1.5"/>
-  <text x="515.2" y="134.4" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="800" fill="#18181B">UX-Ext</text>
-  <circle cx="475.0" cy="130.6" r="8.5" fill="#0A0A0A" fill-opacity="0.09"/>
-  <circle cx="475.0" cy="130.6" r="5.2" fill="#0A0A0A" stroke="#FFFFFF" stroke-width="1.5"/>
-  <text x="483.0" y="122.6" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="800" fill="#0A0A0A">UX-Hyper</text>
-  <rect x="764" y="72" width="344" height="258" rx="12" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.2"/>
-  <text x="778" y="96" font-family="Inter, Segoe UI, sans-serif" font-size="13" font-weight="800" fill="#0A0A0A">3D Fused MoE + PLE N-Gram</text>
-  <line x1="808" y1="290.0" x2="1090" y2="290.0" stroke="#E4E4E7" stroke-dasharray="3 3"/>
-  <text x="802" y="293.5" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">0%</text>
-  <line x1="808" y1="246.0" x2="1090" y2="246.0" stroke="#E4E4E7" stroke-dasharray="3 3"/>
-  <text x="802" y="249.5" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">25%</text>
-  <line x1="808" y1="202.0" x2="1090" y2="202.0" stroke="#E4E4E7" stroke-dasharray="3 3"/>
-  <text x="802" y="205.5" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">50%</text>
-  <line x1="808" y1="158.0" x2="1090" y2="158.0" stroke="#E4E4E7" stroke-dasharray="3 3"/>
-  <text x="802" y="161.5" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">75%</text>
-  <line x1="808" y1="114.0" x2="1090" y2="114.0" stroke="#E4E4E7" stroke-dasharray="3 3"/>
-  <text x="802" y="117.5" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">100%</text>
-  <line x1="808.0" y1="114" x2="808.0" y2="290" stroke="#F4F4F5"/>
-  <text x="808.0" y="305" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">0b</text>
-  <line x1="876.4" y1="114" x2="876.4" y2="290" stroke="#F4F4F5"/>
-  <text x="876.4" y="305" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">4b</text>
-  <line x1="944.7" y1="114" x2="944.7" y2="290" stroke="#F4F4F5"/>
-  <text x="944.7" y="305" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">8b</text>
-  <line x1="1013.1" y1="114" x2="1013.1" y2="290" stroke="#F4F4F5"/>
-  <text x="1013.1" y="305" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">12b</text>
-  <line x1="1081.5" y1="114" x2="1081.5" y2="290" stroke="#F4F4F5"/>
-  <text x="1081.5" y="305" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">16b</text>
-  <line x1="808" y1="290" x2="1090" y2="290" stroke="#0A0A0A" stroke-width="1"/>
-  <line x1="808" y1="114" x2="808" y2="290" stroke="#0A0A0A" stroke-width="1"/>
-  <text x="949.0" y="322" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#52525B">Effective BPW (lower = smaller)</text>
-  <polyline points="833.6,189.2 866.3,152.3 895.4,135.7" fill="none" stroke="#0A0A0A" stroke-width="2.2"/>
-  <circle cx="1081.5" cy="114.0" r="4.2" fill="#FFFFFF" stroke="#71717A" stroke-width="1.8"/>
-  <text x="1074.5" y="127.0" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600" fill="#71717A">BF16</text>
-  <circle cx="949.0" cy="115.3" r="4.2" fill="#FFFFFF" stroke="#52525B" stroke-width="1.8"/>
-  <text x="956.0" y="128.3" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600" fill="#52525B">FP8</text>
-  <circle cx="884.9" cy="145.9" r="4.2" fill="#FFFFFF" stroke="#52525B" stroke-width="1.8"/>
-  <text x="891.9" y="159.9" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600" fill="#52525B">INT4</text>
-  <path d="M846.7 190.3 L854.7 198.3 M854.7 190.3 L846.7 198.3" stroke="#B91C1C" stroke-width="2" stroke-linecap="round"/>
-  <text x="857.7" y="207.3" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600" fill="#B91C1C">INT2</text>
-  <circle cx="895.4" cy="135.7" r="8.5" fill="#0A0A0A" fill-opacity="0.09"/>
-  <circle cx="895.4" cy="135.7" r="5.2" fill="#0A0A0A" stroke="#FFFFFF" stroke-width="1.5"/>
-  <text x="902.4" y="127.7" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="800" fill="#0A0A0A">UX-Ultra</text>
-  <circle cx="866.3" cy="152.3" r="8.5" fill="#0A0A0A" fill-opacity="0.09"/>
-  <circle cx="866.3" cy="152.3" r="5.2" fill="#0A0A0A" stroke="#FFFFFF" stroke-width="1.5"/>
-  <text x="873.3" y="166.3" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="800" fill="#18181B">UX-Ext</text>
-  <circle cx="833.6" cy="189.2" r="8.5" fill="#0A0A0A" fill-opacity="0.09"/>
-  <circle cx="833.6" cy="189.2" r="5.2" fill="#0A0A0A" stroke="#FFFFFF" stroke-width="1.5"/>
-  <text x="841.6" y="181.2" text-anchor="start" font-family="JetBrains Mono, monospace" font-size="9" font-weight="800" fill="#0A0A0A">UX-Hyper</text>
-  <circle cx="34" cy="366" r="5" fill="#0A0A0A"/>
-  <text x="45" y="370" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#0A0A0A">ULTRON-X v4.0 Frontier (Hyper / Ext / Ultra)</text>
-  <circle cx="388" cy="366" r="4.2" fill="#FFFFFF" stroke="#52525B" stroke-width="1.8"/>
-  <text x="399" y="370" font-family="JetBrains Mono, monospace" font-size="11" fill="#52525B">Baselines (BF16 / FP8 / INT4_RTN)</text>
-  <path d="M674 362 L682 370 M682 362 L674 370" stroke="#B91C1C" stroke-width="2" stroke-linecap="round"/>
-  <text x="690" y="370" font-family="JetBrains Mono, monospace" font-size="11" fill="#B91C1C">INT2_RTN (2-bit Collapse)</text>
+
+  <rect x="1.5" y="1.5" width="1137" height="397" rx="18" fill="url(#bg)" stroke="#0A0A0A" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="30" y="36" font-family="Inter, Segoe UI, sans-serif" font-size="18" font-weight="900" letter-spacing="-0.3" fill="#0A0A0A">ULTRONFORGE v5.0 — HYPERION-GGUF vs STOCK LLAMA.CPP (NATIVE OLLAMA BLOCKS)</text>
+  <text x="30" y="56" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5" fill="#52525B">Reproducible Live PyTorch Proof (ultronforge bench --gguf-arena --seed 42) · Identical File Bytes · 0% Runtime Overhead</text>
+
+  <!-- LEFT PANEL: Pareto Frontier (Top-1 Agreement vs Effective BPW) -->
+  <rect x="28" y="74" width="530" height="270" rx="12" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.2"/>
+  <text x="46" y="100" font-family="Inter, Segoe UI, sans-serif" font-size="13.5" font-weight="800" fill="#0A0A0A">1. Pareto Frontier: Next-Token Top-1 Agreement (% ↑) vs Native BPW (↓)</text>
+
+  <!-- Y Grid (50%..100%) -->
+  <g font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">
+    <line x1="84" y1="120" x2="534" y2="120" stroke="#E4E4E7" stroke-dasharray="3 3"/><text x="76" y="123.5" text-anchor="end">100%</text>
+    <line x1="84" y1="164" x2="534" y2="164" stroke="#E4E4E7" stroke-dasharray="3 3"/><text x="76" y="167.5" text-anchor="end">88%</text>
+    <line x1="84" y1="208" x2="534" y2="208" stroke="#E4E4E7" stroke-dasharray="3 3"/><text x="76" y="211.5" text-anchor="end">75%</text>
+    <line x1="84" y1="252" x2="534" y2="252" stroke="#E4E4E7" stroke-dasharray="3 3"/><text x="76" y="255.5" text-anchor="end">63%</text>
+    <line x1="84" y1="296" x2="534" y2="296" stroke="#E4E4E7" stroke-dasharray="3 3"/><text x="76" y="299.5" text-anchor="end">50%</text>
+  </g>
+
+  <!-- X Grid (2.2..4.8 bpw) -->
+  <g font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">
+    <line x1="157" y1="120" x2="157" y2="296" stroke="#F4F4F5"/><text x="157" y="313" text-anchor="middle">2.6b (Q2_K)</text>
+    <line x1="266" y1="120" x2="266" y2="296" stroke="#F4F4F5"/><text x="266" y="313" text-anchor="middle">3.25b (Dyn)</text>
+    <line x1="439" y1="120" x2="439" y2="296" stroke="#F4F4F5"/><text x="439" y="313" text-anchor="middle">4.25b</text>
+    <line x1="482" y1="120" x2="482" y2="296" stroke="#F4F4F5"/><text x="482" y="313" text-anchor="middle">4.5b</text>
+  </g>
+  <line x1="84" y1="296" x2="534" y2="296" stroke="#0A0A0A" stroke-width="1.2"/>
+  <line x1="84" y1="120" x2="84" y2="296" stroke="#0A0A0A" stroke-width="1.2"/>
+  <text x="309" y="334" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#52525B">Effective Native GGUF Bits-Per-Weight (lower = smaller)</text>
+
+  <!-- Stock curve (dashed red) -->
+  <polyline points="157,255.2 439,201.7 482,153.1" fill="none" stroke="#B91C1C" stroke-width="1.8" stroke-dasharray="5 4"/>
+  <!-- HYPERION curve (solid obsidian black) -->
+  <polyline points="157,148.2 266,132.7 439,130.2 482,135.1" fill="none" stroke="#0A0A0A" stroke-width="2.4"/>
+
+  <!-- Stock Points -->
+  <circle cx="157" cy="255.2" r="4.5" fill="#FFFFFF" stroke="#B91C1C" stroke-width="2"/>
+  <text x="166" y="259" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#B91C1C">Stock Q2_K (61.6%)</text>
+
+  <circle cx="439" cy="201.7" r="4.5" fill="#FFFFFF" stroke="#B91C1C" stroke-width="2"/>
+  <text x="430" y="218" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#B91C1C">Stock IQ4_XS (76.8%)</text>
+
+  <circle cx="482" cy="153.1" r="4.5" fill="#FFFFFF" stroke="#B91C1C" stroke-width="2"/>
+  <text x="473" y="168" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#52525B">Stock Q4_K (90.6%)</text>
+
+  <!-- HYPERION Points -->
+  <circle cx="157" cy="148.2" r="9" fill="#0A0A0A" fill-opacity="0.09"/>
+  <circle cx="157" cy="148.2" r="5.2" fill="#0A0A0A" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="166" y="146" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="800" fill="#0A0A0A">HYPERION Q2_K+JSD (92.0%)</text>
+
+  <circle cx="266" cy="132.7" r="9" fill="#0A0A0A" fill-opacity="0.09"/>
+  <circle cx="266" cy="132.7" r="5.2" fill="#0A0A0A" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="275" y="129" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="800" fill="#0A0A0A">Dynamic+JSD (96.4%)</text>
+
+  <circle cx="439" cy="130.2" r="9" fill="#0A0A0A" fill-opacity="0.09"/>
+  <circle cx="439" cy="130.2" r="5.2" fill="#0A0A0A" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="439" y="116" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9" font-weight="800" fill="#0A0A0A">IQ4_XS (97.1%)</text>
+
+  <circle cx="482" cy="135.1" r="8" fill="#0A0A0A" fill-opacity="0.09"/>
+  <circle cx="482" cy="135.1" r="4.8" fill="#0A0A0A" stroke="#FFFFFF" stroke-width="1.5"/>
+
+  <!-- RIGHT PANEL: Logit KL-Divergence Comparison (Lower = Closer to BF16) -->
+  <rect x="582" y="74" width="530" height="270" rx="12" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.2"/>
+  <text x="600" y="100" font-family="Inter, Segoe UI, sans-serif" font-size="13.5" font-weight="800" fill="#0A0A0A">2. Logit KL-Divergence vs BF16 (Lower = Better · Same File Bytes)</text>
+
+  <!-- Row 1: Q2_K -->
+  <text x="600" y="132" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700" fill="#0A0A0A">Q2_K (2.62 bpw · 6.10x)</text>
+  <rect x="600" y="140" width="380" height="14" rx="4" fill="#FEE2E2" stroke="#FCA5A5"/>
+  <text x="988" y="151" font-family="JetBrains Mono, monospace" font-size="10" fill="#B91C1C">Stock: 0.1745</text>
+  <rect x="600" y="158" width="40" height="14" rx="4" fill="#0A0A0A"/>
+  <text x="648" y="169" font-family="JetBrains Mono, monospace" font-size="10" font-weight="800" fill="#0A0A0A">HYPERION Q2_K+JSD: 0.0184 (9.50x lower)</text>
+
+  <!-- Row 2: IQ4_XS -->
+  <text x="600" y="198" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700" fill="#0A0A0A">IQ4_XS (4.25 bpw · 3.76x)</text>
+  <rect x="600" y="206" width="233" height="14" rx="4" fill="#FEE2E2" stroke="#FCA5A5"/>
+  <text x="841" y="217" font-family="JetBrains Mono, monospace" font-size="10" fill="#B91C1C">Stock: 0.1069</text>
+  <rect x="600" y="224" width="10" height="14" rx="3" fill="#0A0A0A"/>
+  <text x="618" y="235" font-family="JetBrains Mono, monospace" font-size="10" font-weight="800" fill="#0A0A0A">HYPERION IQ4_XS: 0.0046 (23.23x lower)</text>
+
+  <!-- Row 3: Dynamic 3.25b vs Stock Q4_K 4.50b -->
+  <text x="600" y="264" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700" fill="#0A0A0A">Dynamic Knapsack (3.25b) vs Stock Q4_K (4.50b)</text>
+  <rect x="600" y="272" width="110" height="14" rx="4" fill="#E4E4E7" stroke="#A1A1AA"/>
+  <text x="718" y="283" font-family="JetBrains Mono, monospace" font-size="10" fill="#52525B">Stock Q4_K (4.50b): 0.0158</text>
+  <rect x="600" y="290" width="28" height="14" rx="3" fill="#0A0A0A"/>
+  <text x="636" y="301" font-family="JetBrains Mono, monospace" font-size="10" font-weight="800" fill="#0A0A0A">HYPERION Dynamic (3.25b): 0.0041 (3.83x lower &amp; 28% smaller!)</text>
+
+  <text x="600" y="332" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">Offline Orthogonal Rotation: Outlier Kurtosis 247.8 -&gt; 5.16 (48.1x smoother) · Invariance KL = 0.0000000</text>
+
+  <!-- Bottom Legend Bar -->
+  <circle cx="38" cy="372" r="5" fill="#0A0A0A"/>
+  <text x="50" y="376" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#0A0A0A">HYPERION-GGUF v5.0 (AGD + KL-Knapsack + BRECQ/DCD + On-Policy JSD)</text>
+  <circle cx="536" cy="372" r="4.5" fill="#FFFFFF" stroke="#B91C1C" stroke-width="2"/>
+  <text x="548" y="376" font-family="JetBrains Mono, monospace" font-size="11" fill="#52525B">Stock Greedy llama.cpp (Identical Native ggml Block Type)</text>
 </svg>

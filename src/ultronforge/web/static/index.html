@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>UltronForge Studio v4.0 — Enterprise LLM Compression &amp; Benchmark Platform</title>
+  <title>UltronForge Studio v5.0 — HYPERION-GGUF Compression &amp; Benchmark Platform</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -18,7 +18,7 @@
       <img src="/static/logo.svg" alt="UltronForge Logo" />
       <div>
         <div class="brand-title">UltronForge</div>
-        <div class="brand-sub">Studio <span class="ver-pill" id="verPill">v4.0.0</span></div>
+        <div class="brand-sub">Studio <span class="ver-pill" id="verPill">v5.0.0</span></div>
       </div>
     </div>
 
@@ -36,8 +36,8 @@
         </div>
         <div class="nav-item" data-view="lab" onclick="switchView('lab', this)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6"/><path d="M10 3v6.5L4.5 19a2 2 0 0 0 1.7 3h11.6a2 2 0 0 0 1.7-3L14 9.5V3"/></svg>
-          <span>Research Lab</span>
-          <span class="nav-badge">F1-F5</span>
+          <span>HYPERION Lab</span>
+          <span class="nav-badge">GGUF</span>
         </div>
         <div class="nav-item" data-view="chat" onclick="switchView('chat', this)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -80,7 +80,7 @@
     <header class="topbar">
       <div class="topbar-left">
         <span class="page-title" id="topTitle">Forge Pipeline</span>
-        <span class="page-chip">HYPERION-GGUF + ULTRON-X v5.3 · 1-to-1 Mirror</span>
+        <span class="page-chip">HYPERION-GGUF Engine · 100% Native Ollama / llama.cpp</span>
       </div>
       <div class="topbar-actions">
         <button class="btn btn-sm" onclick="copyCliCommand()">
@@ -126,7 +126,6 @@
               </div>
               <div class="seg-tabs">
                 <button class="seg-tab active" onclick="switchFmtGroup('gguf', this)">HYPERION-GGUF (Ollama / llama.cpp)</button>
-                <button class="seg-tab" onclick="switchFmtGroup('ultronx', this)">ULTRON-X v5.3 (SVQ / Giant)</button>
                 <button class="seg-tab" onclick="switchFmtGroup('gpu', this)">FP8 / Native GPU</button>
               </div>
               <div class="fmt-grid" id="fmtGrid"></div>
@@ -194,7 +193,7 @@
                   <input type="checkbox" id="privateHub" onchange="syncState()" />
                 </label>
                 <label class="toggle-row">
-                  <div><div class="toggle-label">Auto Hessian Calibration</div><div class="toggle-desc">For ULTRON-X outlier cancellation</div></div>
+                  <div><div class="toggle-label">Auto Hessian Calibration</div><div class="toggle-desc">Activation sensitivity profiling</div></div>
                   <input type="checkbox" id="autoHessian" onchange="syncState()" />
                 </label>
               </div>
@@ -238,7 +237,7 @@
             <div class="card-head">
               <div>
                 <div class="card-title">Enterprise 9-Suite HF Benchmark &amp; Auto-Publish</div>
-                <div class="card-sub">Evaluate any published GGUF / ULTRON-X / HF repo across MMLU-Pro, MMLU, GSM8K, MATH-500 (SymPy), GPQA Diamond, HumanEval+, LiveCodeBench, IFEval &amp; BBH+LongCtx, then auto-update its HF <code>README.md</code> with official <code>model-index:</code> YAML + SVG chart!</div>
+                <div class="card-sub">Evaluate any published GGUF or HF safetensors repo across MMLU-Pro, MMLU, GSM8K, MATH-500 (SymPy), GPQA Diamond, HumanEval+, LiveCodeBench, IFEval &amp; BBH+LongCtx, then auto-update its HF <code>README.md</code> with official <code>model-index:</code> YAML + SVG chart.</div>
               </div>
             </div>
             <div class="field">
@@ -302,40 +301,38 @@
         </div>
       </section>
 
-      <!-- ==================== VIEW 3: HYPERION & ULTRON-X RESEARCH LAB ==================== -->
+      <!-- ==================== VIEW 3: HYPERION-GGUF VERIFICATION LAB ==================== -->
       <section class="view" id="view-lab">
         <div class="stack">
           <div class="card">
             <div class="card-head">
               <div>
-                <div class="card-title">HYPERION-GGUF (Fases 1–5) &amp; ULTRON-X Research Lab</div>
-                <div class="card-sub">Execute reproducible real PyTorch head-to-head arenas verifying native Ollama GGUF blocks, Fase 5 GGUF-Next codecs, and 3-Architecture ULTRON-X SVQ.</div>
+                <div class="card-title">HYPERION-GGUF Verification Lab</div>
+                <div class="card-sub">Execute reproducible real PyTorch head-to-head proofs verifying native Ollama / <code>llama.cpp</code> GGUF binary blocks at 0% runtime overhead.</div>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button class="btn btn-primary" id="btnGgufArena" onclick="runGgufV2Arena()">HYPERION-GGUF v3.0 Arena</button>
-                <button class="btn btn-emerald" id="btnGgufNext" onclick="runGgufNextArena()">GGUF-Next Fase 5 Arena</button>
-                <button class="btn" id="btnArena" onclick="runBenchArena()">Run 3-Arch Benchmark Arena</button>
+                <button class="btn btn-primary" id="btnGgufArena" onclick="runGgufV2Arena()">Run HYPERION-GGUF Arena</button>
               </div>
             </div>
             <div class="grid-3" style="margin-bottom:16px;">
               <div class="metric-mini">
-                <div class="k">HYPERION-GGUF (Fases 1–4)</div>
-                <div class="v">9.50x Lower KL @ 0% Overhead</div>
-                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">AGD + Orthogonal Rotation + KL-Knapsack + BRECQ/OBC/DCD + REAP-OMP+ + On-Policy JSD. 100% native Ollama.</div>
+                <div class="k">Stage 1 · Automated Gauge Discovery</div>
+                <div class="v">0% Runtime Overhead</div>
+                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Offline-fusable Global Rotation + Intra-Attention Q_VO (Gated-Attn safe) + SwiGLU Balanced Gauge.</div>
               </div>
               <div class="metric-mini">
-                <div class="k">GGUF-Next (Fase 5 Codecs)</div>
-                <div class="v">+17.7 dB Above Shannon</div>
-                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Zero-LUT GGML_TYPE_QTIP_2B (11.18 dB) &amp; GGML_TYPE_DELTAMOE_SVQ (0 experts pruned, factored GEMV).</div>
+                <div class="k">Stage 2 · KL-Knapsack + imatrix</div>
+                <div class="v">Exact TARGET_SIZE_GB</div>
+                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Dynamic per-tensor precision allocation + MoE-Offload llama-imatrix protecting attention, routers &amp; shared experts.</div>
               </div>
               <div class="metric-mini">
-                <div class="k">ULTRON-X v5.3 SVQ Runtime</div>
-                <div class="v">7.93x Fused Decode Speedup</div>
-                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Adaptive SVQ-2D/3D/4D + Native CUDA C++ SVQ + 13us GatedDeltaNet + Zipfian LRU Expert Paging.</div>
+                <div class="k">Stage 3 · BRECQ / DCD / JSD-CG</div>
+                <div class="v">100% Native Ollama</div>
+                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Coupled block refinement + REAP-OMP+ MoE compaction + 0-byte in-place superblock &amp; RMSNorm distillation.</div>
               </div>
             </div>
             <div id="proofContainer" class="card-sub" style="padding:20px;text-align:center;background:var(--bg-input);border-radius:10px;border:1px dashed var(--border-strong);">
-              Click any Research Arena button above to run reproducible real PyTorch numerical &amp; logit-parity proofs locally.
+              Click <strong>Run HYPERION-GGUF Arena</strong> above to run reproducible real PyTorch numerical &amp; logit-parity proofs locally.
             </div>
           </div>
         </div>
@@ -379,13 +376,13 @@
             <div class="card-head">
               <div>
                 <div class="card-title">OpenAI &amp; Ollama API Server + Public HTTPS Tunnel</div>
-                <div class="card-sub">Managed <code>llama-server</code> (<code>-fa on --jinja --parallel --metrics</code> + <code>/health</code> gate) for GGUF, or ULTRON-X Low-VRAM runtime with zero-signup Cloudflare Quick Tunnels.</div>
+                <div class="card-sub">Managed <code>llama-server</code> (<code>-fa on --jinja --parallel --metrics</code> + <code>/health</code> gate) for native GGUF or Hugging Face safetensors with zero-signup Cloudflare Quick Tunnels.</div>
               </div>
             </div>
             <div class="field"><label>Model Path, `.gguf` File, or Hugging Face Repo ID</label><input type="text" id="srvModel" class="mono" value="org/my-model-ULTRON-GGUF" oninput="updateServeSnippets()" /></div>
             <div class="grid-3">
               <div class="field"><label>Port</label><input type="number" id="srvPort" class="mono" value="8000" oninput="updateServeSnippets()" /></div>
-              <div class="field"><label>Zipfian LRU Fraction</label><input type="number" id="srvCacheFrac" class="mono" value="1.0" step="0.05" min="0.05" max="1.0" oninput="updateServeSnippets()" /></div>
+              <div class="field"><label>Parallel Slots</label><input type="number" id="srvParallel" class="mono" value="4" min="1" max="32" oninput="updateServeSnippets()" /></div>
               <div class="field"><label>Bearer API Key (Optional)</label><input type="text" id="srvKey" class="mono" placeholder="Protects OpenAI + Ollama" oninput="updateServeSnippets()" /></div>
             </div>
             <label class="toggle-row">
@@ -454,16 +451,14 @@
           <div class="chip-row">
             <span class="chip" onclick="runQuickCli('info')">ultronforge info</span>
             <span class="chip" onclick="runQuickCli('bench --gguf-arena --seed 42')">bench --gguf-arena</span>
-            <span class="chip" onclick="runQuickCli('bench --gguf-next-arena --seed 42')">bench --gguf-next-arena</span>
-            <span class="chip" onclick="runQuickCli('bench --arena --seed 42')">bench --arena</span>
             <span class="chip" onclick="runQuickCli('validate recipes/01_balanced_compression.yaml')">validate 01_balanced</span>
             <span class="chip" onclick="runQuickCli('model-card recipes/01_balanced_compression.yaml')">model-card preview</span>
           </div>
           <div class="input-row">
-            <input type="text" id="cliInput" class="mono" placeholder="info | bench --gguf-arena | eval-hf <repo> --profile quick | inspect <repo>" onkeydown="if(event.key==='Enter') execCli()" />
+            <input type="text" id="cliInput" class="mono" placeholder="info | bench --gguf-arena | eval-hf <repo> --profile quick | verify <file.gguf>" onkeydown="if(event.key==='Enter') execCli()" />
             <button class="btn btn-primary" onclick="execCli()">Stream Run</button>
           </div>
-          <div class="term-out" id="termOut">UltronForge v4.0 Live Console Ready. Pick a command chip above or enter any allowlisted subcommand.</div>
+          <div class="term-out" id="termOut">UltronForge v5.0 Live Console Ready. Pick a command chip above or enter any allowlisted subcommand.</div>
         </div>
       </section>
 

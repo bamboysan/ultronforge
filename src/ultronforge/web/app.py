@@ -86,13 +86,11 @@ def index() -> HTMLResponse:
 
 @app.get("/api/system")
 def api_system() -> dict[str, Any]:
-    from ultronforge.kernels.cuda_ext import get_kernel_backend_status
-
     return {
         "version": __version__,
+        "engine": "HYPERION-GGUF",
         "workspace": str(BASE_DIR),
         "local_capabilities": get_runtime_capabilities(),
-        "kernel_backend": get_kernel_backend_status(),
         "hardware_profiles": HARDWARE_PROFILES,
         "quantization_catalog": get_full_quantization_catalog(),
     }
@@ -386,23 +384,8 @@ class BenchArenaRequest(BaseModel):
     seed: int = 42
 
 
-@app.post("/api/bench/arena")
-def api_bench_arena(req: BenchArenaRequest) -> dict[str, Any]:
-    from ultronforge.eval.arena import run_three_architecture_arena
-
-    out_dir = RUNS_DIR / f"bench_arena_seed{req.seed}"
-    report = run_three_architecture_arena(seed=req.seed, output_dir=out_dir)
-    return {
-        "report": report,
-        "artifacts": {
-            "json": str((out_dir / "arena_report.json").relative_to(BASE_DIR)).replace("\\", "/"),
-            "markdown": str((out_dir / "arena_report.md").relative_to(BASE_DIR)).replace("\\", "/"),
-            "svg": str((out_dir / "arena_pareto.svg").relative_to(BASE_DIR)).replace("\\", "/"),
-        },
-    }
-
-
 @app.post("/api/bench/gguf-v2")
+@app.post("/api/bench/hyperion")
 def api_bench_gguf_v2(req: BenchArenaRequest) -> dict[str, Any]:
     from ultronforge.eval.arena import run_gguf_v2_benchmark
 
@@ -411,18 +394,11 @@ def api_bench_gguf_v2(req: BenchArenaRequest) -> dict[str, Any]:
     return {
         "report": report,
         "artifact_json": str((out_dir / "gguf_v2_arena_report.json").relative_to(BASE_DIR)).replace("\\", "/"),
-    }
-
-
-@app.post("/api/bench/gguf-next")
-def api_bench_gguf_next(req: BenchArenaRequest) -> dict[str, Any]:
-    from ultronforge.eval.arena import run_gguf_next_benchmark
-
-    out_dir = RUNS_DIR / f"bench_gguf_next_seed{req.seed}"
-    report = run_gguf_next_benchmark(seed=req.seed, output_dir=out_dir)
-    return {
-        "report": report,
-        "artifact_json": str((out_dir / "gguf_next_arena_report.json").relative_to(BASE_DIR)).replace("\\", "/"),
+        "artifacts": {
+            "json": str((out_dir / "gguf_v2_arena_report.json").relative_to(BASE_DIR)).replace("\\", "/"),
+            "markdown": str((out_dir / "gguf_v2_arena_report.md").relative_to(BASE_DIR)).replace("\\", "/"),
+            "svg": str((out_dir / "gguf_v2_arena_pareto.svg").relative_to(BASE_DIR)).replace("\\", "/"),
+        },
     }
 
 

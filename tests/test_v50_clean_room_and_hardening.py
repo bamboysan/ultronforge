@@ -1,0 +1,197 @@
+"""UltronForge v5.0 Clean-Room Verification & Core Engine Hardening Tests.
+
+Verifies:
+  1. In-Place BRECQ Hybrid Gated-Q + MoE Shared-Expert Refinement (fixing the v4.x bug where
+     gated-Q `q_proj.shape[0] = 2*nh*hd` skipped the entire layer including Shared Experts!)
+  2. Native `ultronforge verify <file.gguf>` CLI structural & histogram audit
+  3. OCP Microscaling MXFP4 / NVFP4 round-trip parity (`mxfp4.py`)
+  4. 1-Pass Activation Hessian diagonal calibration & safetensors persistence (`hessian_calib.py`)
+  5. Global v5.0 Clean-Room guard confirming zero ULTRON-X / custom-loader / GGUF-Next leftovers
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import torch
+import torch.nn as nn
+from safetensors.torch import save_file
+from typer.testing import CliRunner
+
+from ultronforge.cli import app as cli_app
+from ultronforge.compress.gguf_brecq import refine_gguf_inplace_from_checkpoint
+from ultronforge.compress.gguf_obc import pack_ggml_tensor, write_minimal_gguf_v3
+from ultronforge.compress.hessian_calib import (
+    collect_activation_hessian_pt,
+    load_activation_hessian,
+    save_activation_hessian,
+)
+from ultronforge.compress.mxfp4 import (
+    dequantize_mxfp4_pt,
+    dequantize_nvfp4_pt,
+    quantize_mxfp4_pt,
+)
+
+
+def test_v50_brecq_refines_gated_q_and_moe_shared_expert_without_skipping_layer(tmp_path: Path) -> None:
+    """When q_proj has gated-Q shape (2*nh*hd, d), BRECQ must NOT skip Q/K/V or MoE Shared Experts!"""
+    torch.manual_seed(123)
+    d, inter, nh, nkv, hd = 256, 256, 4, 2, 64
+    vocab = 64
+
+    src = tmp_path / "gated_moe_src"
+    src.mkdir()
+    cfg = {
+        "model_type": "qwen4_moe_text",
+        "hidden_size": d,
+        "intermediate_size": inter,
+        "num_hidden_layers": 1,
+        "num_attention_heads": nh,
+        "num_key_value_heads": nkv,
+        "head_dim": hd,
+        "vocab_size": vocab,
+    }
+    (src / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+    # Heavy-tailed embedding activations so OBC+DCD strictly beats greedy Q2_K!
+    emb = torch.randn(vocab, d) * 0.25
+    emb[:, 0] *= 10.0
+    emb[:, 7] *= 8.0
+
+    sd = {
+        "model.embed_tokens.weight": emb,
+        "model.layers.0.input_layernorm.weight": torch.ones(d),
+        # Gated-Q attention: q_proj has 2 * nh * hd rows!
+        "model.layers.0.self_attn.q_proj.weight": torch.randn(2 * nh * hd, d) * 0.06,
+        "model.layers.0.self_attn.k_proj.weight": torch.randn(nkv * hd, d) * 0.06,
+        "model.layers.0.self_attn.v_proj.weight": torch.randn(nkv * hd, d) * 0.06,
+        "model.layers.0.self_attn.o_proj.weight": torch.randn(d, nh * hd) * 0.06,
+        "model.layers.0.post_attention_layernorm.weight": torch.ones(d),
+        # MoE Shared Expert SwiGLU triple (blk.0.ffn_*_shexp.weight)!
+        "model.layers.0.mlp.shared_expert.gate_proj.weight": torch.randn(inter, d) * 0.06,
+        "model.layers.0.mlp.shared_expert.up_proj.weight": torch.randn(inter, d) * 0.06,
+        "model.layers.0.mlp.shared_expert.down_proj.weight": torch.randn(d, inter) * 0.06,
+    }
+    save_file(sd, str(src / "model.safetensors"))
+
+    gguf_p = tmp_path / "gated_moe.gguf"
+    gguf_map = {
+        "token_embd.weight": ("Q8_0", sd["model.embed_tokens.weight"]),
+        "blk.0.attn_q.weight": ("Q2_K", sd["model.layers.0.self_attn.q_proj.weight"]),
+        "blk.0.attn_k.weight": ("Q2_K", sd["model.layers.0.self_attn.k_proj.weight"]),
+        "blk.0.attn_v.weight": ("Q2_K", sd["model.layers.0.self_attn.v_proj.weight"]),
+        "blk.0.attn_output.weight": ("Q2_K", sd["model.layers.0.self_attn.o_proj.weight"]),
+        "blk.0.ffn_gate_shexp.weight": ("Q2_K", sd["model.layers.0.mlp.shared_expert.gate_proj.weight"]),
+        "blk.0.ffn_up_shexp.weight": ("Q2_K", sd["model.layers.0.mlp.shared_expert.up_proj.weight"]),
+        "blk.0.ffn_down_shexp.weight": ("Q2_K", sd["model.layers.0.mlp.shared_expert.down_proj.weight"]),
+    }
+    from ultronforge.compress.gguf_obc import GGML_NAME_TO_ID
+
+    specs = []
+    for gname, (qt, t) in gguf_map.items():
+        specs.append((gname, tuple(reversed(t.shape)), GGML_NAME_TO_ID[qt], pack_ggml_tensor(t, qt)))
+    write_minimal_gguf_v3(gguf_p, {"general.architecture": "qwen2"}, specs)
+
+    rep = refine_gguf_inplace_from_checkpoint(
+        gguf_p,
+        src,
+        num_calib_seqs=4,
+        seq_len=16,
+        dcd_sweeps=1,
+        distill_steps=20,
+        device="cpu",
+    )
+    # Previously patched_tensors was 0 because gated-Q hit `continue` and skipped the entire layer!
+    assert rep["patched_tensors"] >= 3, f"Expected gated-Q Q/K/V and Shared-Expert refinement, got {rep}"
+    assert rep["mean_mse_reduction_ratio"] > 1.0
+
+
+def test_v50_cli_verify_gguf_and_info(tmp_path: Path) -> None:
+    from ultronforge.compress.gguf_obc import GGML_NAME_TO_ID
+
+    runner = CliRunner()
+    res_info = runner.invoke(cli_app, ["info"])
+    assert res_info.exit_code == 0
+    assert "HYPERION-GGUF" in res_info.stdout
+
+    w1 = torch.randn(32, 256) * 0.05
+    w2 = torch.randn(32, 256) * 0.05
+    gguf_p = tmp_path / "sample_v5.gguf"
+    write_minimal_gguf_v3(
+        gguf_p,
+        {"general.architecture": "qwen2"},
+        [
+            ("blk.0.attn_q.weight", (256, 32), GGML_NAME_TO_ID["Q4_K"], pack_ggml_tensor(w1, "Q4_K")),
+            ("blk.0.attn_v.weight", (256, 32), GGML_NAME_TO_ID["Q8_0"], pack_ggml_tensor(w2, "Q8_0")),
+        ],
+    )
+    res_ver = runner.invoke(cli_app, ["verify", str(gguf_p)])
+    assert res_ver.exit_code == 0, res_ver.stdout
+    parsed = json.loads(res_ver.stdout)
+    assert parsed["valid"] is True
+    assert parsed["gguf_version"] == 3
+    assert parsed["tensor_count"] == 2
+    assert parsed["quant_histogram"] == {"Q4_K": 1, "Q8_0": 1}
+
+
+def test_v50_mxfp4_and_nvfp4_roundtrip_parity() -> None:
+    torch.manual_seed(9)
+    w = torch.randn(16, 128) * 0.4
+    packed_flat, scales = quantize_mxfp4_pt(w, block_size=32, blocked_layout=False)
+    rec_flat = dequantize_mxfp4_pt(packed_flat, scales, block_size=32)
+    cos_flat = torch.nn.functional.cosine_similarity(w.reshape(-1), rec_flat.reshape(-1), dim=0).item()
+    assert cos_flat > 0.985
+
+    packed_blk, scales_blk = quantize_mxfp4_pt(w, block_size=32, blocked_layout=True)
+    rec_blk = dequantize_mxfp4_pt(packed_blk, scales_blk, block_size=32)
+    assert torch.allclose(rec_flat, rec_blk, atol=1e-6)
+
+    # NVFP4 dequantizer with per-block float scale + global tensor scale
+    nv_scales = torch.ones(16, 8, dtype=torch.float32) * 0.25
+    nv_rec = dequantize_nvfp4_pt(packed_flat, nv_scales, tensor_scale=torch.tensor([2.0]), block_size=16)
+    assert nv_rec.shape == w.shape
+    assert torch.isfinite(nv_rec).all()
+
+
+def test_v50_activation_hessian_calibration_and_roundtrip(tmp_path: Path) -> None:
+    torch.manual_seed(5)
+    model = nn.Sequential(nn.Linear(32, 64, bias=False), nn.SiLU(), nn.Linear(64, 16, bias=False))
+    x1 = torch.randn(4, 8, 32)
+    x1[..., 0] *= 10.0  # Channel 0 has ~100x activation variance
+    x2 = torch.randn(4, 8, 32)
+    x2[..., 0] *= 10.0
+
+    h_map = collect_activation_hessian_pt(model, [x1, x2], max_batches=2)
+    assert "0.weight" in h_map and "2.weight" in h_map
+    assert float(h_map["0.weight"][0]) > 25.0 * float(h_map["0.weight"][1:].mean())
+
+    h_path = tmp_path / "activation_hessian.safetensors"
+    save_activation_hessian(h_map, h_path)
+    loaded = load_activation_hessian(h_path)
+    assert torch.allclose(h_map["0.weight"], loaded["0.weight"], atol=1e-6)
+
+
+def test_v50_zero_ultron_x_leftovers_across_code_docs_and_banners() -> None:
+    root = Path(__file__).resolve().parents[1]
+    targets = (
+        list((root / "src" / "ultronforge").rglob("*.py"))
+        + list((root / "src" / "ultronforge").rglob("*.js"))
+        + list((root / "src" / "ultronforge").rglob("*.html"))
+        + list((root / "recipes").rglob("*.yaml"))
+        + list((root / "notebooks").rglob("*.ipynb"))
+        + [
+            root / "README.md",
+            root / "pyproject.toml",
+            root / "docs" / "WHITEPAPER.md",
+            root / "docs" / "LAUNCH_PLAYBOOK.md",
+            root / "docs" / "assets" / "banner.svg",
+            root / "docs" / "assets" / "benchmark_pareto.svg",
+        ]
+    )
+    banned_re = re.compile(r"ultron_x|ultron-x|gguf_next|gguf-next|vllm_plugin|cuda_ext|triton_base3|factored_moe|\bsvq\b", re.IGNORECASE)
+    for fp in targets:
+        txt = fp.read_text(encoding="utf-8", errors="ignore")
+        m = banned_re.search(txt)
+        assert m is None, f"Removed ULTRON-X/GGUF-Next token '{m.group(0)}' still present in {fp}"

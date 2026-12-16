@@ -1,4 +1,4 @@
-/* UltronForge Studio v4.0.0 — Modular Application Controller */
+/* UltronForge Studio v5.0.0 — HYPERION-GGUF Application Controller */
 
 const FORMAT_CATALOG = {
   gguf: [
@@ -11,11 +11,6 @@ const FORMAT_CATALOG = {
     { id: 'Q5_K_M', badge: 'High Fid', cls: 'tag-emerald', desc: 'Near-lossless 5-bit GGUF for Ollama / llama.cpp' },
     { id: 'Q6_K', badge: 'Archival', cls: 'tag-emerald', desc: '6-bit near-FP16 perplexity retention' },
     { id: 'Q2_K', badge: 'Extreme 2b', cls: 'tag-amber', desc: 'Maximum GGUF compression (~2.6 bpw)' },
-  ],
-  ultronx: [
-    { id: 'ULTRON_X_HYPER', badge: 'Hyper-Dense', cls: 'tag-emerald', desc: 'Adaptive SVQ-2D/3D/4D + Fidelity Guard · 8-11x compact' },
-    { id: 'ULTRON_X_EXTREME', badge: '1-Plane SVQ', cls: 'tag-cyan', desc: 'Shared DeltaMoE + CUDA C++ SVQ + Post-Residual FP16' },
-    { id: 'ULTRON_X_ULTRA', badge: 'Twin-Plane', cls: 'tag-indigo', desc: 'Highest ULTRON-X fidelity · 3.2bpw Twin-Plane' },
   ],
   gpu: [
     { id: 'FP8_E4M3', badge: 'Near-Lossless', cls: 'tag-emerald', desc: '2x smaller · 3D MoE + vLLM / SGLang ready' },
@@ -54,7 +49,7 @@ function switchView(name, el) {
   const titles = {
     forge: 'Forge Pipeline',
     evalhf: 'Enterprise 9-Suite HF Benchmark & Auto-Publish',
-    lab: 'HYPERION-GGUF (Fases 1-5) & ULTRON-X Research Lab',
+    lab: 'HYPERION-GGUF Verification Lab',
     chat: 'Built-In Model Chat Playground',
     serve: 'OpenAI & Ollama Serve + Public Tunnel',
     ide: 'Code & Model Card Workbench',
@@ -113,7 +108,7 @@ function buildRecipePayload() {
   const targetGbVal = parseFloat(document.getElementById('targetSizeGb')?.value || '0') || 0;
   return {
     name: slug,
-    description: `1-to-1 high-fidelity compressed release (${state.format}) forged with UltronForge v4.0.`,
+    description: `1-to-1 high-fidelity compressed release (${state.format}) forged with UltronForge v5.0.`,
     source: {
       input: rawInput,
       trust_remote_code: document.getElementById('trustRemote').checked,
@@ -150,7 +145,7 @@ function syncState() {
   let cmd = `python -m ultronforge.runner --input "${inp}" --format ${state.format} --storage ${stg}`;
   if (targetGb > 0) cmd += ` --target-size-gb ${targetGb}`;
   if (stg === 'external_mount_spillover') cmd += ` --external-dir "${document.getElementById('extMountPath').value.trim()}"`;
-  if (document.getElementById('autoHessian')?.checked && state.format.startsWith('ULTRON_X_')) cmd += ' --auto-hessian-calib';
+  if (document.getElementById('autoHessian')?.checked) cmd += ' --auto-hessian-calib';
   if (document.getElementById('pushHub').checked && hub) cmd += ` --push-to-hub "${hub}"`;
   if (document.getElementById('privateHub').checked) cmd += ' --private';
   if (document.getElementById('trustRemote').checked) cmd += ' --trust-remote-code';
@@ -285,12 +280,12 @@ function launchEvalHfJob() {
   runQuickCli(cmd);
 }
 
-/* ==================== RESEARCH LAB ARENAS ==================== */
+/* ==================== HYPERION-GGUF VERIFICATION ARENA ==================== */
 async function runGgufV2Arena() {
   const btn = document.getElementById('btnGgufArena');
   const box = document.getElementById('proofContainer');
   btn.disabled = true; btn.textContent = 'Running HYPERION-GGUF...';
-  box.innerHTML = 'Running real PyTorch HYPERION-GGUF v3.0 Arena (AGD + Orthogonal Rotation + BRECQ + OBC + DCD + On-Policy JSD vs Stock llama.cpp)...';
+  box.innerHTML = 'Running real PyTorch HYPERION-GGUF Arena (AGD + Orthogonal Rotation + BRECQ + OBC + DCD + On-Policy JSD vs Stock llama.cpp)...';
   try {
     const res = await fetch('/api/bench/gguf-v2', {
       method: 'POST',
@@ -305,7 +300,7 @@ async function runGgufV2Arena() {
       Completed in <strong>${rep.elapsed_seconds}s</strong> · Rotation Kurtosis: <strong>${rot.outlier_kurtosis_reduction}x smoother</strong> · Invariance KL: <span class="mono">${rep.rotation_invariance_kl.toFixed(7)}</span>
     </div>
     <div style="text-align:left;">
-      <div style="font-weight:800;margin-bottom:8px;color:#0A0A0A;">HYPERION-GGUF v3.0 vs Stock llama.cpp (100% Native Ollama Binary Blocks, 0% Overhead)</div>
+      <div style="font-weight:800;margin-bottom:8px;color:#0A0A0A;">HYPERION-GGUF vs Stock llama.cpp (100% Native Ollama Binary Blocks, 0% Overhead)</div>
       <table><thead><tr><th>Method</th><th>Eff. BPW</th><th>Ratio</th><th>PPL</th><th>Logit KL ↓</th><th>Top-1 ↑</th><th>Gate 1</th></tr></thead><tbody>`;
     for (const r of rep.results || []) {
       const hi = (r.method.includes('ULTRON') || r.method.includes('HYPERION')) ? 'highlight-row' : '';
@@ -316,94 +311,11 @@ async function runGgufV2Arena() {
     }
     html += '</tbody></table></div>';
     box.innerHTML = html;
-    showToast(`HYPERION-GGUF v3.0 Arena completed in ${rep.elapsed_seconds}s`);
+    showToast(`HYPERION-GGUF Arena completed in ${rep.elapsed_seconds}s`);
   } catch (err) {
     box.innerHTML = `Error running HYPERION-GGUF arena: ${err.message}`;
   } finally {
-    btn.disabled = false; btn.textContent = 'HYPERION-GGUF v3.0 Arena';
-  }
-}
-
-async function runGgufNextArena() {
-  const btn = document.getElementById('btnGgufNext');
-  const box = document.getElementById('proofContainer');
-  btn.disabled = true; btn.textContent = 'Running GGUF-Next Fase 5...';
-  box.innerHTML = 'Running Fase 5 GGUF-Next Proof Arena (GGML_TYPE_QTIP_2B Zero-LUT Trellis + GGML_TYPE_DELTAMOE_SVQ Breaking Single-Matrix Shannon)...';
-  try {
-    const res = await fetch('/api/bench/gguf-next', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ seed: 42 }),
-    });
-    const payload = await res.json();
-    if (!res.ok) throw new Error(payload.detail || 'GGUF-Next error');
-    const rep = payload.report;
-    let html = `<div style="text-align:left;margin-bottom:14px;">
-      <div style="font-weight:800;margin-bottom:8px;color:#0A0A0A;">1. GGML_TYPE_QTIP_2B (Zero-LUT Register Trellis) vs Stock Q2_K &amp; Shannon (${rep.elapsed_seconds}s)</div>
-      <table><thead><tr><th>Codec</th><th>Eff. BPW</th><th>LUT Bytes</th><th>Gaussian SQNR (dB)</th></tr></thead><tbody>`;
-    for (const r of rep.single_matrix_qtip_2b || []) {
-      const hi = r.method.includes('QTIP') ? 'highlight-row' : '';
-      html += `<tr class="${hi}"><td class="mono"><strong>${r.method}</strong></td><td class="mono">${r.effective_bpw.toFixed(4)}</td><td class="mono">${r.lut_bytes}</td><td class="mono">${r.sqnr_db.toFixed(2)} dB</td></tr>`;
-    }
-    html += `</tbody></table></div><div style="text-align:left;">
-      <div style="font-weight:800;margin-bottom:8px;color:#0A0A0A;">2. GGML_TYPE_DELTAMOE_SVQ (32E MoE, 0 Experts Pruned -> Breaking Single-Matrix Shannon!)</div>
-      <table><thead><tr><th>Method</th><th>Eff. BPW</th><th>Ratio</th><th>ActOut SQNR</th><th>vs Shannon</th></tr></thead><tbody>`;
-    for (const r of rep.deltamoe_svq_3d_moe || []) {
-      const hi = r.method.includes('DELTAMOE') ? 'highlight-row' : '';
-      html += `<tr class="${hi}"><td class="mono"><strong>${r.method}</strong></td><td class="mono">${r.effective_bpw.toFixed(3)}</td><td class="mono">${r.ratio_vs_bf16.toFixed(2)}x</td><td class="mono">${r.act_out_sqnr_db.toFixed(2)} dB</td><td class="mono">${r.gain_above_shannon_db >= 0 ? '+' : ''}${r.gain_above_shannon_db.toFixed(2)} dB</td></tr>`;
-    }
-    html += '</tbody></table></div>';
-    box.innerHTML = html;
-    showToast(`GGUF-Next Fase 5 Arena completed in ${rep.elapsed_seconds}s`);
-  } catch (err) {
-    box.innerHTML = `Error running GGUF-Next arena: ${err.message}`;
-  } finally {
-    btn.disabled = false; btn.textContent = 'GGUF-Next Fase 5 Arena';
-  }
-}
-
-async function runBenchArena() {
-  const btn = document.getElementById('btnArena');
-  const box = document.getElementById('proofContainer');
-  btn.disabled = true; btn.textContent = 'Running 3-Arch PyTorch Arena...';
-  box.innerHTML = 'Running live CausalLM Perplexity, Logit KL-Divergence &amp; Top-1 benchmarks across Dense, 2D MoE &amp; 3D MoE+PLE...';
-  try {
-    const res = await fetch('/api/bench/arena', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ seed: 42 }),
-    });
-    const payload = await res.json();
-    if (!res.ok) throw new Error(payload.detail || 'Arena error');
-    const rep = payload.report;
-    const titles = {
-      dense_swiglu: '1. Frontier Dense Transformer (SwiGLU)',
-      moe_2d_separated: '2. 2D Separated-Expert MoE (16E top-2)',
-      moe_3d_fused_ple: '3. 3D Fused MoE + PLE N-Gram Hybrid (32E top-4)',
-    };
-    let html = `<div style="text-align:left;margin-bottom:12px;font-size:12px;color:var(--text-secondary);">
-      Completed in <strong>${rep.elapsed_seconds}s</strong> on <span class="mono">${rep.device_name}</span> (PyTorch ${rep.pytorch_version}) · Exported <span class="mono">${payload.artifacts.svg}</span>
-    </div>`;
-    for (const [key, title] of Object.entries(titles)) {
-      const rows = rep.architectures[key] || [];
-      html += `<div style="text-align:left;margin-bottom:16px;">
-        <div style="font-weight:800;margin-bottom:6px;color:#0A0A0A;">${title}</div>
-        <table><thead><tr><th>Method</th><th>Eff. BPW</th><th>Ratio</th><th>PPL</th><th>Logit KL ↓</th><th>Top-1 ↑</th><th>Pareto</th></tr></thead><tbody>`;
-      for (const r of rows) {
-        const hi = r.method.startsWith('ULTRON_X') ? 'highlight-row' : '';
-        html += `<tr class="${hi}"><td class="mono"><strong>${r.method}</strong></td><td class="mono">${r.effective_bpw.toFixed(2)}</td><td class="mono">${r.ratio_vs_bf16.toFixed(2)}x</td>
-          <td class="mono">${r.ppl.toFixed(2)}</td><td class="mono">${r.kl_div.toFixed(5)}</td>
-          <td><div style="display:flex;align-items:center;gap:8px;"><div class="bar-track" style="width:90px;"><div class="bar-fill" style="width:${r.top1_agree_pct}%"></div></div><span class="mono">${r.top1_agree_pct.toFixed(1)}%</span></div></td>
-          <td class="mono" style="font-weight:${r.is_pareto ? '800' : '400'};color:${r.is_pareto ? '#0A0A0A' : '#A1A1AA'};">${r.is_pareto ? 'OPTIMAL' : '-'}</td></tr>`;
-      }
-      html += '</tbody></table></div>';
-    }
-    box.innerHTML = html;
-    showToast(`3-Arch Benchmark Arena completed in ${rep.elapsed_seconds}s`);
-  } catch (err) {
-    box.innerHTML = `Error running arena: ${err.message}`;
-  } finally {
-    btn.disabled = false; btn.textContent = 'Run 3-Arch Benchmark Arena';
+    btn.disabled = false; btn.textContent = 'Run HYPERION-GGUF Arena';
   }
 }
 
@@ -520,11 +432,10 @@ function updateServeSnippets() {
   const m = document.getElementById('srvModel').value.trim() || 'org/my-model-GGUF';
   const port = document.getElementById('srvPort').value || '8000';
   const key = document.getElementById('srvKey').value.trim();
-  const cacheFrac = document.getElementById('srvCacheFrac')?.value || '1.0';
+  const par = document.getElementById('srvParallel')?.value || '4';
   const tun = document.getElementById('srvTunnel').checked;
 
-  let cli = `ultronforge serve "${m}" --port ${port}`;
-  if (parseFloat(cacheFrac) < 1.0) cli += ` --expert-cache-fraction ${cacheFrac}`;
+  let cli = `ultronforge serve "${m}" --port ${port} --parallel ${par}`;
   if (tun) cli += ' --tunnel';
   if (key) cli += ` --api-key "${key}"`;
   document.getElementById('srvCliBox').textContent = cli;
@@ -718,10 +629,9 @@ async function boot() {
     const sys = await res.json();
     document.getElementById('verPill').textContent = 'v' + sys.version;
     const cap = sys.local_capabilities || {};
-    const kb = sys.kernel_backend || {};
     document.getElementById('rtDevice').textContent = cap.device_name || 'Local Runtime';
     document.getElementById('rtMeta').textContent =
-      `PyTorch: ${cap.has_torch ? 'Yes' : 'No'} · CUDA: ${cap.has_cuda ? 'Yes' : 'No'} · Kernel: ${kb.active_tier || 'pytorch'}`;
+      `PyTorch: ${cap.has_torch ? 'Yes' : 'No'} · CUDA: ${cap.has_cuda ? 'Yes' : 'No'} · Engine: ${sys.engine || 'HYPERION-GGUF'}`;
   } catch (e) {}
   openFile('recipes/01_balanced_compression.yaml');
 }

@@ -433,9 +433,9 @@ def test_v40_managed_llama_server_health_gate_and_gguf_finder(tmp_path: Path) ->
 
 def test_v40_colab_notebook_studio_ui_and_legacy_cleanup_audit() -> None:
     root = Path(__file__).resolve().parents[1]
-    assert __version__.startswith("4.")
+    assert __version__.startswith("5.")
 
-    # 1. Legacy v0.1 prototype bloat is truly removed!
+    # 1. Legacy v0.1 prototype bloat AND removed ULTRON-X / custom kernel / GGUF-Next files are truly gone!
     for removed_rel in (
         "src/ultronforge/merge",
         "src/ultronforge/heal",
@@ -443,10 +443,18 @@ def test_v40_colab_notebook_studio_ui_and_legacy_cleanup_audit() -> None:
         "src/ultronforge/compress/engine.py",
         "src/ultronforge/compress/ultron_x.py",
         "src/ultronforge/compress/ultron_x_proof.py",
+        "src/ultronforge/compress/ultron_x_loader_standalone.py",
+        "src/ultronforge/compress/ultron_x_stream_pt.py",
+        "src/ultronforge/compress/ultron_x_runtime.py",
+        "src/ultronforge/compress/ultron_x_verify.py",
+        "src/ultronforge/compress/svq.py",
+        "src/ultronforge/compress/gguf_next.py",
+        "src/ultronforge/kernels",
+        "src/ultronforge/serve/vllm_plugin.py",
     ):
-        assert not (root / removed_rel).exists(), f"Legacy bloat still present: {removed_rel}"
+        assert not (root / removed_rel).exists(), f"Removed legacy module still present: {removed_rel}"
 
-    # 2. Colab v4.0 notebook AST valid, GGUF-native Cell 4 (NO config.json crash!), Auto-HF publish!
+    # 2. Colab v5.0 notebook AST valid, GGUF-native Cell 4 (NO config.json crash!), Auto-HF publish!
     nb = nbformat.read(str(root / "notebooks" / "run_ultronforge_colab.ipynb"), as_version=4)
     code_cells = [c for c in nb.cells if c.cell_type == "code"]
     assert len(code_cells) == 5
@@ -458,14 +466,19 @@ def test_v40_colab_notebook_studio_ui_and_legacy_cleanup_audit() -> None:
     assert "EVAL_PROFILE" in cell4
     assert "config.json" not in cell4
 
-    # 3. Studio Web UI v4.0 endpoints & clean HTML/JS (zero dead /api/prove/ultron-x references!)
+    # 3. Studio Web UI v5.0 endpoints & clean HTML/JS (zero dead ULTRON-X / GGUF-Next references!)
     client = TestClient(studio_app)
     html = client.get("/").text
     js = client.get("/static/app.js").text
     assert "ULTRON_GGUF_DYNAMIC" in html
     assert "HF Benchmark" in html
     assert "/api/prove/ultron-x" not in js
-    assert "runGgufNextArena" in js
+    assert "runGgufV2Arena" in js
+    assert "runGgufNextArena" not in js
+
+    r_sys = client.get("/api/system")
+    assert r_sys.status_code == 200
+    assert r_sys.json()["engine"] == "HYPERION-GGUF"
 
     r_suites = client.get("/api/eval/suites")
     assert r_suites.status_code == 200

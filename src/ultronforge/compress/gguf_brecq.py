@@ -458,53 +458,18 @@ def refine_gguf_inplace_from_checkpoint(
         if has_all_attn_hf and nh_q > 0:
             wq, wk, wv, wo = _load_hf(gguf_to_hf[gq]), _load_hf(gguf_to_hf[gk]), _load_hf(gguf_to_hf[gv]), _load_hf(gguf_to_hf[go])
             head_dim = int(wq.shape[0]) // nh_q
-            if int(wk.shape[0]) != nh_kv * head_dim or int(wv.shape[0]) != nh_kv * head_dim or int(wo.shape[1]) != nh_q * head_dim:
-                # Hybrid / gated-Q attention (e.g. Qwen4 q_proj = 2*nh_q*hd) -> skip standard GQA attention coupling cleanly
-                del wq, wk, wv, wo
-                continue
-            rep = max(1, nh_q // max(nh_kv, 1))
-
-            def _attn_eval(qw: torch.Tensor, kw: torch.Tensor, vw: torch.Tensor, ow: torch.Tensor) -> torch.Tensor:
-                q = F.linear(h_an, qw).view(bsz, slen, nh_q, head_dim).transpose(1, 2)
-                k = F.linear(h_an, kw).view(bsz, slen, nh_kv, head_dim).transpose(1, 2)
-                v = F.linear(h_an, vw).view(bsz, slen, nh_kv, head_dim).transpose(1, 2)
-                if rep > 1:
-                    k = k.repeat_interleave(rep, dim=1)
-                    v = v.repeat_interleave(rep, dim=1)
-                sc = (q @ k.transpose(-2, -1)) / math.sqrt(float(head_dim))
-                if mask is not None:
-                    sc = sc + mask
-                a = (F.softmax(sc, dim=-1) @ v).transpose(1, 2).contiguous().view(bsz, slen, nh_q * head_dim)
-                return F.linear(a, ow)
-
-            y_attn_clean = _attn_eval(wq, wk, wv, wo)
-
-            if qt_q and qt_k and qt_v and qt_o:
-                raw_a, rec_a, a_rep = quantize_coupled_attention_ggml(
-                    wq, wk, wv, wo, h_an,
-                    num_heads=nh_q, num_kv_heads=nh_kv,
-                    qt_q=qt_q, qt_k=qt_k, qt_v=qt_v, qt_o=qt_o,
-                    dcd_sweeps=dcd_sweeps, distill_steps=distill_steps, device=str(dev),
-                )
-                # Compare strictly against EXISTING bytes already inside `gguf_path`!
-                wq_ex = _read_existing_gguf_tensor(gq, qt_q, tuple(wq.shape))
-                wk_ex = _read_existing_gguf_tensor(gk, qt_k, tuple(wk.shape))
-                wv_ex = _read_existing_gguf_tensor(gv, qt_v, tuple(wv.shape))
-                wo_ex = _read_existing_gguf_tensor(go, qt_o, tuple(wo.shape))
-                mse_ex = float(((y_attn_clean - _attn_eval(wq_ex, wk_ex, wv_ex, wo_ex)) ** 2).mean().item())
-                mse_new = float(((y_attn_clean - _attn_eval(rec_a["q"], rec_a["k"], rec_a["v"], rec_a["o"])) ** 2).mean().item())
-                if mse_new < mse_ex:
-                    for gn, key_s, qt_s in ((gq, "q", qt_q), (gk, "k", qt_k), (gv, "v", qt_v), (go, "o", qt_o)):
-                        accepted_patches[gn] = (entries[gn].ggml_type, raw_a[key_s])
-                    mse_ratios.append(mse_ex / max(mse_new, 1e-12))
-                    sqnr_gains.append(10.0 * math.log10(max(mse_ex, 1e-12) / max(mse_new, 1e-12)))
-                    total_dcd_flips += int(a_rep.get("dcd_flips", 0))
-                else:
-                    skipped += 4
-            else:
-                # Per-tensor refinement for whichever projections are in supported direct-GGML formats
+            is_standard_gqa = (
+                head_dim > 0
+                and int(wq.shape[0]) == nh_q * head_dim
+                and int(wk.shape[0]) == nh_kv * head_dim
+                and int(wv.shape[0]) == nh_kv * head_dim
+                and int(wo.shape[1]) == nh_q * head_dim
+            )
+            if not is_standard_gqa:
+                # Hybrid / gated-Q attention (e.g. Qwen4 q_proj = 2*nh_q*hd):
+                # Refine Q/K/V per-tensor via OBC+DCD using exact input `h_an_2d`, and DO NOT skip the MLP/Shared-Expert block!
                 for gn, wt, qt_s in ((gq, wq, qt_q), (gk, wk, qt_k), (gv, wv, qt_v)):
-                    if not qt_s:
+                    if not qt_s or int(wt.shape[1]) != int(h_an_2d.shape[1]):
                         continue
                     w_ex = _read_existing_gguf_tensor(gn, qt_s, tuple(wt.shape))
                     y_t = h_an_2d @ wt.T
@@ -518,36 +483,100 @@ def refine_gguf_inplace_from_checkpoint(
                         total_dcd_flips += int(m_n.get("dcd_flips", 0))
                     else:
                         skipped += 1
-                if qt_o:
-                    # Use clean/existing context for o_proj
-                    a_in = _attn_eval(wq, wk, wv, torch.eye(wo.shape[1], device=dev)).reshape(-1, wo.shape[1])
-                    w_ex = _read_existing_gguf_tensor(go, qt_o, tuple(wo.shape))
-                    y_t = a_in @ wo.T
-                    mse_ex = float(((y_t - a_in @ w_ex.T) ** 2).mean().item())
-                    raw_n, w_n, m_n = quantize_obc_ggml(wo, qt_o, calib_x=a_in, dcd_sweeps=dcd_sweeps, distill_steps=distill_steps, device=str(dev))
-                    mse_n = float(((y_t - a_in @ w_n.T) ** 2).mean().item())
-                    if mse_n < mse_ex:
-                        accepted_patches[go] = (entries[go].ggml_type, raw_n)
-                        mse_ratios.append(mse_ex / max(mse_n, 1e-12))
-                        sqnr_gains.append(10.0 * math.log10(max(mse_ex, 1e-12) / max(mse_n, 1e-12)))
-                        total_dcd_flips += int(m_n.get("dcd_flips", 0))
+                del wq, wk, wv, wo
+            else:
+                rep = max(1, nh_q // max(nh_kv, 1))
+
+                def _attn_eval(qw: torch.Tensor, kw: torch.Tensor, vw: torch.Tensor, ow: torch.Tensor) -> torch.Tensor:
+                    q = F.linear(h_an, qw).view(bsz, slen, nh_q, head_dim).transpose(1, 2)
+                    k = F.linear(h_an, kw).view(bsz, slen, nh_kv, head_dim).transpose(1, 2)
+                    v = F.linear(h_an, vw).view(bsz, slen, nh_kv, head_dim).transpose(1, 2)
+                    if rep > 1:
+                        k = k.repeat_interleave(rep, dim=1)
+                        v = v.repeat_interleave(rep, dim=1)
+                    sc = (q @ k.transpose(-2, -1)) / math.sqrt(float(head_dim))
+                    if mask is not None:
+                        sc = sc + mask
+                    a = (F.softmax(sc, dim=-1) @ v).transpose(1, 2).contiguous().view(bsz, slen, nh_q * head_dim)
+                    return F.linear(a, ow)
+
+                y_attn_clean = _attn_eval(wq, wk, wv, wo)
+
+                if qt_q and qt_k and qt_v and qt_o:
+                    raw_a, rec_a, a_rep = quantize_coupled_attention_ggml(
+                        wq, wk, wv, wo, h_an,
+                        num_heads=nh_q, num_kv_heads=nh_kv,
+                        qt_q=qt_q, qt_k=qt_k, qt_v=qt_v, qt_o=qt_o,
+                        dcd_sweeps=dcd_sweeps, distill_steps=distill_steps, device=str(dev),
+                    )
+                    # Compare strictly against EXISTING bytes already inside `gguf_path`!
+                    wq_ex = _read_existing_gguf_tensor(gq, qt_q, tuple(wq.shape))
+                    wk_ex = _read_existing_gguf_tensor(gk, qt_k, tuple(wk.shape))
+                    wv_ex = _read_existing_gguf_tensor(gv, qt_v, tuple(wv.shape))
+                    wo_ex = _read_existing_gguf_tensor(go, qt_o, tuple(wo.shape))
+                    mse_ex = float(((y_attn_clean - _attn_eval(wq_ex, wk_ex, wv_ex, wo_ex)) ** 2).mean().item())
+                    mse_new = float(((y_attn_clean - _attn_eval(rec_a["q"], rec_a["k"], rec_a["v"], rec_a["o"])) ** 2).mean().item())
+                    if mse_new < mse_ex:
+                        for gn, key_s, qt_s in ((gq, "q", qt_q), (gk, "k", qt_k), (gv, "v", qt_v), (go, "o", qt_o)):
+                            accepted_patches[gn] = (entries[gn].ggml_type, raw_a[key_s])
+                        mse_ratios.append(mse_ex / max(mse_new, 1e-12))
+                        sqnr_gains.append(10.0 * math.log10(max(mse_ex, 1e-12) / max(mse_new, 1e-12)))
+                        total_dcd_flips += int(a_rep.get("dcd_flips", 0))
                     else:
-                        skipped += 1
+                        skipped += 4
+                else:
+                    # Per-tensor refinement for whichever projections are in supported direct-GGML formats
+                    for gn, wt, qt_s in ((gq, wq, qt_q), (gk, wk, qt_k), (gv, wv, qt_v)):
+                        if not qt_s:
+                            continue
+                        w_ex = _read_existing_gguf_tensor(gn, qt_s, tuple(wt.shape))
+                        y_t = h_an_2d @ wt.T
+                        mse_ex = float(((y_t - h_an_2d @ w_ex.T) ** 2).mean().item())
+                        raw_n, w_n, m_n = quantize_obc_ggml(wt, qt_s, calib_x=h_an_2d, dcd_sweeps=dcd_sweeps, distill_steps=distill_steps, device=str(dev))
+                        mse_n = float(((y_t - h_an_2d @ w_n.T) ** 2).mean().item())
+                        if mse_n < mse_ex:
+                            accepted_patches[gn] = (entries[gn].ggml_type, raw_n)
+                            mse_ratios.append(mse_ex / max(mse_n, 1e-12))
+                            sqnr_gains.append(10.0 * math.log10(max(mse_ex, 1e-12) / max(mse_n, 1e-12)))
+                            total_dcd_flips += int(m_n.get("dcd_flips", 0))
+                        else:
+                            skipped += 1
+                    if qt_o:
+                        # Use clean/existing context for o_proj
+                        a_in = _attn_eval(wq, wk, wv, torch.eye(wo.shape[1], device=dev)).reshape(-1, wo.shape[1])
+                        w_ex = _read_existing_gguf_tensor(go, qt_o, tuple(wo.shape))
+                        y_t = a_in @ wo.T
+                        mse_ex = float(((y_t - a_in @ w_ex.T) ** 2).mean().item())
+                        raw_n, w_n, m_n = quantize_obc_ggml(wo, qt_o, calib_x=a_in, dcd_sweeps=dcd_sweeps, distill_steps=distill_steps, device=str(dev))
+                        mse_n = float(((y_t - a_in @ w_n.T) ** 2).mean().item())
+                        if mse_n < mse_ex:
+                            accepted_patches[go] = (entries[go].ggml_type, raw_n)
+                            mse_ratios.append(mse_ex / max(mse_n, 1e-12))
+                            sqnr_gains.append(10.0 * math.log10(max(mse_ex, 1e-12) / max(mse_n, 1e-12)))
+                            total_dcd_flips += int(m_n.get("dcd_flips", 0))
+                        else:
+                            skipped += 1
 
-            h_cur = h_cur + y_attn_clean
-            del wq, wk, wv, wo, y_attn_clean
+                h_cur = h_cur + y_attn_clean
+                del wq, wk, wv, wo, y_attn_clean
 
-        # --- 2. SwiGLU MLP Block (Coupled BRECQ Gate + Up -> Down!) ---
+        # --- 2. SwiGLU MLP & MoE Shared-Expert Blocks (Coupled BRECQ Gate + Up -> Down!) ---
         fn_hk = gguf_to_hf.get(f"blk.{li}.ffn_norm.weight")
         h_fn = _rmsnorm(h_cur, _load_hf(fn_hk) if fn_hk else None)
         h_fn_2d = h_fn.reshape(-1, hidden_sz)
 
-        gg, gu, gd = f"blk.{li}.ffn_gate.weight", f"blk.{li}.ffn_up.weight", f"blk.{li}.ffn_down.weight"
-        qt_g, qt_u, qt_d = _is_refinable(gg), _is_refinable(gu), _is_refinable(gd)
-        has_all_mlp_hf = all(g in gguf_to_hf for g in (gg, gu, gd))
-
-        if has_all_mlp_hf:
+        swiglu_triples = (
+            (f"blk.{li}.ffn_gate.weight", f"blk.{li}.ffn_up.weight", f"blk.{li}.ffn_down.weight", True),
+            (f"blk.{li}.ffn_gate_shexp.weight", f"blk.{li}.ffn_up_shexp.weight", f"blk.{li}.ffn_down_shexp.weight", True),
+        )
+        for gg, gu, gd, update_residual in swiglu_triples:
+            qt_g, qt_u, qt_d = _is_refinable(gg), _is_refinable(gu), _is_refinable(gd)
+            if not all(g in gguf_to_hf for g in (gg, gu, gd)):
+                continue
             wg, wu, wd = _load_hf(gguf_to_hf[gg]), _load_hf(gguf_to_hf[gu]), _load_hf(gguf_to_hf[gd])
+            if int(wg.shape[1]) != hidden_sz or int(wu.shape[1]) != hidden_sz or int(wd.shape[1]) != int(wg.shape[0]):
+                del wg, wu, wd
+                continue
             h_mid_clean = F.silu(F.linear(h_fn_2d, wg)) * F.linear(h_fn_2d, wu)
             y_mlp_clean = F.linear(h_mid_clean, wd)
 
@@ -589,7 +618,8 @@ def refine_gguf_inplace_from_checkpoint(
                     else:
                         skipped += 1
 
-            h_cur = h_cur + y_mlp_clean.view(bsz, slen, hidden_sz)
+            if update_residual:
+                h_cur = h_cur + y_mlp_clean.view(bsz, slen, hidden_sz)
             del wg, wu, wd, h_mid_clean, y_mlp_clean
 
     patch_res = {"patched_tensors": 0, "bytes_written": 0, "gguf_path": str(gp)}

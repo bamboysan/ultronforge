@@ -140,7 +140,6 @@ class ParityRecoveryConfig(BaseModel):
 
 
 GPU_FORMAT_IDS = {
-    "ULTRON_X_HYPER", "ULTRON_X_SUB10GB", "ULTRON_X_EXTREME", "ULTRON_X_ULTRA",
     "FP8_E4M3", "FP8_E5M2", "AWQ_INT4", "GPTQ_INT4",
     "HQQ_4BIT", "HQQ_3BIT", "HQQ_2BIT", "BNB_INT8", "BNB_NF4",
 }

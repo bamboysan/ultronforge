@@ -95,18 +95,18 @@ def test_hf_model_card_shows_measured_artifact_size_and_serve_cmd() -> None:
         name="demo_model",
         source=ModelSourceSpec(input="org/demo-model"),
     )
-    rec.compress.quantization = QuantizationConfig(target_format="ULTRON_X_SUB10GB")
+    rec.compress.quantization = QuantizationConfig(target_format="ULTRON_GGUF_DYNAMIC")
     card = generate_hf_model_card(
         rec,
         resolved_base_repo="org/demo-model",
-        actual_artifact={"format": "ULTRON_X_SUB10GB", "size_gb": 11.84, "compression_ratio": 8.94},
+        actual_artifact={"format": "ULTRON_GGUF_DYNAMIC", "size_gb": 11.84, "compression_ratio": 8.94},
     )
     assert "| Path | Format | Measured Size |" in card
     assert "11.84 GB (8.94x smaller)" in card
-    assert "ultronforge serve" in card
+    assert "ollama run" in card
 
 
-def test_global_open_source_cleanliness_and_runner_v05_guards() -> None:
+def test_global_open_source_cleanliness_and_runner_v50_guards() -> None:
     root = Path(__file__).resolve().parents[1]
     forbidden = ["bamboyid", "colab l4", "nvidia l4", "5tb", "laptop 14", "runs_on_local_14gb", "upload_large_folder"]
     scan_files = (
@@ -126,12 +126,7 @@ def test_global_open_source_cleanliness_and_runner_v05_guards() -> None:
     assert 'publish_staging_{target_fmt.lower()}' in runner_src
     assert 'if target_fmt in ("AWQ_INT4", "GPTQ_INT4"):' in runner_src
     assert "actual_artifact=produced_artifact" in runner_src
-
-    stream_src = (root / "src" / "ultronforge" / "compress" / "ultron_x_stream_pt.py").read_text(encoding="utf-8")
-    ast.parse(stream_src)
-    assert "_spectral_leverage_salience_pt" in stream_src
-    assert "adaptive_fidelity_floor" in stream_src
-    assert "math.gcd(" in stream_src
+    assert "copy_checkpoint_metadata" in runner_src
 
 
 def test_commercial_studio_ui_and_svg_brand_assets() -> None:
