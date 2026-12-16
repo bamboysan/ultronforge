@@ -108,76 +108,130 @@ def _run_convert_hf_to_gguf(
         _run_live_cmd(f'"{sys.executable}" "{conv_script}" "{src_dir}" --outfile "{outfile}" --outtype {outtype}')
         return
 
-    shim = (
-        "import os, runpy, sys\n"
-        "try:\n"
-        "    import transformers\n"
-        "    import transformers.dynamic_module_utils as _dmu\n"
-        "    _orig_resolve = getattr(_dmu, 'resolve_trust_remote_code', None)\n"
-        "    if _orig_resolve is not None:\n"
-        "        def _patched_resolve(trust_remote_code, *args, **kwargs):\n"
-        "            return True if trust_remote_code is None else _orig_resolve(trust_remote_code, *args, **kwargs)\n"
-        "        _dmu.resolve_trust_remote_code = _patched_resolve\n"
-        "        for _mod_name in (\n"
-        "            'transformers.models.auto.tokenization_auto',\n"
-        "            'transformers.models.auto.configuration_auto',\n"
-        "            'transformers.models.auto.processing_auto',\n"
-        "        ):\n"
-        "            try:\n"
-        "                _m = __import__(_mod_name, fromlist=['resolve_trust_remote_code'])\n"
-        "                if hasattr(_m, 'resolve_trust_remote_code'):\n"
-        "                    setattr(_m, 'resolve_trust_remote_code', _patched_resolve)\n"
-        "            except Exception:\n"
-        "                pass\n"
-        "    for _cls_name in ('AutoTokenizer', 'AutoConfig', 'AutoProcessor'):\n"
-        "        _cls = getattr(transformers, _cls_name, None)\n"
-        "        if _cls is not None and hasattr(_cls, 'from_pretrained'):\n"
-        "            _orig_fp = _cls.from_pretrained.__func__\n"
-        "            def _make_wrap(_fn):\n"
-        "                @classmethod\n"
-        "                def _wrapped(cls, *args, **kwargs):\n"
-        "                    if kwargs.get('trust_remote_code') is None:\n"
-        "                        kwargs['trust_remote_code'] = True\n"
-        "                    return _fn(cls, *args, **kwargs)\n"
-        "                return _wrapped\n"
-        "            _cls.from_pretrained = _make_wrap(_orig_fp)\n"
-        "except Exception:\n"
-        "    pass\n"
-        "script = sys.argv[1]\n"
-        "sys.path.insert(0, os.path.dirname(os.path.abspath(script)))\n"
-        "sys.argv = sys.argv[1:]\n"
-        "runpy.run_path(script, run_name='__main__')\n"
-    )
+    def _build_shim(allow_fast_tok_fallback: bool) -> str:
+        fb_code = (
+            "                    except ImportError:\n"
+            "                        _src_p = str(args[0]) if args else ''\n"
+            "                        if _cls_name == 'AutoTokenizer' and _src_p and os.path.isfile(os.path.join(_src_p, 'tokenizer.json')):\n"
+            "                            from transformers import PreTrainedTokenizerFast\n"
+            "                            return PreTrainedTokenizerFast.from_pretrained(_src_p)\n"
+            "                        raise\n"
+            if allow_fast_tok_fallback
+            else ""
+        )
+        return (
+            "import os, runpy, sys\n"
+            "try:\n"
+            "    import transformers\n"
+            "    import transformers.dynamic_module_utils as _dmu\n"
+            "    _orig_resolve = getattr(_dmu, 'resolve_trust_remote_code', None)\n"
+            "    if _orig_resolve is not None:\n"
+            "        def _patched_resolve(trust_remote_code, *args, **kwargs):\n"
+            "            return True if trust_remote_code is None else _orig_resolve(trust_remote_code, *args, **kwargs)\n"
+            "        _dmu.resolve_trust_remote_code = _patched_resolve\n"
+            "        for _mod_name in (\n"
+            "            'transformers.models.auto.tokenization_auto',\n"
+            "            'transformers.models.auto.configuration_auto',\n"
+            "            'transformers.models.auto.processing_auto',\n"
+            "        ):\n"
+            "            try:\n"
+            "                _m = __import__(_mod_name, fromlist=['resolve_trust_remote_code'])\n"
+            "                if hasattr(_m, 'resolve_trust_remote_code'):\n"
+            "                    setattr(_m, 'resolve_trust_remote_code', _patched_resolve)\n"
+            "            except Exception:\n"
+            "                pass\n"
+            "    for _cls_name in ('AutoTokenizer', 'AutoConfig', 'AutoProcessor'):\n"
+            "        _cls = getattr(transformers, _cls_name, None)\n"
+            "        if _cls is not None and hasattr(_cls, 'from_pretrained'):\n"
+            "            _orig_fp = _cls.from_pretrained.__func__\n"
+            "            def _make_wrap(_fn, _cname=_cls_name):\n"
+            "                @classmethod\n"
+            "                def _wrapped(cls, *args, **kwargs):\n"
+            "                    if kwargs.get('trust_remote_code') is None:\n"
+            "                        kwargs['trust_remote_code'] = True\n"
+            "                    try:\n"
+            "                        return _fn(cls, *args, **kwargs)\n"
+            + (fb_code.replace("_cls_name", "_cname") if fb_code else "                    except Exception:\n                        raise\n")
+            + "                return _wrapped\n"
+            "            _cls.from_pretrained = _make_wrap(_orig_fp)\n"
+            "except Exception:\n"
+            "    pass\n"
+            "script = sys.argv[1]\n"
+            "sys.path.insert(0, os.path.dirname(os.path.abspath(script)))\n"
+            "sys.argv = sys.argv[1:]\n"
+            "runpy.run_path(script, run_name='__main__')\n"
+        )
+
+    import re as _re
+
     print(
         "[GGUF] Custom checkpoint code detected -> enabling non-interactive trust_remote_code shim for convert_hf_to_gguf.py...",
         flush=True,
     )
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
-    cmd_list = [
-        sys.executable,
-        "-c",
-        shim,
-        str(conv_script),
-        str(src_dir),
-        "--outfile",
-        str(outfile),
-        "--outtype",
-        str(outtype),
-    ]
-    proc = subprocess.Popen(
-        cmd_list,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-        env=env,
-    )
-    assert proc.stdout is not None
-    for line in proc.stdout:
-        print(line, end="", flush=True)
-    rc = proc.wait()
-    if rc != 0:
+    installed_pkgs: set[str] = set()
+
+    for attempt in range(3):
+        use_fast_fb = attempt >= 1
+        cmd_list = [
+            sys.executable,
+            "-c",
+            _build_shim(allow_fast_tok_fallback=use_fast_fb),
+            str(conv_script),
+            str(src_dir),
+            "--outfile",
+            str(outfile),
+            "--outtype",
+            str(outtype),
+        ]
+        proc = subprocess.Popen(
+            cmd_list,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            env=env,
+        )
+        assert proc.stdout is not None
+        tail_buf: list[str] = []
+        for line in proc.stdout:
+            print(line, end="", flush=True)
+            tail_buf.append(line)
+            if len(tail_buf) > 120:
+                tail_buf.pop(0)
+        rc = proc.wait()
+        if rc == 0:
+            return
+
+        joined = "".join(tail_buf)
+        missing_pkgs: list[str] = []
+        m_req = _re.search(r"packages that were not found in your environment:\s*([^\n.]+)", joined)
+        if m_req:
+            for tok in _re.split(r"[,\s]+", m_req.group(1).strip()):
+                pkg = tok.strip("`'\".,;")
+                if pkg and _re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", pkg) and pkg not in installed_pkgs:
+                    missing_pkgs.append(pkg)
+        if not missing_pkgs:
+            m_mod = _re.search(r"No module named ['\"]([A-Za-z0-9_.-]+)['\"]", joined)
+            if m_mod:
+                pkg = m_mod.group(1).split(".")[0]
+                if pkg and pkg not in installed_pkgs:
+                    missing_pkgs.append(pkg)
+
+        if attempt < 2 and (missing_pkgs or "ImportError" in joined or "ModuleNotFoundError" in joined):
+            if missing_pkgs:
+                print(f"[GGUF] Custom checkpoint requested missing package(s): {missing_pkgs} -> auto-installing...", flush=True)
+                for pkg in missing_pkgs:
+                    installed_pkgs.add(pkg)
+                subprocess.run([sys.executable, "-m", "pip", "install", "-q", *missing_pkgs], check=False)
+            print("[GGUF] Retrying convert_hf_to_gguf.py (with direct tokenizer.json fallback if needed)...", flush=True)
+            if outfile.exists():
+                try:
+                    outfile.unlink()
+                except OSError:
+                    pass
+            continue
         raise subprocess.CalledProcessError(rc, cmd_list)
 
 

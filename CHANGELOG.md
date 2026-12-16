@@ -2,6 +2,15 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [4.2.1] - 2026-12-16 (Hotfix: Universal Auto-Install + `tokenizer.json` Fallback in GGUF Converter, Exact PLE Knapsack Isolation & Marginal-Utility Budget Relaxation)
+### Fixed
+- **Universal Dynamic-Module Auto-Install & Direct `tokenizer.json` Fallback (`src/ultronforge/runner.py`):**
+  - `_run_convert_hf_to_gguf` now detects missing packages requested by custom checkpoint code (e.g. `xgrammar`, `tiktoken`, `einops`) from `transformers/dynamic_module_utils.py`, auto-installs them via `pip`, and includes an automatic `PreTrainedTokenizerFast.from_pretrained` fallback if an optional package cannot be installed.
+- **Exact PLE N-Gram Knapsack Isolation & Dual Min-Heap Budget Relaxation (`src/ultronforge/compress/gguf_knapsack.py`):**
+  - Prevented 1D/auxiliary PLE norm/conv tensors (e.g. `ple_embedding.norm_conv.weight`) from merging into `per_layer_token_embd.weight` and forcing all 20.48B N-gram params to `F16` (`45.10 GB` prediction bug!).
+  - Replaced `importance_weight` relaxation with an exact marginal-distortion-per-byte min-heap so giant middle MoE layers absorb strict size budgets first while small critical Attention (`Q/K/V/O`) and Shared Expert layers remain protected at `IQ4_XS`/`Q4_K`/`Q6_K`.
+  - Fixed uniform distortion baseline comparison to evaluate apples-to-apples at matching legal GGUF byte size (`<= cur_bytes * 1.02`).
+
 ## [4.2.0] - 2026-12-16 (Global Open-Source Release Hardening: True O(1-Layer) REAP-OMP+ Streaming, Serve Parallel Context Scaling, Transient-Error Eval Retry & Compact Quantize Regexes)
 ### Fixed & Upgraded
 - **True `O(1 layer)` Shard-Streaming REAP-OMP+ MoE Compaction (`src/ultronforge/compress/gguf_reap.py`):**

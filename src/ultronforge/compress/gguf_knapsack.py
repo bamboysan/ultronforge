@@ -95,7 +95,10 @@ def to_llama_tensor_type_enum(qtype: str) -> str:
 def hf_key_to_gguf_name(key: str) -> str:
     """Map standard Hugging Face tensor names to canonical `llama.cpp` GGUF tensor names."""
     low = key.lower()
-    if "ngram_embedding" in low or "ple_embedding" in low:
+    if (
+        ("ngram_embedding" in low or low.endswith(("ple_embedding.weight", "per_layer_token_embd.weight")))
+        and not any(bad in low for bad in ("norm", "conv", "bias", "scale", "key", "value", "query"))
+    ):
         return "per_layer_token_embd.weight"
     if low.endswith("embed_tokens.weight") or low == "token_embd.weight":
         return "token_embd.weight"
@@ -241,7 +244,10 @@ def _infer_tensor_role_and_prior(
         return "lm_head", None, 7.5, "Q4_K", True
     if any(s in low for s in ("embed_tokens", "token_embd")) and "ngram" not in low:
         return "embed", None, 5.5, "Q4_K", True
-    if any(s in low for s in ("ngram_embedding", "ple_embedding", "engram")):
+    if (
+        any(s in low for s in ("ngram_embedding", "engram"))
+        or low.endswith(("ple_embedding.weight", "per_layer_token_embd.weight"))
+    ) and not any(bad in low for bad in ("norm", "conv", "bias", "scale", "key", "value", "query")):
         # PLE/N-gram tables often have narrow row dim (e.g. ne[0]=128 -> QK=32 only, not QK_K=256!)
         row_dim = int(shape[-1]) if shape else 0
         min_ple_q = "IQ2_XXS" if (row_dim > 0 and row_dim % 256 == 0) else ("IQ4_NL" if (row_dim > 0 and row_dim % 32 == 0) else "F16")
@@ -434,7 +440,8 @@ def solve_knapsack_mixed_precision(
     group_order: list[str] = []
     for it in items:
         is_canonical = it.gguf_name in ("per_layer_token_embd.weight", "token_embd.weight", "output.weight", "output_norm.weight") or it.gguf_name.startswith("blk.")
-        gkey = it.gguf_name if is_canonical else f"__raw__:{it.key}"
+        # NEVER merge an unquantizable 1D/small tensor with quantizable bulk weight shards!
+        gkey = it.gguf_name if (is_canonical and it.quantizable) else f"__raw__:{it.key}"
         if gkey not in grouped_map:
             grouped_map[gkey] = []
             group_order.append(gkey)
@@ -530,20 +537,33 @@ def solve_knapsack_mixed_precision(
         for i in range(len(solved_items))
     )
 
-    # 2. If safe floor exceeds strict target budget, relax lowest-criticality non-router tensors gracefully (within legal rungs)
+    # 2. If safe floor exceeds strict target budget, relax lowest marginal distortion-per-byte tensors first!
+    #    (Exact mathematical dual of Step 3: giant insensitive middle MoE tensors absorb budget pressure FIRST,
+    #    keeping small high-criticality Attention, Shared Expert, Embed & Output layers protected!)
     if cur_bytes > target_bytes:
-        relax_order = sorted(
-            [i for i in range(len(solved_items)) if cur_pos[i] > 0 and solved_items[i].role != "router"],
-            key=lambda i: solved_items[i].importance_weight,
-        )
-        for i in relax_order:
-            while cur_pos[i] > 0 and cur_bytes > target_bytes:
-                old_b = solved_items[i].bytes_for(_qtype_at(i, cur_pos[i]))
-                cur_pos[i] -= 1
-                new_b = solved_items[i].bytes_for(_qtype_at(i, cur_pos[i]))
-                cur_bytes -= (old_b - new_b)
-            if cur_bytes <= target_bytes:
-                break
+        def _relax_penalty_per_byte(idx: int) -> float:
+            it = solved_items[idx]
+            cur_qt = _qtype_at(idx, cur_pos[idx])
+            prev_qt = _qtype_at(idx, cur_pos[idx] - 1)
+            db = max(it.bytes_for(cur_qt) - it.bytes_for(prev_qt), 1)
+            dd = max(it.distortion_for(prev_qt) - it.distortion_for(cur_qt), 0.0)
+            return dd / float(db)
+
+        relax_heap: list[tuple[float, int]] = []
+        for idx in range(len(solved_items)):
+            if cur_pos[idx] > 0 and solved_items[idx].role != "router":
+                heapq.heappush(relax_heap, (_relax_penalty_per_byte(idx), idx))
+
+        while relax_heap and cur_bytes > target_bytes:
+            _, idx = heapq.heappop(relax_heap)
+            if cur_pos[idx] <= 0:
+                continue
+            old_b = solved_items[idx].bytes_for(_qtype_at(idx, cur_pos[idx]))
+            cur_pos[idx] -= 1
+            new_b = solved_items[idx].bytes_for(_qtype_at(idx, cur_pos[idx]))
+            cur_bytes -= (old_b - new_b)
+            if cur_pos[idx] > 0:
+                heapq.heappush(relax_heap, (_relax_penalty_per_byte(idx), idx))
 
     # 3. Marginal-utility max-heap greedy MCKP: upgrade tensor with highest distortion reduction per extra byte!
     #    Push (-gain_per_byte, item_i, target_pos_in_valid_rungs)
@@ -613,10 +633,33 @@ def solve_knapsack_mixed_precision(
                 by_bytes_q[qt] += it.bytes_for(qt)
 
     eff_bpw = (cur_bytes * 8.0) / max(float(total_params), 1.0)
-    # Closest uniform ggml type at or below effective BPW (for apples-to-apples comparison)
-    unif_candidates = [t for t in ladder if GGML_BPW_MAP[t] <= eff_bpw + 0.05]
-    unif_q = unif_candidates[-1] if unif_candidates else ladder[0]
-    unif_dist = sum(it.distortion_for(unif_q) for it in solved_items if it.quantizable)
+
+    # Exact budget-matched apples-to-apples uniform baseline (highest legal uniform ggml type fitting <= cur_bytes * 1.02!)
+    def _eval_uniform(cand_q: str) -> tuple[int, float]:
+        u_bytes = 0
+        u_dist = 0.0
+        for i, it in enumerate(solved_items):
+            if not it.quantizable or cur_pos[i] < 0:
+                u_bytes += it.bytes_for("F16")
+                continue
+            row_dim = int(it.shape[-1]) if it.shape else 0
+            if row_dim > 0 and (row_dim % GGML_BLOCK_SIZE_MAP.get(cand_q, 256) != 0):
+                legal_u = ladder[valid_rungs[i][0]]
+            else:
+                legal_u = cand_q
+            u_bytes += it.bytes_for(legal_u)
+            u_dist += it.distortion_for(legal_u)
+        return u_bytes, u_dist
+
+    unif_q = ladder[0]
+    _, unif_dist = _eval_uniform(unif_q)
+    for cand_q in ladder:
+        ub, ud = _eval_uniform(cand_q)
+        if ub <= target_bytes:
+            unif_q = cand_q
+            unif_dist = ud
+        else:
+            break
     dom_q = by_bytes_q.most_common(1)[0][0] if by_bytes_q else unif_q
     # Prefer standard llama-quantize base preset names
     dom_preset_map = {"Q3_K": "Q3_K_M", "Q4_K": "Q4_K_M", "Q5_K": "Q5_K_M"}

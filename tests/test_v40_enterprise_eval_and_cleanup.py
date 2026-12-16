@@ -309,7 +309,7 @@ def test_v40_managed_llama_server_health_gate_and_gguf_finder(tmp_path: Path) ->
     ple_items = [
         TensorSensitivityItem(
             key=f"model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_{i}.weight",
-            gguf_name="per_layer_token_embd.weight",
+            gguf_name=hf_key_to_gguf_name(f"model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_{i}.weight"),
             numel=1_000_000 * 128,
             shape=(1_000_000, 128),
             importance_weight=10.0,
@@ -320,21 +320,46 @@ def test_v40_managed_llama_server_health_gate_and_gguf_finder(tmp_path: Path) ->
         )
         for i in range(4)
     ] + [
+        # Auxiliary 1D PLE norm MUST NOT poison per_layer_token_embd.weight into F16!
+        TensorSensitivityItem(
+            key="model.language_model.layers.1.ple.ple_embedding.norm_conv.weight",
+            gguf_name=hf_key_to_gguf_name("model.language_model.layers.1.ple.ple_embedding.norm_conv.weight"),
+            numel=8192,
+            shape=(8192,),
+            importance_weight=10.0,
+            kurtosis=3.0,
+            min_quant="F16",
+            quantizable=False,
+            role="protected_small",
+        ),
+        TensorSensitivityItem(
+            key="model.layers.0.self_attn.v_proj.weight",
+            gguf_name="blk.0.attn_v.weight",
+            numel=2048 * 512,
+            shape=(512, 2048),
+            importance_weight=4800.0,
+            kurtosis=3.2,
+            min_quant="IQ4_XS",
+            quantizable=True,
+            role="attn_vo",
+        ),
         TensorSensitivityItem(
             key="model.layers.0.mlp.experts.down_proj.weight",
             gguf_name="blk.0.ffn_down_exps.weight",
             numel=256 * 2048 * 512,
             shape=(256, 2048, 512),
-            importance_weight=25.0,
+            importance_weight=25000.0,
             kurtosis=3.5,
             min_quant="IQ2_XXS",
             quantizable=True,
             role="ffn_down",
-        )
+        ),
     ]
     ple_plan = solve_knapsack_mixed_precision(ple_items, target_gb=0.35)
-    # ne[0]=128 MUST receive a QK=32 legal quant (IQ4_NL or Q8_0), NEVER a QK_K=256 type!
+    # ne[0]=128 MUST receive a QK=32 legal quant (IQ4_NL or Q8_0), NEVER F16 or QK_K=256!
     assert ple_plan.gguf_assignments["per_layer_token_embd.weight"] in ("IQ4_NL", "Q8_0")
+    assert ple_plan.gguf_assignments["blk.0.attn_v.weight"] in ("IQ4_XS", "IQ4_NL", "Q4_K", "Q5_K", "Q6_K", "Q8_0")
+    assert ple_plan.distortion_reduction_ratio >= 1.0
     assert len({ple_plan.assignments[f"model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_{i}.weight"] for i in range(4)}) == 1
 
     fake_ple_gguf = tmp_path / "ple_model.gguf"
