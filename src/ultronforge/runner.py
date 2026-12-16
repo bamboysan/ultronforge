@@ -581,10 +581,12 @@ def run_compression_pipeline(
             rotation_report: Optional[dict[str, Any]] = None
             knapsack_summary: Optional[dict[str, Any]] = None
             brecq_report: Optional[dict[str, Any]] = None
+            reap_report: Optional[dict[str, Any]] = None
             if state.is_stage_done(gguf_out_stage) and verify_gguf_file(out_gguf, expected_size=out_stage_meta.get("size_bytes")):
                 rotation_report = out_stage_meta.get("rotation_report")
                 knapsack_summary = out_stage_meta.get("knapsack_plan")
                 brecq_report = out_stage_meta.get("brecq_refiner")
+                reap_report = out_stage_meta.get("reap_compaction")
                 print(
                     f"[GGUF Resume] Reusing ALREADY VERIFIED final output -> {out_gguf.name} "
                     f"({out_gguf.stat().st_size/(1024**3):.2f} GB, jumping straight to Publish!)",
@@ -595,8 +597,55 @@ def run_compression_pipeline(
                     print(f"[Resume Guard] Final GGUF {out_gguf.name} incomplete/missing -> re-running cleanly...", flush=True)
                     state.unmark_stage_done(gguf_out_stage)
 
-                # --- HYPERION-GGUF Fase 1: Automated Gauge Discovery (AGD — 0% Ollama runtime overhead!) ---
+                # --- HYPERION-GGUF Fase 3: Joint Rate-Distortion REAP-OMP+ MoE & Zipfian PLE Compaction ---
                 gguf_src_dir = source_dir
+                reap_dir = active_root / "reap_compacted_checkpoint"
+                if (
+                    qcfg.enable_reap_moe_compaction
+                    and target_fmt not in ("F16", "BF16")
+                    and profile.is_moe
+                    and profile.num_experts > max(2, profile.num_active_experts)
+                    and qcfg.target_size_gb is not None
+                ):
+                    reap_meta = state.get_stage_meta("gguf_reap_done")
+                    if state.is_stage_done("gguf_reap_done") and (reap_dir / "config.json").exists():
+                        gguf_src_dir = reap_dir
+                        reap_report = reap_meta.get("report")
+                        print(f"[HYPERION-GGUF Fase 3] Reusing verified REAP-OMP+ compacted checkpoint -> {reap_dir}", flush=True)
+                    else:
+                        from ultronforge.compress.gguf_knapsack import profile_checkpoint_for_knapsack
+                        from ultronforge.compress.gguf_reap import (
+                            compact_moe_checkpoint_streaming,
+                            solve_joint_reap_knapsack_budget,
+                        )
+
+                        ks_pre = profile_checkpoint_for_knapsack(source_dir)
+                        joint_plan = solve_joint_reap_knapsack_budget(
+                            ks_pre,
+                            target_gb=float(qcfg.target_size_gb),
+                            num_experts=int(profile.num_experts),
+                            top_k=int(profile.num_active_experts or 2),
+                            min_bpw_trigger=float(qcfg.reap_min_bpw_trigger),
+                        )
+                        print(f"[HYPERION-GGUF Fase 3] Joint Budget Check: {joint_plan.reason}", flush=True)
+                        if joint_plan.should_prune_moe:
+                            reap_res = compact_moe_checkpoint_streaming(
+                                source_dir,
+                                reap_dir,
+                                e_keep=joint_plan.target_experts,
+                                device=device,
+                            )
+                            reap_report = {"budget_plan": joint_plan.to_dict(), **reap_res}
+                            if reap_res.get("applied"):
+                                gguf_src_dir = reap_dir
+                                state.mark_stage_done("gguf_reap_done", str(reap_dir), meta={"report": reap_report})
+                                print(
+                                    f"[HYPERION-GGUF Fase 3] REAP-OMP+ Applied ({joint_plan.original_experts}E -> {joint_plan.target_experts}E, "
+                                    f"{reap_res['mean_mse_reduction_vs_standard_reap']}x lower MSE vs Standard REAP, 0% Ollama overhead)!",
+                                    flush=True,
+                                )
+
+                # --- HYPERION-GGUF Fase 1: Automated Gauge Discovery (AGD — 0% Ollama runtime overhead!) ---
                 rotated_dir = active_root / "agd_gauge_checkpoint"
                 any_agd_req = (
                     (qcfg.enable_fusable_rotation or qcfg.enable_intra_vo_mla_rotation or qcfg.enable_swiglu_gauge)
@@ -618,7 +667,7 @@ def run_compression_pipeline(
                             flush=True,
                         )
                         agd_res = apply_agd_checkpoint_streaming(
-                            source_dir,
+                            gguf_src_dir,
                             rotated_dir,
                             enable_global_rotation=bool(qcfg.enable_fusable_rotation),
                             allow_hybrid_boundary_rotation=True,
@@ -826,6 +875,7 @@ def run_compression_pipeline(
                             "rotation_report": rotation_report,
                             "knapsack_plan": knapsack_summary,
                             "brecq_refiner": brecq_report,
+                            "reap_compaction": reap_report,
                         },
                     )
 
@@ -834,6 +884,8 @@ def run_compression_pipeline(
                             inter_gguf.unlink()
                         if rotated_dir.exists() and gguf_src_dir == rotated_dir:
                             shutil.rmtree(rotated_dir, ignore_errors=True)
+                        if reap_dir.exists():
+                            shutil.rmtree(reap_dir, ignore_errors=True)
 
             # Auto-generate ready-to-use Ollama Modelfile alongside the .gguf artifact
             from ultronforge.compress.quantize import generate_ollama_modelfile
@@ -854,6 +906,7 @@ def run_compression_pipeline(
                 "rotation_report": rotation_report,
                 "knapsack_plan": knapsack_summary,
                 "brecq_refiner": brecq_report,
+                "reap_compaction": reap_report,
             }
 
     # Write clean 1-Output HF Model Card & Manifest with ACTUAL measured size

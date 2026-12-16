@@ -186,6 +186,12 @@ Open `notebooks/serve_ultronforge_colab.ipynb` in Google Colab (GPU runtime), pa
                     f"- **Coupled BRECQ + Exact DCD + Scale Self-Distillation Refiner:** `{br_r['patched_tensors']}` tensors patched in-place "
                     f"(`{br_r.get('total_dcd_flips', 0)}` DCD bit-flips, `{br_r.get('mean_mse_reduction_ratio')}x` lower MSE / `+{br_r.get('mean_sqnr_gain_db')} dB`, **0 extra bytes**)"
                 )
+            rp_r = actual_artifact.get("reap_compaction") or {}
+            if rp_r.get("applied"):
+                bullets.append(
+                    f"- **REAP-OMP+ Functional MoE Compaction:** `{rp_r.get('original_experts')}E -> {rp_r.get('kept_experts')}E` "
+                    f"(`{rp_r.get('mean_mse_reduction_vs_standard_reap')}x` lower MSE vs Standard REAP, **100% native Ollama `expert_count`**)"
+                )
             if bullets:
                 v2_notes = "\n### ULTRON-GGUF v2 Optimization Telemetry\n\n" + "\n".join(bullets) + "\n"
         usage_block = f"""{v2_notes}## Download & Usage (100% Native Ollama / LM Studio / `llama.cpp`)

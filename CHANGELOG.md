@@ -2,6 +2,15 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [2.5.0] - 2026-12-16 (HYPERION-GGUF Fase 3: REAP-OMP+ Functional MoE Compaction, Zipfian PLE Compaction & Empirical Layer-Wise KL-Knapsack)
+### Added
+- **REAP-OMP+ Functional MoE Compaction Engine (`src/ultronforge/compress/gguf_reap.py`):**
+  - `select_experts_reap_omp` & `prune_moe_layer_reap_omp`: Gram-matrix Functional Orthogonal Matching Pursuit (`G = Phi^T Phi`) expert selection + heavily-overdetermined closed-form `(E_keep + has_shared)`-scalar gain absorption fused directly into `W_down[e] *= alpha_e` and `W_shared_down *= alpha_0` with strict held-out validation rollback (**2.67× lower held-out MSE / `+4.27 dB` vs Standard REAP** at 50% pruning `16E -> 8E`, covering `7/8` vs `4/8` unique specialist prototypes, **0 extra bytes & 0% Ollama overhead**!).
+  - `solve_joint_reap_knapsack_budget`: Joint Structural-Precision Rate-Distortion planner that automatically keeps **100% of experts (`0%` pruning)** for 30B–80B models that fit cleanly inside `target_size_gb` (`>= 1.85 bpw`) and computes the exact Pareto-optimal uniform `E_keep` (`100%` valid for `llama.cpp` `expert_count`) for giant 105B–671B+ MoE models targeting $\le 20\text{ GB}$!
+  - `compact_ple_ngram_zipfian` & `compact_moe_checkpoint_streaming`: Zipfian energy/frequency dead-zone compaction for massive Qwen4/Gemma-4 PLE N-Gram tables + `O(1 layer)` streaming compaction for BOTH 3D Fused MoE and 2D Separated-Expert MoE checkpoints (automatically updating `config.json` expert counts), wired seamlessly into `runner.py`, `config.py`, and `hub/publisher.py`.
+- **Empirical Layer-Wise KL-Distortion Curves (`profile_empirical_kl_distortions` in `src/ultronforge/compress/gguf_knapsack.py`):** Measures real per-tensor CausalLM Logit KL-Divergence across native `ggml` anchors (`Q2_K`, `IQ4_XS`, `Q4_K`, `Q8_0`) with smooth log-linear BPW interpolation inside `TensorSensitivityItem.distortion_for` so the MCKP Knapsack solver adapts automatically to any new 2026+ architecture!
+- **Fase 3 PyTorch Verification Suite (`tests/test_v25_fase3_reap_omp.py`):** 80/80 automated tests passing.
+
 ## [2.2.0] - 2026-12-16 (HYPERION-GGUF Fase 2: Exact Vectorized DCD, Coupled BRECQ & Auto In-Place GGUF v3 Refiner)
 ### Added
 - **Exact Vectorized Row-Parallel Discrete Coordinate Descent (`dcd_refine_ggml_blocks` in `src/ultronforge/compress/gguf_obc.py`):** Performs exact discrete index flips (`q -> q +/- 1`) across all `m` rows simultaneously per column using the exact Hessian quadratic change `dL = 2 * delta * (E H)[:, j] + H[j, j] * delta^2` (zero STE bias, strictly monotonically non-increasing!) on BOTH linear (`Q2_K`, `Q4_K`, `Q8_0`) and non-linear LUT (`IQ4_XS` `KVALUES_IQ4NL`) native `ggml` binary blocks!

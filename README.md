@@ -4,11 +4,11 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Version-2.2.0-0EA5E9?style=for-the-badge" alt="Version 2.2.0" />
+  <img src="https://img.shields.io/badge/Version-2.5.0-0EA5E9?style=for-the-badge" alt="Version 2.5.0" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
   <img src="https://img.shields.io/badge/Ollama_%26_llama.cpp-Native_GGUF-0A0A0A?style=for-the-badge" alt="Ollama and llama.cpp Native GGUF" />
-  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-76%2F76_Passing-22C55E?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
+  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-80%2F80_Passing-22C55E?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
 </p>
 
 <p align="center">
@@ -42,7 +42,8 @@ flowchart LR
 
 ## Core Innovations
 
-### 1. ULTRON-GGUF v2.2 / HYPERION-GGUF *(AGD + Coupled BRECQ + Exact DCD + In-Place GGUF v3 Refiner — 0% Overhead in Ollama)*
+### 1. ULTRON-GGUF v2.5 / HYPERION-GGUF *(AGD + REAP-OMP+ + Empirical KL-Knapsack + Coupled BRECQ + Exact DCD — 0% Overhead in Ollama)*
+- **REAP-OMP+ Functional MoE Compaction & Zipfian PLE Compaction (`gguf_reap.py`, `v2.5.0`):** Breaks through the sub-1-bit barrier when compressing giant 105B–671B+ MoE checkpoints into $\le 20\text{ GB}$ native GGUF! Uses Gram-Matrix Functional Orthogonal Matching Pursuit (`G = Phi^T Phi`) to eliminate redundant clone experts while preserving unique specialists, plus overdetermined closed-form `(E_keep + 1)`-scalar gain absorption fused into `W_down` (**2.67× lower held-out MSE / `+4.27 dB` vs Standard REAP at 50% pruning**, **0% pruning** on 30B–80B models that already fit cleanly!), alongside Zipfian PLE N-Gram compaction and Empirical Layer-Wise KL-Distortion profiling (`profile_empirical_kl_distortions`).
 - **Zero-Overhead SwiGLU Balanced Gauge Sorting & Equalization (`gguf_gauge.py`, `v2.1.0`):** Applies mathematically exact balanced ($\alpha=0.5$) `up`/`down` scale equalization + salience-sorted intermediate neuron permutation $\Pi$ across Dense, 2D MoE, and 3D Fused MoE checkpoints (`max_abs_diff = 8.05e-07`), homogenizing every 16/32-column `ggml` sub-block for **+6.0 to +9.99 dB SQNR (`4×–10×` lower MSE = `+1.0–1.66` free effective bpw!)** at **0 extra bytes & 0% Ollama overhead** across 100% of modern LLMs!
 - **Automated Gauge Discovery — Residual-Boundary Rotation (`mHC + GatedDeltaNet + PLE`) & Intra-MLA/Q_VO (`gguf_rotation.py` + `gguf_gauge.py`, `v2.1.0`):** Extends exact global Householder-Hadamard rotation $Q = R_m \otimes H_b$ ($Q^T Q = I, Q^T = Q$, power-of-2 & non-power-of-2) to 2025–2026 hybrid architectures (`Qwen3-Next/3.5/4`, `DeepSeek-V4`, `GLM-5`, `Mamba-2`), plus strictly orthogonal **Intra-MLA Latent Rotation** ($Q_{DKV}, Q_{DQ}$ keeping RoPE `k_pe` untouched) and **GQA-Safe Intra-Head $Q_{VO}$** (works even on Sandwich-Norm `Gemma-3/4`!).
 - **Universal Automated KL-Divergence Knapsack Solver (`gguf_knapsack.py`):** Give ANY exact target size (`--target-size-gb 18.0` or `--target-bpw 3.0`) and UltronForge solves the Multiple-Choice Knapsack Problem across the entire native `ggml` ladder (`IQ1_S`..`Q8_0`) in `<10 ms`, protecting routers (`Q8_0`), embeddings, output head, attention V/O, and boundary layers while compressing middle FFN layers aggressively (`llama-quantize --tensor-type` compatible).

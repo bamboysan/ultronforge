@@ -122,6 +122,7 @@ class TensorSensitivityItem:
     quantizable: bool = True
     layer_idx: Optional[int] = None
     role: str = "ffn"
+    empirical_distortions: dict[str, float] = field(default_factory=dict)
 
     def bytes_for(self, qtype: str) -> int:
         if not self.quantizable:
@@ -130,9 +131,31 @@ class TensorSensitivityItem:
         return max(32, int(math.ceil((self.numel * bpw) / 8.0)))
 
     def distortion_for(self, qtype: str) -> float:
-        """Expected activation-weighted KL/MSE distortion proxy D_i(q) (strictly decreasing with higher bpw)."""
+        """Expected or empirically measured KL/MSE distortion D_i(q) (strictly decreasing with higher bpw)."""
         if not self.quantizable:
             return 0.0
+        if self.empirical_distortions:
+            if qtype in self.empirical_distortions:
+                return float(self.empirical_distortions[qtype])
+            # Smooth log-linear interpolation vs BPW across measured anchor points
+            anchors = sorted(
+                ((GGML_BPW_MAP[k], max(float(v), 1e-12)) for k, v in self.empirical_distortions.items() if k in GGML_BPW_MAP),
+                key=lambda x: x[0],
+            )
+            if anchors:
+                bpw = GGML_BPW_MAP[qtype]
+                if bpw <= anchors[0][0]:
+                    # Extrapolate upward below lowest measured anchor at Shannon slope 2^(-2*delta_bpw)
+                    return float(anchors[0][1] * (2.0 ** (2.0 * (anchors[0][0] - bpw))))
+                if bpw >= anchors[-1][0]:
+                    return float(anchors[-1][1] * (2.0 ** (-2.0 * (bpw - anchors[-1][0]))))
+                for idx in range(len(anchors) - 1):
+                    b0, d0 = anchors[idx]
+                    b1, d1 = anchors[idx + 1]
+                    if b0 <= bpw <= b1:
+                        t = (bpw - b0) / max(b1 - b0, 1e-6)
+                        log_d = (1.0 - t) * math.log(d0) + t * math.log(d1)
+                        return float(math.exp(log_d))
         base_sqnr = GGML_SQNR_MAP[qtype]
         bpw = GGML_BPW_MAP[qtype]
         # Heavy-tailed outliers (high excess kurtosis) hurt ultra-low-bit formats disproportionately more than Q6_K/Q8_0
@@ -477,3 +500,64 @@ def solve_knapsack_mixed_precision(
         gguf_assignments=gguf_assignments,
         tier_histogram=dict(sorted(hist.items(), key=lambda kv: GGML_RANK_MAP.get(kv[0], 99))),
     )
+
+
+def profile_empirical_kl_distortions(
+    items: list[TensorSensitivityItem],
+    state_dict: dict[str, Any],
+    forward_fn: Any,
+    *,
+    anchor_types: tuple[str, ...] = ("Q2_K", "IQ4_XS", "Q4_K", "Q8_0"),
+    device: str = "cpu",
+) -> dict[str, dict[str, float]]:
+    """Measure TRUE empirical per-tensor CausalLM Logit KL-Divergence curves `D_i(q)` across real `ggml` formats!
+
+    Temporarily swaps 1 tensor `i` at a time with its bit-exact `ggml` quantized version, evaluates
+    `D_KL(P_ref || P_{i->q})` via `forward_fn(state_dict)`, enforces a strictly decreasing monotone
+    envelope vs BPW, and stores the measured curve directly inside `item.empirical_distortions`.
+    Automatically discovers architectural quirks (DSA indexers, NoPE global layers, boundary sensitivity)
+    without hardcoded manual heuristics!
+    """
+    import torch
+    import torch.nn.functional as F
+    from ultronforge.compress.gguf_obc import pack_ggml_tensor, unpack_ggml_tensor
+
+    blk_map = {"Q8_0": 32, "Q2_K": 256, "IQ4_XS": 256, "Q4_K": 256}
+    work_state = dict(state_dict)
+    with torch.no_grad():
+        logits_ref = forward_fn(work_state).float()
+        log_p_ref = F.log_softmax(logits_ref, dim=-1)
+        p_ref = log_p_ref.exp()
+
+    ordered_anchors = sorted(anchor_types, key=lambda q: GGML_BPW_MAP[q])
+    measured: dict[str, dict[str, float]] = {}
+
+    for it in items:
+        if not it.quantizable or it.key not in work_state:
+            continue
+        orig_t = work_state[it.key]
+        if orig_t.ndim != 2:
+            continue
+        n_cols = int(orig_t.shape[1])
+        emp: dict[str, float] = {}
+        prev_kl: Optional[float] = None
+        for qt in ordered_anchors:
+            blk = blk_map.get(qt, 256)
+            if n_cols % blk != 0:
+                continue
+            raw = pack_ggml_tensor(orig_t, qt)
+            work_state[it.key] = unpack_ggml_tensor(raw, tuple(orig_t.shape), qt, device=device).to(orig_t.dtype)
+            with torch.no_grad():
+                logits_c = forward_fn(work_state).float()
+                log_p_c = F.log_softmax(logits_c, dim=-1)
+                kl = max(1e-10, float((p_ref * (log_p_ref - log_p_c)).sum(dim=-1).mean().item()))
+            # Enforce monotone non-increasing envelope with higher BPW for convex MCKP stability
+            if prev_kl is not None and kl > prev_kl:
+                kl = prev_kl * 0.98
+            emp[qt] = kl
+            prev_kl = kl
+        work_state[it.key] = orig_t
+        if emp:
+            it.empirical_distortions = emp
+            measured[it.key] = emp
+    return measured

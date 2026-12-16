@@ -205,6 +205,16 @@ class QuantizationConfig(BaseModel):
         le=6,
         description="Number of vectorized Exact Discrete Coordinate Descent sweeps inside native ggml blocks.",
     )
+    enable_reap_moe_compaction: bool = Field(
+        True,
+        description="Automatically engage REAP-OMP+ functional MoE expert compaction + Zipfian PLE compaction when a giant MoE checkpoint exceeds target_size_gb below reap_min_bpw_trigger.",
+    )
+    reap_min_bpw_trigger: float = Field(
+        1.85,
+        ge=1.0,
+        le=4.0,
+        description="Minimum MoE BPW before Joint Rate-Distortion REAP-OMP+ compaction activates (0% pruning above this floor!).",
+    )
 
     @model_validator(mode="after")
     def enforce_single_output_target(self) -> "QuantizationConfig":
