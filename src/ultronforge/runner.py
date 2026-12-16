@@ -794,6 +794,7 @@ def run_compression_pipeline(
 
                 free_local_gb = probe_free_disk_gb(local_scratch)
                 free_active_gb = probe_free_disk_gb(active_root)
+                free_ext_gb = probe_free_disk_gb(ext_workspace) if ext_mount.parent.exists() else 0.0
                 if is_drive_root and free_local_gb >= max(profile.source_disk_gb * 0.85, 8.0):
                     rotated_dir = local_scratch / "agd_gauge_checkpoint"
                     agd_disk_ok = True
@@ -806,6 +807,17 @@ def run_compression_pipeline(
                 else:
                     rotated_dir = local_scratch / "agd_gauge_checkpoint"
                     agd_disk_ok = False
+
+                if agd_disk_ok and not qcfg.direct_gguf_streaming and target_fmt not in ("F16", "BF16"):
+                    # Verify up-front that AGD mirror + intermediate-q8_0.gguf can coexist across local/external volumes
+                    est_agd_gb = profile.source_disk_gb * 0.62
+                    est_inter_gb = max(profile.source_disk_gb * 0.56, 20.0)
+                    if rotated_dir.parent == local_scratch:
+                        if max(free_local_gb - est_agd_gb, free_ext_gb) < est_inter_gb:
+                            agd_disk_ok = False
+                    else:
+                        if max(free_active_gb - est_agd_gb, free_local_gb) < est_inter_gb:
+                            agd_disk_ok = False
 
                 any_agd_req = (
                     (qcfg.enable_fusable_rotation or qcfg.enable_intra_vo_mla_rotation or qcfg.enable_swiglu_gauge)
