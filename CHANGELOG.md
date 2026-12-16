@@ -2,6 +2,24 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [4.0.0] - 2026-12-16 (Enterprise Overhaul: 9-Suite Frontier Benchmark Engine, Auto-HF Publisher, ManagedLlamaServer, Studio v4.0 & Codebase Cleanup)
+### Added
+- **Enterprise 9-Suite Frontier Benchmark Engine (`src/ultronforge/eval/frontier_suite.py`):**
+  - Evaluates any OpenAI-compatible inference server across all 9 industry-standard suites: **MMLU-Pro**, **MMLU**, **GSM8K**, **MATH-500** (`\boxed{}` + `SymPy` symbolic algebraic equivalence), **GPQA Diamond**, **HumanEval+** (real isolated subprocess Python execution `Pass@1`), **LiveCodeBench** (real isolated subprocess `stdin/stdout` & functional execution `Pass@1`), **IFEval** (25 official deterministic verifiable constraints reporting Prompt-Strict & Inst-Strict), and **BBH + Multi-Depth Needle-in-a-Haystack + Strict JSON Tool-Call**, plus optional `--backend lm-eval` (`lm-evaluation-harness`) bridge.
+  - Supports 3 reproducible profiles (`quick`, `standard`, `full`), concurrent workers (`ThreadPoolExecutor`), `<think>...</think>` reasoning-tag stripping, hardware-accurate `decode tok/s` (mean & P50) / `prefill tok/s` / `TTFT ms`, exact Binomial `±SE`, crash-safe per-item `eval_details.jsonl` resume, and commercial light-mode SVG chart rendering (`benchmarks/ultron_scorecard.svg`).
+- **End-to-End Hugging Face Auto-Evaluator & Enterprise Model Card v4.0 (`src/ultronforge/eval/hf_evaluator.py`, `src/ultronforge/hub/publisher.py`, `ultronforge eval-hf`):**
+  - Given ANY published Hugging Face URL/Repo ID (`.gguf`, `ULTRON-X`, or standard HF), auto-downloads, boots `ManagedLlamaServer` (or local PyTorch OpenAI server), runs all 9 suites + optional `llama-perplexity` WikiText-2 PPL + GPU VRAM telemetry, and atomically updates the HF repo's `README.md` with official **`library_name: gguf`**, **`base_model_relation: quantized`**, **`model-index:`** YAML frontmatter, embedded SVG scorecard, and `benchmarks/{eval_summary.json, eval_details.jsonl, ultron_scorecard.svg}`!
+- **Production `ManagedLlamaServer` & GPU Telemetry (`src/ultronforge/serve/server.py`):**
+  - Added `ensure_llama_cpp_binaries`, `build_llama_server_command` (`-fa on --jinja --parallel --metrics` with graceful legacy fallback), `wait_for_server_health`, `get_gpu_telemetry`, and `find_gguf_file` (automatically skips multimodal `mmproj` sidecars and detects split GGUF `-00001-of-` shards).
+  - Fixed Cloudflare Quick Tunnel race condition: tunnel now opens strictly AFTER `GET /health == 200` confirms the GGUF model is loaded on GPU!
+- **Unified Single-Source Colab v4.0 Compiler (`src/ultronforge/colab/generator.py` & `notebooks/run_ultronforge_colab.ipynb`):**
+  - Replaced 1,701 lines of duplicated legacy notebook templates with a unified 418-line single-source compiler generating both `notebooks/run_ultronforge_colab.ipynb` (5 cells) and `notebooks/serve_ultronforge_colab.ipynb` (3 cells).
+  - Fixed Colab Cell 4 GGUF crash (`FileNotFoundError: config.json`): Cell 4 now runs the full 9-Suite Frontier Benchmark natively on `.gguf`, `ULTRON-X`, and HF repos with Google Drive JSONL crash-resume and 1-click Auto-Publish to HF!
+- **UltronForge Studio Web UI v4.0 (`src/ultronforge/web/`):**
+  - Upgraded to `HYPERION-GGUF` default (`ULTRON_GGUF_DYNAMIC`, `TARGET_SIZE_GB`, Direct-to-GGUF, REAP-OMP+, HYPERION-JSD-CG), added dedicated **HF Benchmark (9-Suite)** tab, upgraded **Research Lab** with HYPERION-GGUF v3.0 & Fase 5 GGUF-Next (`POST /api/bench/gguf-next`) arenas, and raised `/api/cli/exec` timeout to 180s.
+### Removed (Enterprise Codebase Cleanup)
+- Pruned ~5,700 lines of unused v0.1 prototype modules (`merge/`, `heal/`, `demo.py`, legacy NumPy `ultron_x.py` & `ultron_x_proof.py`, legacy `compress/{engine, moefy, pruning, svd, rotation, sensitivity, mtp}.py`, and duplicated standalone notebook templates) for a clean, focused enterprise repository.
+
 ## [3.5.0] - 2026-12-16 (HYPERION-GGUF Fase 5: `GGUF-Next` — Upstream `GGML_TYPE_QTIP_2B` & `GGML_TYPE_DELTAMOE_SVQ` Codecs, Register-Level C++/CUDA Kernels & RFC)
 ### Added
 - **Experimental Upstream `ggml` Next-Gen Codecs (`src/ultronforge/compress/gguf_next.py` & `gguf_obc.py`):**

@@ -30,7 +30,6 @@ from ultronforge.compress.quantize import get_full_quantization_catalog
 from ultronforge.config import ForgeRecipe, ModelSourceSpec, QuantizationConfig, StorageConfig
 from ultronforge.core.backend import get_runtime_capabilities
 from ultronforge.core.estimator import HARDWARE_PROFILES, estimate_recipe_resources
-from ultronforge.demo import run_local_sandbox_forge
 from ultronforge.hub.publisher import generate_hf_model_card
 
 BASE_DIR = Path.cwd().resolve()
@@ -42,7 +41,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 ALLOWED_READ_ROOTS = ("recipes", "notebooks", "runs", "src", "tests", "README.md", "pyproject.toml")
 ALLOWED_WRITE_ROOTS = ("recipes", "runs")
 ALLOWED_WRITE_EXTS = {".yaml", ".yml", ".json", ".md", ".txt"}
-ALLOWED_CLI_COMMANDS = {"info", "inspect", "validate", "colab", "model-card", "demo", "prove", "bench"}
+ALLOWED_CLI_COMMANDS = {"info", "inspect", "validate", "colab", "model-card", "bench", "eval-hf", "verify"}
 
 app = FastAPI(title="UltronForge IDE Workbench API", version=__version__)
 if STATIC_DIR.exists():
@@ -198,7 +197,7 @@ def api_inspect_model(req: InspectRequest) -> dict[str, Any]:
 
     slug = _safe_slug(resolved.repo_or_path.split("/")[-1].lower() + "_compressed")
     auto_storage_mode = "streaming_shard_by_shard" if profile.source_disk_gb >= 60.0 else "auto"
-    target_fmt = resolved.inferred_target_format or "Q4_K_M"
+    target_fmt = resolved.inferred_target_format or "ULTRON_GGUF_DYNAMIC"
     starter = ForgeRecipe(
         name=slug,
         description=f"1-to-1 high-fidelity compressed release of {resolved.repo_or_path} ({target_fmt}, native architecture preserved).",
@@ -347,7 +346,7 @@ def api_cli_exec(req: CliExecRequest) -> dict[str, Any]:
         cwd=str(BASE_DIR),
         capture_output=True,
         text=True,
-        timeout=45,
+        timeout=180,
         shell=False,
     )
     return {
@@ -383,24 +382,6 @@ def api_download_notebook(filename: str) -> FileResponse:
     return FileResponse(str(target), media_type="application/x-ipynb+json", filename=safe_name)
 
 
-class SandboxRequest(BaseModel):
-    merge_method: str = "della"
-    seed: int = 42
-
-
-@app.post("/api/sandbox/run")
-def api_run_sandbox(req: SandboxRequest) -> dict[str, Any]:
-    slug = _safe_slug(f"sandbox_{req.merge_method}")
-    return run_local_sandbox_forge(output_root=RUNS_DIR / slug, merge_method=req.merge_method, seed=req.seed)
-
-
-@app.get("/api/prove/ultron-x")
-def api_prove_ultron_x() -> dict[str, Any]:
-    from ultronforge.compress.ultron_x_proof import run_ultron_x_scientific_proof
-
-    return run_ultron_x_scientific_proof()
-
-
 class BenchArenaRequest(BaseModel):
     seed: int = 42
 
@@ -431,6 +412,25 @@ def api_bench_gguf_v2(req: BenchArenaRequest) -> dict[str, Any]:
         "report": report,
         "artifact_json": str((out_dir / "gguf_v2_arena_report.json").relative_to(BASE_DIR)).replace("\\", "/"),
     }
+
+
+@app.post("/api/bench/gguf-next")
+def api_bench_gguf_next(req: BenchArenaRequest) -> dict[str, Any]:
+    from ultronforge.eval.arena import run_gguf_next_benchmark
+
+    out_dir = RUNS_DIR / f"bench_gguf_next_seed{req.seed}"
+    report = run_gguf_next_benchmark(seed=req.seed, output_dir=out_dir)
+    return {
+        "report": report,
+        "artifact_json": str((out_dir / "gguf_next_arena_report.json").relative_to(BASE_DIR)).replace("\\", "/"),
+    }
+
+
+@app.get("/api/eval/suites")
+def api_eval_suites() -> dict[str, Any]:
+    from ultronforge.eval.frontier_suite import EVAL_PROFILES, FRONTIER_SUITE_CATALOG
+
+    return {"suites": FRONTIER_SUITE_CATALOG, "profiles": EVAL_PROFILES}
 
 
 @app.get("/api/reports")

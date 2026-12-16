@@ -1,0 +1,343 @@
+"""UltronForge v4.0 Enterprise Verification Suite:
+1. All 9 Frontier Benchmark Verifiers (MMLU-Pro, MMLU, GSM8K, MATH-500 SymPy, GPQA,
+   HumanEval+ real subprocess execution, LiveCodeBench real subprocess execution,
+   IFEval 25 deterministic rules, BBH + LongCtx Needle + Strict JSON ToolCall)
+2. Concurrent 9-Suite Runner + Crash-Safe Per-Item JSONL Resume + Commercial SVG Scorecard
+3. Enterprise HF Model Card v4.0 (`library_name: gguf`, official YAML `model-index:`, non-destructive merge)
+4. ManagedLlamaServer command builder, mmproj-safe `find_gguf_file`, and HTTP 503->200 `/health` gate
+5. Colab v4.0 GGUF-native Cell 4 AST check, Studio Web UI v4.0 APIs, and legacy bloat removal audit
+"""
+
+from __future__ import annotations
+
+import ast
+import http.server
+import json
+import threading
+from pathlib import Path
+
+import nbformat
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+
+from ultronforge import __version__
+from ultronforge.config import ForgeRecipe, ModelSourceSpec, QuantizationConfig
+from ultronforge.eval.frontier_suite import (
+    CompletionTelemetry,
+    EvalItem,
+    check_ifeval_instruction,
+    extract_mcq_letter,
+    grade_gsm8k,
+    grade_humaneval,
+    grade_livecodebench,
+    grade_math_symbolic,
+    run_frontier_benchmark_suite,
+    strip_thinking_blocks,
+)
+from ultronforge.hub.publisher import (
+    generate_hf_model_card,
+    merge_benchmark_into_readme,
+)
+from ultronforge.serve.server import (
+    build_llama_server_command,
+    find_gguf_file,
+    wait_for_server_health,
+)
+from ultronforge.web.app import app as studio_app
+
+
+def test_v40_all_nine_verifiers_reasoning_sympy_subprocess_and_ifeval() -> None:
+    # 1. Reasoning <think> tag stripping + 10-choice MMLU-Pro / 4-choice GPQA extraction
+    thought_out = "<think>Option A is wrong, maybe C... actually E is strictly invariant.</think>\nFinal Answer: **E**"
+    assert strip_thinking_blocks(thought_out) == "Final Answer: **E**"
+    assert extract_mcq_letter(thought_out, "ABCDEFGHIJ") == "E"
+    assert extract_mcq_letter("<think>Let's pick B.</think>The correct answer is (B).", "ABCD") == "B"
+
+    # 2. GSM8K numeric extraction (currency, commas, ####, \boxed{})
+    assert grade_gsm8k("3*12=36, 46-36=10, 10/2=5.\n#### $5.00", "#### 5")[0] is True
+    assert grade_gsm8k("Therefore the answer is \\boxed{1,140}.", "#### 1140")[0] is True
+    assert grade_gsm8k("#### 999", "#### 5")[0] is False
+
+    # 3. MATH-500 \boxed{} + SymPy symbolic algebraic equivalence
+    assert grade_math_symbolic("Combining fractions gives \\boxed{0.5}.", "\\frac{1}{2}")[0] is True
+    assert grade_math_symbolic("We get \\boxed{\\frac{2}{4}}.", "\\frac{1}{2}")[0] is True
+    assert grade_math_symbolic("Simplifying: \\boxed{\\sqrt{8}}.", "2\\sqrt{2}")[0] is True
+    assert grade_math_symbolic("Wrong: \\boxed{\\frac{3}{4}}.", "\\frac{1}{2}")[0] is False
+
+    # 4. HumanEval+ REAL isolated subprocess Python execution (pass, fail, and timeout guard!)
+    prompt_code = "def add_two(a: int, b: int) -> int:\n    pass\n"
+    test_code = "def check(candidate):\n    assert candidate(2, 3) == 5\n    assert candidate(-1, 4) == 3\n"
+    ok_he, _ = grade_humaneval(
+        "```python\ndef add_two(a: int, b: int) -> int:\n    return a + b\n```",
+        prompt_code=prompt_code,
+        test_code=test_code,
+        entry_point="add_two",
+    )
+    assert ok_he is True
+    bad_he, _ = grade_humaneval(
+        "```python\ndef add_two(a: int, b: int) -> int:\n    return a - b\n```",
+        prompt_code=prompt_code,
+        test_code=test_code,
+        entry_point="add_two",
+    )
+    assert bad_he is False
+    to_he, info_to = grade_humaneval(
+        "```python\ndef add_two(a: int, b: int) -> int:\n    while True: pass\n```",
+        prompt_code=prompt_code,
+        test_code=test_code,
+        entry_point="add_two",
+        timeout_sec=1.0,
+    )
+    assert to_he is False and "Timeout" in info_to["stderr"]
+
+    # 5. LiveCodeBench REAL isolated subprocess execution (stdin/stdout AND functional)
+    lcb_stdin_ok, _ = grade_livecodebench(
+        "```python\na, b = map(int, input().split())\nprint(a + b)\n```",
+        test_cases=[
+            {"testtype": "stdin", "input": "10 25\n", "output": "35"},
+            {"testtype": "stdin", "input": "-5 2\n", "output": "-3"},
+        ],
+    )
+    assert lcb_stdin_ok is True
+    lcb_fn_ok, _ = grade_livecodebench(
+        "```python\ndef solve(nums):\n    return sum(nums)\n```",
+        test_cases=[{"testtype": "functional", "input": "[[1, 2, 3, 4]]", "output": "10"}],
+        fn_name="solve",
+    )
+    assert lcb_fn_ok is True
+
+    # 6. IFEval deterministic verifiable instruction checkers
+    assert check_ifeval_instruction("Hyperion delivers clean native quantization speed.", "length_constraints:number_words", {"num_words": 6, "relation": "at least"}) is True
+    assert check_ifeval_instruction("Hyperion delivers clean native quantization speed.", "punctuation:no_comma", {}) is True
+    assert check_ifeval_instruction("Hello, world", "punctuation:no_comma", {}) is False
+    assert check_ifeval_instruction('{"ok": true, "score": 99}', "detectable_format:json_format", {}) is True
+    assert check_ifeval_instruction("not json", "detectable_format:json_format", {}) is False
+    assert check_ifeval_instruction("<<My Title>>\n* Bullet 1\n* Bullet 2\nP.S. Done", "detectable_format:title", {}) is True
+    assert check_ifeval_instruction("<<My Title>>\n* Bullet 1\n* Bullet 2\nP.S. Done", "detectable_format:number_bullet_lists", {"num_bullets": 2}) is True
+    assert check_ifeval_instruction("<<My Title>>\n* Bullet 1\n* Bullet 2\nP.S. Done", "detectable_content:postscript", {"postscript_marker": "P.S."}) is True
+    assert check_ifeval_instruction("ALL UPPERCASE TEXT!", "change_case:english_capital", {}) is True
+    assert check_ifeval_instruction("Response A\n******\nResponse B", "combination:two_responses", {}) is True
+
+
+def test_v40_nine_suite_runner_jsonl_crash_resume_and_hf_card_merge(tmp_path: Path) -> None:
+    call_counter = {"count": 0}
+
+    def _perfect_mock_model(item: EvalItem) -> CompletionTelemetry:
+        call_counter["count"] += 1
+        if item.suite in ("mmlu_pro", "mmlu", "gpqa_diamond"):
+            txt = f"<think>Analyzing carefully...</think>\nAnswer: {item.reference}"
+        elif item.suite == "gsm8k":
+            txt = f"Step by step calculation.\n{item.reference}"
+        elif item.suite == "math_500":
+            txt = f"Therefore the exact value is \\boxed{{{item.reference}}}."
+        elif item.suite == "humaneval":
+            txt = (
+                "```python\n"
+                "def is_palindrome(s: str) -> bool:\n"
+                "    c = ''.join(ch.lower() for ch in s if ch.isalnum())\n"
+                "    return c == c[::-1]\n"
+                "```"
+            )
+        elif item.suite == "livecodebench":
+            txt = "```python\na, b = map(int, input().split())\nprint(a + b)\n```"
+        elif item.suite == "ifeval":
+            if item.item_id == "ifeval_1":
+                txt = '{"status": "ok", "score": 100}'
+            else:
+                txt = "Hyperion compiles native quantization cleanly with zero overhead today."
+        elif item.suite == "bbh_longctx":
+            if item.metadata.get("sub_kind") == "needle":
+                txt = str(item.reference)
+            else:
+                txt = json.dumps(item.metadata.get("required_fields", {}))
+        else:
+            txt = str(item.reference)
+        return CompletionTelemetry(
+            text=txt,
+            prompt_tokens=64,
+            completion_tokens=24,
+            elapsed_sec=0.3,
+            decode_tok_s=80.0,
+            prefill_tok_s=1200.0,
+            ttft_ms=42.0,
+        )
+
+    resume_dir = tmp_path / "eval_run"
+    rep1 = run_frontier_benchmark_suite(
+        model_id="org/test-model-ULTRON-GGUF",
+        generate_fn=_perfect_mock_model,
+        profile="quick",
+        concurrency=2,
+        resume_dir=resume_dir,
+        offline_fixtures=True,
+        extra_telemetry={"gpu_name": "Test GPU", "vram_used_gb": 11.4, "artifact_size_gb": 10.8, "wikitext2_ppl": 5.42},
+    )
+    assert rep1["overall_score"] == 100.0
+    assert len(rep1["suites"]) == 9
+    assert rep1["telemetry"]["decode_tok_s_mean"] == 80.0
+    assert (resume_dir / "eval_summary.json").exists()
+    assert (resume_dir / "eval_details.jsonl").exists()
+    svg_txt = (resume_dir / "ultron_scorecard.svg").read_text(encoding="utf-8")
+    assert "<svg" in svg_txt and "MMLU-Pro" in svg_txt and "80.0 tok/s" in svg_txt
+
+    # Crash-safe resume check #1: 100% completed -> 0 new calls!
+    first_calls = call_counter["count"]
+    assert first_calls == rep1["telemetry"]["total_items_evaluated"]
+    rep2 = run_frontier_benchmark_suite(
+        model_id="org/test-model-ULTRON-GGUF",
+        generate_fn=_perfect_mock_model,
+        profile="quick",
+        concurrency=2,
+        resume_dir=resume_dir,
+        offline_fixtures=True,
+    )
+    assert call_counter["count"] == first_calls
+    assert rep2["overall_score"] == 100.0
+
+    # Crash-safe resume check #2: drop 2 items from JSONL -> ONLY those 2 items are re-evaluated!
+    jsonl_p = resume_dir / "eval_details.jsonl"
+    lines = jsonl_p.read_text(encoding="utf-8").splitlines()
+    jsonl_p.write_text("\n".join(lines[:-2]) + "\n", encoding="utf-8")
+    run_frontier_benchmark_suite(
+        model_id="org/test-model-ULTRON-GGUF",
+        generate_fn=_perfect_mock_model,
+        profile="quick",
+        concurrency=2,
+        resume_dir=resume_dir,
+        offline_fixtures=True,
+    )
+    assert call_counter["count"] == first_calls + 2
+
+    # Enterprise HF Model Card v4.0: `library_name: gguf` + official `model-index:` YAML + idempotent merge!
+    rec = ForgeRecipe(
+        name="demo_gguf",
+        source=ModelSourceSpec(input="org/demo-32b", param_billions=32.0),
+    )
+    rec.compress.quantization = QuantizationConfig(target_format="ULTRON_GGUF_DYNAMIC", target_size_gb=14.0)
+    card_gguf = generate_hf_model_card(rec, frontier_report=rep1)
+    assert "library_name: gguf" in card_gguf
+    assert "base_model_relation: quantized" in card_gguf
+    assert "model-index:" in card_gguf
+
+    # Validate frontmatter YAML parses cleanly with official model-index results
+    fm_block = card_gguf.split("---", 2)[1]
+    parsed_fm = yaml.safe_load(fm_block)
+    assert parsed_fm["library_name"] == "gguf"
+    assert len(parsed_fm["model-index"][0]["results"]) == 9
+
+    # Non-destructive merge preserves custom author notes AND is idempotent across repeated updates!
+    custom_readme = "---\nbase_model: org/demo-32b\nlibrary_name: transformers\nlicense: apache-2.0\n---\n\n# Custom Model\n\nAuthor custom intro.\n\n## Download & Usage\nKeep this section.\n"
+    merged_once = merge_benchmark_into_readme(custom_readme, rep1, repo_id="org/demo-gguf", is_gguf=True)
+    assert "library_name: gguf" in merged_once
+    assert "license: apache-2.0" in merged_once
+    assert "Author custom intro." in merged_once
+    assert "Keep this section." in merged_once
+    assert "![UltronForge Benchmark Scorecard](./benchmarks/ultron_scorecard.svg)" in merged_once
+    merged_twice = merge_benchmark_into_readme(merged_once, rep1, repo_id="org/demo-gguf", is_gguf=True)
+    assert merged_twice.count("ULTRONFORGE_BENCHMARK_START") == 1
+    assert merged_twice.count("model-index:") == 1
+
+
+def test_v40_managed_llama_server_health_gate_and_gguf_finder(tmp_path: Path) -> None:
+    # 1. Production llama-server CLI command builder
+    cmd = build_llama_server_command(
+        "llama-server",
+        tmp_path / "model.gguf",
+        host="0.0.0.0",
+        port=8088,
+        ctx_size=16384,
+        parallel=4,
+        flash_attn=True,
+        jinja=True,
+        metrics=True,
+        api_key="tok123",
+    )
+    assert "-fa" in cmd and "on" in cmd
+    assert "--jinja" in cmd and "--metrics" in cmd
+    assert "--parallel" in cmd and "4" in cmd
+    assert "--api-key" in cmd and "tok123" in cmd
+
+    # 2. find_gguf_file skips mmproj sidecar and picks split-00001 or largest GGUF
+    d1 = tmp_path / "repo_mmproj"
+    d1.mkdir()
+    (d1 / "mmproj-model-f16.gguf").write_bytes(b"x" * 2048)
+    (d1 / "model-Q4_K_M.gguf").write_bytes(b"y" * 512)
+    assert find_gguf_file(d1) == d1 / "model-Q4_K_M.gguf"
+
+    d2 = tmp_path / "repo_split"
+    d2.mkdir()
+    (d2 / "big-00002-of-00002.gguf").write_bytes(b"b" * 4096)
+    (d2 / "big-00001-of-00002.gguf").write_bytes(b"a" * 1024)
+    assert find_gguf_file(d2) == d2 / "big-00001-of-00002.gguf"
+
+    # 3. wait_for_server_health gracefully waits through HTTP 503 ("Loading model") until 200 OK
+    hits = {"n": 0}
+
+    class _HealthHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            hits["n"] += 1
+            if hits["n"] < 2:
+                self.send_response(503)
+                self.end_headers()
+                self.wfile.write(b'{"error":{"message":"Loading model"}}')
+            else:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"status":"ok"}')
+
+        def log_message(self, format, *args):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _HealthHandler)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        assert wait_for_server_health(f"http://127.0.0.1:{port}", timeout_sec=10.0, poll_interval=0.05) is True
+        assert hits["n"] >= 2
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_v40_colab_notebook_studio_ui_and_legacy_cleanup_audit() -> None:
+    root = Path(__file__).resolve().parents[1]
+    assert __version__ == "4.0.0"
+
+    # 1. Legacy v0.1 prototype bloat is truly removed!
+    for removed_rel in (
+        "src/ultronforge/merge",
+        "src/ultronforge/heal",
+        "src/ultronforge/demo.py",
+        "src/ultronforge/compress/engine.py",
+        "src/ultronforge/compress/ultron_x.py",
+        "src/ultronforge/compress/ultron_x_proof.py",
+    ):
+        assert not (root / removed_rel).exists(), f"Legacy bloat still present: {removed_rel}"
+
+    # 2. Colab v4.0 notebook AST valid, GGUF-native Cell 4 (NO config.json crash!), Auto-HF publish!
+    nb = nbformat.read(str(root / "notebooks" / "run_ultronforge_colab.ipynb"), as_version=4)
+    code_cells = [c for c in nb.cells if c.cell_type == "code"]
+    assert len(code_cells) == 5
+    for cell in code_cells:
+        ast.parse(cell.source)
+    cell4 = code_cells[3].source
+    assert "evaluate_hf_repo" in cell4
+    assert "AUTO_PUBLISH_TO_HF" in cell4
+    assert "EVAL_PROFILE" in cell4
+    assert "config.json" not in cell4
+
+    # 3. Studio Web UI v4.0 endpoints & clean HTML/JS (zero dead /api/prove/ultron-x references!)
+    client = TestClient(studio_app)
+    html = client.get("/").text
+    js = client.get("/static/app.js").text
+    assert "ULTRON_GGUF_DYNAMIC" in html
+    assert "HF Benchmark" in html
+    assert "/api/prove/ultron-x" not in js
+    assert "runGgufNextArena" in js
+
+    r_suites = client.get("/api/eval/suites")
+    assert r_suites.status_code == 200
+    assert len(r_suites.json()["suites"]) == 9
+    assert set(r_suites.json()["profiles"].keys()) == {"quick", "standard", "full"}

@@ -668,15 +668,340 @@ def launch_tunnel_subprocess(port: int, *, timeout_sec: float = 35.0) -> tuple[s
     return proc2, pub_url2
 
 
-def _find_gguf_file(model_path_or_repo: str | Path) -> Optional[Path]:
+def find_gguf_file(model_path_or_repo: str | Path) -> Optional[Path]:
+    """Locate the primary runnable GGUF weight file (ignoring multimodal mmproj sidecars; preferring split-00001 or largest)."""
     p = Path(str(model_path_or_repo))
     if p.is_file() and p.suffix.lower() == ".gguf":
         return p
     if p.is_dir():
-        ggufs = sorted(p.glob("*.gguf"))
-        if ggufs:
-            return ggufs[0]
+        ggufs = [f for f in sorted(p.rglob("*.gguf")) if "mmproj" not in f.name.lower()]
+        if not ggufs:
+            ggufs = sorted(p.rglob("*.gguf"))
+        if not ggufs:
+            return None
+        first_splits = [f for f in ggufs if "-00001-of-" in f.name.lower()]
+        if first_splits:
+            return first_splits[0]
+        return max(ggufs, key=lambda f: f.stat().st_size if f.exists() else 0)
     return None
+
+
+_find_gguf_file = find_gguf_file
+ensure_local_model_dir = _ensure_local_model_dir
+
+
+def get_gpu_telemetry() -> dict[str, Any]:
+    """Query live GPU hardware name and VRAM usage via nvidia-smi (with PyTorch/CPU fallback)."""
+    if shutil.which("nvidia-smi"):
+        try:
+            proc = subprocess.run(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=name,memory.used,memory.total",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                line = proc.stdout.strip().splitlines()[0]
+                parts = [x.strip() for x in line.split(",")]
+                if len(parts) >= 3:
+                    return {
+                        "device_type": "cuda",
+                        "gpu_name": parts[0],
+                        "vram_used_gb": round(float(parts[1]) / 1024.0, 2),
+                        "vram_total_gb": round(float(parts[2]) / 1024.0, 2),
+                    }
+        except Exception:
+            pass
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            props = torch.cuda.get_device_properties(0)
+            used = torch.cuda.memory_allocated(0) / (1024.0**3)
+            return {
+                "device_type": "cuda",
+                "gpu_name": str(props.name),
+                "vram_used_gb": round(used, 2),
+                "vram_total_gb": round(props.total_memory / (1024.0**3), 2),
+            }
+    except Exception:
+        pass
+    return {
+        "device_type": "cpu",
+        "gpu_name": f"CPU ({platform.processor() or platform.machine()})",
+        "vram_used_gb": 0.0,
+        "vram_total_gb": 0.0,
+    }
+
+
+def ensure_llama_cpp_binaries(
+    targets: tuple[str, ...] = ("llama-server",),
+) -> dict[str, str]:
+    """Locate or compile requested `llama.cpp` binaries (`llama-server`, `llama-perplexity`, etc.)."""
+    exe_suf = ".exe" if platform.system().lower() == "windows" else ""
+    llama_dir = Path("/content/llama.cpp") if Path("/content").exists() else (Path.home() / ".ultronforge" / "llama.cpp")
+    found: dict[str, str] = {}
+    missing: list[str] = []
+
+    for tgt in targets:
+        hit = shutil.which(f"{tgt}{exe_suf}") or shutil.which(tgt)
+        if hit:
+            found[tgt] = hit
+            continue
+        cands = [
+            llama_dir / "build" / "bin" / f"{tgt}{exe_suf}",
+            llama_dir / "build" / "bin" / "Release" / f"{tgt}{exe_suf}",
+            llama_dir / "build" / f"{tgt}{exe_suf}",
+        ]
+        existing = next((c for c in cands if c.exists()), None)
+        if existing is not None:
+            found[tgt] = str(existing)
+        else:
+            missing.append(tgt)
+
+    if missing:
+        llama_dir.parent.mkdir(parents=True, exist_ok=True)
+        if not llama_dir.exists():
+            print(f"[llama.cpp] Cloning llama.cpp -> {llama_dir}...", flush=True)
+            subprocess.run(
+                ["git", "clone", "--depth", "1", "https://github.com/ggerganov/llama.cpp", str(llama_dir)],
+                check=True,
+            )
+        cuda_on = "-DGGML_CUDA=ON" if shutil.which("nvidia-smi") else "-DGGML_CUDA=OFF"
+        print(f"[llama.cpp] Configuring CMake ({cuda_on}) for targets: {', '.join(missing)}...", flush=True)
+        subprocess.run(
+            ["cmake", "-S", str(llama_dir), "-B", f"{llama_dir}/build", cuda_on, "-DLLAMA_CURL=OFF"],
+            check=True,
+        )
+        subprocess.run(
+            ["cmake", "--build", f"{llama_dir}/build", "--config", "Release", "-j", "4", "--target", *missing],
+            check=True,
+        )
+        for tgt in missing:
+            cands = [
+                llama_dir / "build" / "bin" / "Release" / f"{tgt}{exe_suf}",
+                llama_dir / "build" / "bin" / f"{tgt}{exe_suf}",
+                llama_dir / "build" / f"{tgt}{exe_suf}",
+            ]
+            existing = next((c for c in cands if c.exists()), None)
+            if existing is None:
+                raise FileNotFoundError(f"Failed to locate compiled llama.cpp binary: {tgt}")
+            found[tgt] = str(existing)
+    return found
+
+
+def build_llama_server_command(
+    llama_srv: str,
+    gguf_file: str | Path,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    ctx_size: int = 8192,
+    n_gpu_layers: int = 99,
+    parallel: int = 4,
+    flash_attn: bool = True,
+    jinja: bool = True,
+    metrics: bool = True,
+    api_key: Optional[str] = None,
+) -> list[str]:
+    """Construct production `llama-server` CLI arguments (Flash Attention, Jinja chat templates, parallel slots, Prometheus metrics)."""
+    cmd = [
+        str(llama_srv),
+        "-m",
+        str(gguf_file),
+        "--host",
+        str(host),
+        "--port",
+        str(port),
+        "-c",
+        str(int(ctx_size)),
+        "-ngl",
+        str(int(n_gpu_layers)),
+        "--parallel",
+        str(max(1, int(parallel))),
+    ]
+    if flash_attn:
+        cmd.extend(["-fa", "on"])
+    if jinja:
+        cmd.append("--jinja")
+    if metrics:
+        cmd.append("--metrics")
+    if api_key:
+        cmd.extend(["--api-key", api_key])
+    return cmd
+
+
+def wait_for_server_health(
+    root_url: str,
+    *,
+    proc: Optional[subprocess.Popen[Any]] = None,
+    timeout_sec: float = 300.0,
+    poll_interval: float = 0.5,
+    tail_logs: Optional[list[str]] = None,
+) -> bool:
+    """Poll `<root_url>/health` until HTTP 200 (gracefully waiting through llama-server HTTP 503 model-loading phase)."""
+    import urllib.error
+
+    health_url = f"{root_url.rstrip('/')}/health"
+    deadline = time.time() + timeout_sec
+    while time.time() < deadline:
+        if proc is not None and proc.poll() is not None:
+            snippet = " | ".join((tail_logs or [])[-6:])
+            raise RuntimeError(
+                f"Inference server exited prematurely with code {proc.returncode}."
+                + (f" Last logs: {snippet}" if snippet else "")
+            )
+        try:
+            req = urllib.request.Request(health_url, method="GET")
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                if resp.status == 200:
+                    return True
+        except urllib.error.HTTPError as he:
+            # llama-server returns 503 {"error":{"message":"Loading model"}} while loading weights
+            if he.code not in (503, 502, 429):
+                pass
+        except Exception:
+            pass
+        time.sleep(poll_interval)
+    snippet = " | ".join((tail_logs or [])[-6:])
+    raise TimeoutError(
+        f"Server at {health_url} did not become healthy within {timeout_sec:.0f}s."
+        + (f" Last logs: {snippet}" if snippet else "")
+    )
+
+
+class ManagedLlamaServer:
+    """Crash-safe `llama-server` lifecycle manager with `/health` readiness gate, pipe-drain, flag fallback & clean teardown."""
+
+    def __init__(
+        self,
+        gguf_file: str | Path,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 8000,
+        ctx_size: int = 8192,
+        n_gpu_layers: int = 99,
+        parallel: int = 4,
+        flash_attn: bool = True,
+        jinja: bool = True,
+        metrics: bool = True,
+        api_key: Optional[str] = None,
+        startup_timeout_sec: float = 360.0,
+        echo_logs: bool = False,
+        llama_srv_bin: Optional[str] = None,
+    ) -> None:
+        self.gguf_file = Path(gguf_file)
+        self.host = host
+        self.port = int(port)
+        self.ctx_size = int(ctx_size)
+        self.n_gpu_layers = int(n_gpu_layers)
+        self.parallel = max(1, int(parallel))
+        self.flash_attn = flash_attn
+        self.jinja = jinja
+        self.metrics = metrics
+        self.api_key = api_key
+        self.startup_timeout_sec = startup_timeout_sec
+        self.echo_logs = echo_logs
+        self._llama_srv_bin = llama_srv_bin
+        self.proc: Optional[subprocess.Popen[str]] = None
+        self.tail_logs: list[str] = []
+        self.command: list[str] = []
+
+    @property
+    def probe_host(self) -> str:
+        return "127.0.0.1" if self.host in ("0.0.0.0", "::", "") else self.host
+
+    @property
+    def root_url(self) -> str:
+        return f"http://{self.probe_host}:{self.port}"
+
+    @property
+    def base_url(self) -> str:
+        return f"{self.root_url}/v1"
+
+    def _spawn(self, llama_srv: str, *, flash_attn: bool, jinja: bool) -> subprocess.Popen[str]:
+        self.tail_logs = []
+        self.command = build_llama_server_command(
+            llama_srv,
+            self.gguf_file,
+            host=self.host,
+            port=self.port,
+            ctx_size=self.ctx_size,
+            n_gpu_layers=self.n_gpu_layers,
+            parallel=self.parallel,
+            flash_attn=flash_attn,
+            jinja=jinja,
+            metrics=self.metrics,
+            api_key=self.api_key,
+        )
+        print(f"[Serve GGUF] Launching llama-server on http://{self.host}:{self.port} ({self.gguf_file.name}, parallel={self.parallel}, ctx={self.ctx_size})...", flush=True)
+        proc = subprocess.Popen(
+            self.command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+
+        def _drain() -> None:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                s = line.rstrip("\r\n")
+                if s:
+                    self.tail_logs.append(s)
+                    if len(self.tail_logs) > 80:
+                        self.tail_logs.pop(0)
+                    if self.echo_logs:
+                        print(f"[llama-server] {s}", flush=True)
+
+        threading.Thread(target=_drain, daemon=True).start()
+        return proc
+
+    def start(self) -> "ManagedLlamaServer":
+        llama_srv = self._llama_srv_bin or ensure_llama_cpp_binaries(("llama-server",))["llama-server"]
+        self.proc = self._spawn(llama_srv, flash_attn=self.flash_attn, jinja=self.jinja)
+        try:
+            wait_for_server_health(
+                self.root_url,
+                proc=self.proc,
+                timeout_sec=self.startup_timeout_sec,
+                tail_logs=self.tail_logs,
+            )
+        except RuntimeError as first_err:
+            joined = " ".join(self.tail_logs).lower()
+            if (self.flash_attn or self.jinja) and ("invalid" in joined or "unknown" in joined or "error" in joined):
+                print("[Serve GGUF] Retrying llama-server with legacy-compatible flags (without -fa/--jinja)...", flush=True)
+                self.proc = self._spawn(llama_srv, flash_attn=False, jinja=False)
+                wait_for_server_health(
+                    self.root_url,
+                    proc=self.proc,
+                    timeout_sec=self.startup_timeout_sec,
+                    tail_logs=self.tail_logs,
+                )
+            else:
+                raise first_err
+        print(f"[Serve GGUF] llama-server READY & HEALTHY at {self.base_url}!", flush=True)
+        return self
+
+    def stop(self) -> None:
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=8.0)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc = None
+
+    def __enter__(self) -> "ManagedLlamaServer":
+        return self.start()
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.stop()
 
 
 def _start_and_announce_tunnel(port: int, api_key: Optional[str]) -> Optional[subprocess.Popen[str]]:
@@ -706,45 +1031,40 @@ def serve_model(
     trust_remote_code: bool = False,
     low_vram: bool = True,
     expert_cache_fraction: float = 1.0,
-    ctx_size: int = 4096,
+    ctx_size: int = 8192,
+    parallel: int = 4,
     hf_token: Optional[str] = None,
 ) -> None:
     """Serve any ULTRON-X, GGUF, or Hugging Face URL/Repo ID via OpenAI/Ollama-compatible API (+ optional public Tunnel)."""
     resolved_local = _ensure_local_model_dir(model_path_or_repo, hf_token=hf_token)
-    gguf_file = _find_gguf_file(resolved_local)
+    gguf_file = find_gguf_file(resolved_local)
     tunnel_proc: Optional[subprocess.Popen[str]] = None
 
     try:
         if gguf_file is not None:
-            # Native high-speed GGUF OpenAI-compatible serving via llama-server!
-            exe_suf = ".exe" if platform.system().lower() == "windows" else ""
-            llama_srv = shutil.which(f"llama-server{exe_suf}") or shutil.which("llama-server")
-            if not llama_srv:
-                llama_dir = Path("/content/llama.cpp") if Path("/content").exists() else (Path.home() / ".ultronforge" / "llama.cpp")
-                cand = llama_dir / "build" / "bin" / f"llama-server{exe_suf}"
-                if not cand.exists():
-                    cand_rel = llama_dir / "build" / "bin" / "Release" / f"llama-server{exe_suf}"
-                    if cand_rel.exists():
-                        cand = cand_rel
-                if cand.exists():
-                    llama_srv = str(cand)
-                else:
-                    llama_dir.parent.mkdir(parents=True, exist_ok=True)
-                    if not llama_dir.exists():
-                        subprocess.run(["git", "clone", "--depth", "1", "https://github.com/ggerganov/llama.cpp", str(llama_dir)], check=True)
-                    cuda_on = "-DGGML_CUDA=ON" if shutil.which("nvidia-smi") else "-DGGML_CUDA=OFF"
-                    subprocess.run(["cmake", "-S", str(llama_dir), "-B", f"{llama_dir}/build", cuda_on, "-DLLAMA_CURL=OFF"], check=True)
-                    subprocess.run(["cmake", "--build", f"{llama_dir}/build", "--config", "Release", "-j", "4", "--target", "llama-server"], check=True)
-                    cand_rel = llama_dir / "build" / "bin" / "Release" / f"llama-server{exe_suf}"
-                    llama_srv = str(cand_rel if cand_rel.exists() else cand)
-
-            if tunnel:
-                tunnel_proc = _start_and_announce_tunnel(port, api_key)
-            cmd = [llama_srv, "-m", str(gguf_file), "--host", host, "--port", str(port), "-c", str(ctx_size), "-ngl", "99"]
-            if api_key:
-                cmd.extend(["--api-key", api_key])
-            print(f"[Serve GGUF] Starting llama-server on http://{host}:{port} -> {gguf_file.name}", flush=True)
-            subprocess.run(cmd, check=True)
+            # Native high-speed GGUF OpenAI-compatible serving via ManagedLlamaServer:
+            # Waits for `/health == 200` BEFORE opening the Cloudflare Tunnel!
+            with ManagedLlamaServer(
+                gguf_file,
+                host=host,
+                port=port,
+                ctx_size=ctx_size,
+                n_gpu_layers=99,
+                parallel=parallel,
+                flash_attn=True,
+                jinja=True,
+                metrics=True,
+                api_key=api_key,
+                echo_logs=True,
+            ) as srv:
+                if tunnel:
+                    tunnel_proc = _start_and_announce_tunnel(port, api_key)
+                print("[Serve GGUF] Server is LIVE! Press Stop (or Ctrl+C) to shut down cleanly.", flush=True)
+                try:
+                    while srv.proc is not None and srv.proc.poll() is None:
+                        time.sleep(0.5)
+                except KeyboardInterrupt:
+                    print("\n[Serve GGUF] Shutting down llama-server & tunnel...", flush=True)
         else:
             import uvicorn
 

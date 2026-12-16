@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>UltronForge Studio — Universal Open-Source LLM Compression Platform</title>
+  <title>UltronForge Studio v4.0 — Enterprise LLM Compression &amp; Benchmark Platform</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -18,7 +18,7 @@
       <img src="/static/logo.svg" alt="UltronForge Logo" />
       <div>
         <div class="brand-title">UltronForge</div>
-        <div class="brand-sub">Studio <span class="ver-pill" id="verPill">v1.1.0</span></div>
+        <div class="brand-sub">Studio <span class="ver-pill" id="verPill">v4.0.0</span></div>
       </div>
     </div>
 
@@ -29,10 +29,15 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
           <span>Forge Pipeline</span>
         </div>
+        <div class="nav-item" data-view="evalhf" onclick="switchView('evalhf', this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>
+          <span>HF Benchmark</span>
+          <span class="nav-badge">9-SUITE</span>
+        </div>
         <div class="nav-item" data-view="lab" onclick="switchView('lab', this)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6"/><path d="M10 3v6.5L4.5 19a2 2 0 0 0 1.7 3h11.6a2 2 0 0 0 1.7-3L14 9.5V3"/></svg>
-          <span>ULTRON-X Lab</span>
-          <span class="nav-badge">v4.0</span>
+          <span>Research Lab</span>
+          <span class="nav-badge">F1-F5</span>
         </div>
         <div class="nav-item" data-view="chat" onclick="switchView('chat', this)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -75,7 +80,7 @@
     <header class="topbar">
       <div class="topbar-left">
         <span class="page-title" id="topTitle">Forge Pipeline</span>
-        <span class="page-chip">1 Input → 1 Output · Architecture Mirror</span>
+        <span class="page-chip">HYPERION-GGUF + ULTRON-X v5.3 · 1-to-1 Mirror</span>
       </div>
       <div class="topbar-actions">
         <button class="btn btn-sm" onclick="copyCliCommand()">
@@ -117,19 +122,29 @@
             <div class="card">
               <div class="card-head">
                 <div class="card-title"><span class="step-num">2</span> Target Output Format (Strict 1-to-1)</div>
-                <span class="tag tag-cyan" id="selectedFmtBadge">ULTRON_X_HYPER</span>
+                <span class="tag tag-cyan" id="selectedFmtBadge">ULTRON_GGUF_DYNAMIC</span>
               </div>
               <div class="seg-tabs">
-                <button class="seg-tab active" onclick="switchFmtGroup('ultronx', this)">ULTRON-X v4.0 (Extreme)</button>
-                <button class="seg-tab" onclick="switchFmtGroup('gguf', this)">GGUF (Ollama / llama.cpp)</button>
+                <button class="seg-tab active" onclick="switchFmtGroup('gguf', this)">HYPERION-GGUF (Ollama / llama.cpp)</button>
+                <button class="seg-tab" onclick="switchFmtGroup('ultronx', this)">ULTRON-X v5.3 (SVQ / Giant)</button>
                 <button class="seg-tab" onclick="switchFmtGroup('gpu', this)">FP8 / Native GPU</button>
               </div>
               <div class="fmt-grid" id="fmtGrid"></div>
+              <div class="grid-2" style="margin-top:12px;">
+                <div class="field">
+                  <label>Target Size Budget in GB (0 = Auto KL-Knapsack)</label>
+                  <input type="number" id="targetSizeGb" class="mono" value="0" step="0.5" min="0" max="500" oninput="syncState()" />
+                </div>
+                <label class="toggle-row" style="margin-top:20px;">
+                  <div><div class="toggle-label">Direct-to-GGUF Streaming</div><div class="toggle-desc">Zero intermediate BF16 disk file</div></div>
+                  <input type="checkbox" id="directGguf" onchange="syncState()" />
+                </label>
+              </div>
             </div>
 
             <div class="card">
               <div class="card-head">
-                <div class="card-title"><span class="step-num">3</span> Storage Spillover, Calibration &amp; HF Hub Release</div>
+                <div class="card-title"><span class="step-num">3</span> HYPERION Optimization, Storage &amp; HF Hub Release</div>
               </div>
               <div class="grid-2" style="margin-bottom:12px;">
                 <div class="field">
@@ -159,20 +174,28 @@
               </div>
               <div class="grid-2">
                 <label class="toggle-row">
-                  <div><div class="toggle-label">Auto 1-Pass Hessian Calibration</div><div class="toggle-desc">10.3x lower MSE on outlier channels</div></div>
-                  <input type="checkbox" id="autoHessian" onchange="syncState()" />
+                  <div><div class="toggle-label">REAP-OMP+ MoE Compaction</div><div class="toggle-desc">Functional compaction below 1.85 bpw</div></div>
+                  <input type="checkbox" id="enableReap" checked onchange="syncState()" />
                 </label>
                 <label class="toggle-row">
-                  <div><div class="toggle-label">Publish to HF Hub</div><div class="toggle-desc">Auto-upload complete artifact bundle</div></div>
+                  <div><div class="toggle-label">On-Policy HYPERION-JSD-CG</div><div class="toggle-desc">0-byte in-place KL/JSD distillation</div></div>
+                  <input type="checkbox" id="enableJsd" checked onchange="syncState()" />
+                </label>
+                <label class="toggle-row">
+                  <div><div class="toggle-label">Publish to HF Hub</div><div class="toggle-desc">Auto-upload complete artifact &amp; Card</div></div>
                   <input type="checkbox" id="pushHub" checked onchange="syncState()" />
+                </label>
+                <label class="toggle-row">
+                  <div><div class="toggle-label">Trust Remote Code</div><div class="toggle-desc">Custom model architectures</div></div>
+                  <input type="checkbox" id="trustRemote" onchange="syncState()" />
                 </label>
                 <label class="toggle-row">
                   <div><div class="toggle-label">Private HF Repo</div><div class="toggle-desc">Restrict repository visibility</div></div>
                   <input type="checkbox" id="privateHub" onchange="syncState()" />
                 </label>
                 <label class="toggle-row">
-                  <div><div class="toggle-label">Trust Remote Code</div><div class="toggle-desc">Custom model architectures</div></div>
-                  <input type="checkbox" id="trustRemote" onchange="syncState()" />
+                  <div><div class="toggle-label">Auto Hessian Calibration</div><div class="toggle-desc">For ULTRON-X outlier cancellation</div></div>
+                  <input type="checkbox" id="autoHessian" onchange="syncState()" />
                 </label>
               </div>
             </div>
@@ -185,11 +208,11 @@
                 <span class="tag tag-emerald" id="estStatus">READY</span>
               </div>
               <div class="ratio-hero">
-                <div class="ratio-big" id="estSizeBig">~1.4 GB</div>
+                <div class="ratio-big" id="estSizeBig">~3.80 GB</div>
                 <div class="ratio-caption" id="estRatioSub">Select or inspect a model to estimate exact footprint</div>
               </div>
               <div class="kv-list">
-                <div class="kv"><span class="k">Target Format</span><span class="v" id="kvFormat">ULTRON_X_HYPER</span></div>
+                <div class="kv"><span class="k">Target Format</span><span class="v" id="kvFormat">ULTRON_GGUF_DYNAMIC</span></div>
                 <div class="kv"><span class="k">Output Parameters</span><span class="v" id="kvParams">8.00B</span></div>
                 <div class="kv"><span class="k">Streaming Peak RAM</span><span class="v" id="kvRam">2.60 GB</span></div>
                 <div class="kv"><span class="k">Recommended Storage</span><span class="v" id="kvStorage">auto</span></div>
@@ -201,52 +224,124 @@
               </div>
               <div class="field">
                 <label>Direct CLI Execution Command</label>
-                <div class="code-box" id="cliPreview">python -m ultronforge.runner --input "..." --format ULTRON_X_HYPER</div>
+                <div class="code-box" id="cliPreview">python -m ultronforge.runner --input "..." --format ULTRON_GGUF_DYNAMIC</div>
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- ==================== VIEW 2: ULTRON-X RESEARCH LAB ==================== -->
+      <!-- ==================== VIEW 2: ENTERPRISE HF BENCHMARK ==================== -->
+      <section class="view" id="view-evalhf">
+        <div class="forge-grid">
+          <div class="card stack">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Enterprise 9-Suite HF Benchmark &amp; Auto-Publish</div>
+                <div class="card-sub">Evaluate any published GGUF / ULTRON-X / HF repo across MMLU-Pro, MMLU, GSM8K, MATH-500 (SymPy), GPQA Diamond, HumanEval+, LiveCodeBench, IFEval &amp; BBH+LongCtx, then auto-update its HF <code>README.md</code> with official <code>model-index:</code> YAML + SVG chart!</div>
+              </div>
+            </div>
+            <div class="field">
+              <label>Hugging Face Repo URL / Repo ID / Local GGUF Path</label>
+              <input type="text" id="evalRepoInput" class="mono" placeholder="https://huggingface.co/org/model-ULTRON-GGUF" oninput="updateEvalCliPreview()" />
+            </div>
+            <div class="grid-3">
+              <div class="field">
+                <label>Evaluation Profile</label>
+                <select id="evalProfile" onchange="updateEvalCliPreview()">
+                  <option value="quick">Quick (~3 min · 150 items)</option>
+                  <option value="standard" selected>Standard (~20 min · 730 items)</option>
+                  <option value="full">Full Leaderboard (~5,022 items)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Concurrency Slots</label>
+                <input type="number" id="evalConc" class="mono" value="4" min="1" max="32" oninput="updateEvalCliPreview()" />
+              </div>
+              <div class="field">
+                <label>Backend Engine</label>
+                <select id="evalBackend" onchange="updateEvalCliPreview()">
+                  <option value="native">UltronForge Native 9-Suite</option>
+                  <option value="lm-eval">EleutherAI lm-eval Bridge</option>
+                </select>
+              </div>
+            </div>
+            <div class="grid-2">
+              <label class="toggle-row">
+                <div><div class="toggle-label">Auto-Publish Scorecard to HF Repo</div><div class="toggle-desc">Updates README.md &amp; uploads benchmarks/</div></div>
+                <input type="checkbox" id="evalPublishHf" checked onchange="updateEvalCliPreview()" />
+              </label>
+              <label class="toggle-row">
+                <div><div class="toggle-label">Offline Smoke Fixtures Mode</div><div class="toggle-desc">Instant zero-download local verification</div></div>
+                <input type="checkbox" id="evalOffline" onchange="updateEvalCliPreview()" />
+              </label>
+            </div>
+            <div class="field">
+              <label>Generated Enterprise CLI Command</label>
+              <div class="code-box" id="evalCliPreview">ultronforge eval-hf https://huggingface.co/org/model-GGUF --profile standard --concurrency 4 --publish-to-hf</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-primary" onclick="launchEvalHfJob()">Launch Live Benchmark (WebSocket Console)</button>
+              <button class="btn" onclick="navigator.clipboard.writeText(document.getElementById('evalCliPreview').textContent); showToast('Eval CLI copied!');">Copy Command</button>
+            </div>
+          </div>
+          <div class="card stack">
+            <div class="card-head"><div class="card-title">9 Industry-Standard Suites</div></div>
+            <div class="kv-list" id="evalSuitesList">
+              <div class="kv"><span class="k">MMLU-Pro</span><span class="v">10-Choice Reasoning</span></div>
+              <div class="kv"><span class="k">MMLU</span><span class="v">57 Subjects</span></div>
+              <div class="kv"><span class="k">GSM8K</span><span class="v">Multi-Step Math</span></div>
+              <div class="kv"><span class="k">MATH-500</span><span class="v">SymPy Symbolic</span></div>
+              <div class="kv"><span class="k">GPQA Diamond</span><span class="v">PhD STEM</span></div>
+              <div class="kv"><span class="k">HumanEval+</span><span class="v">Subprocess Pass@1</span></div>
+              <div class="kv"><span class="k">LiveCodeBench</span><span class="v">Competitive Pass@1</span></div>
+              <div class="kv"><span class="k">IFEval</span><span class="v">25 Verifiable Rules</span></div>
+              <div class="kv"><span class="k">BBH + LongCtx</span><span class="v">Needle + Strict JSON</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 3: HYPERION & ULTRON-X RESEARCH LAB ==================== -->
       <section class="view" id="view-lab">
         <div class="stack">
           <div class="card">
             <div class="card-head">
               <div>
-                <div class="card-title">ULTRON-X v4.0 HSR-Codec — Research Lab &amp; Public Benchmark Arena</div>
-                <div class="card-sub">Reproducible live PyTorch benchmarks across Dense SwiGLU, 2D Separated-Expert MoE, and 3D Fused MoE + PLE N-Gram architectures.</div>
+                <div class="card-title">HYPERION-GGUF (Fases 1–5) &amp; ULTRON-X Research Lab</div>
+                <div class="card-sub">Execute reproducible real PyTorch head-to-head arenas verifying native Ollama GGUF blocks, Fase 5 GGUF-Next codecs, and 3-Architecture ULTRON-X SVQ.</div>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button class="btn btn-emerald" id="btnArena" onclick="runBenchArena()">Run 3-Arch Benchmark Arena</button>
-                <button class="btn btn-primary" id="btnProve" onclick="runProof()">Run Live Scientific Proof</button>
+                <button class="btn btn-primary" id="btnGgufArena" onclick="runGgufV2Arena()">HYPERION-GGUF v3.0 Arena</button>
+                <button class="btn btn-emerald" id="btnGgufNext" onclick="runGgufNextArena()">GGUF-Next Fase 5 Arena</button>
+                <button class="btn" id="btnArena" onclick="runBenchArena()">Run 3-Arch Benchmark Arena</button>
               </div>
             </div>
             <div class="grid-3" style="margin-bottom:16px;">
               <div class="metric-mini">
-                <div class="k">3-Tier Fused Kernel Dispatch</div>
-                <div class="v">7.93x Decode Speedup</div>
-                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Native CUDA C++ extension -> Fused Triton Base-3 -> Zero-Materialization PyTorch Factored MoE GEMV.</div>
+                <div class="k">HYPERION-GGUF (Fases 1–4)</div>
+                <div class="v">9.50x Lower KL @ 0% Overhead</div>
+                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">AGD + Orthogonal Rotation + KL-Knapsack + BRECQ/OBC/DCD + REAP-OMP+ + On-Policy JSD. 100% native Ollama.</div>
               </div>
               <div class="metric-mini">
-                <div class="k">Post-Residual Hessian Cancellation</div>
-                <div class="v">10.3x Lower MSE (0 Bytes)</div>
-                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">1-pass activation Hessian calibration cancels inverse-Hadamard noise bleed on outlier channels (cosine 0.925 -&gt; 0.993).</div>
+                <div class="k">GGUF-Next (Fase 5 Codecs)</div>
+                <div class="v">+17.7 dB Above Shannon</div>
+                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Zero-LUT GGML_TYPE_QTIP_2B (11.18 dB) &amp; GGML_TYPE_DELTAMOE_SVQ (0 experts pruned, factored GEMV).</div>
               </div>
               <div class="metric-mini">
-                <div class="k">Universal 2D/3D DeltaMoE + LRU</div>
-                <div class="v">2.05 bpw Beats INT4</div>
-                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Cross-shard 2D &amp; 3D MoE shared subspaces + pinned-RAM async CUDA stream prefetching + OCP MXFP4/NVFP4 ingestion.</div>
+                <div class="k">ULTRON-X v5.3 SVQ Runtime</div>
+                <div class="v">7.93x Fused Decode Speedup</div>
+                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Adaptive SVQ-2D/3D/4D + Native CUDA C++ SVQ + 13us GatedDeltaNet + Zipfian LRU Expert Paging.</div>
               </div>
             </div>
             <div id="proofContainer" class="card-sub" style="padding:20px;text-align:center;background:var(--bg-input);border-radius:10px;border:1px dashed var(--border-strong);">
-              Click <strong>Run 3-Arch Benchmark Arena</strong> (Dense, 2D MoE, 3D MoE+PLE) or <strong>Run Live Scientific Proof</strong> to execute real PyTorch benchmarks locally.
+              Click any Research Arena button above to run reproducible real PyTorch numerical &amp; logit-parity proofs locally.
             </div>
           </div>
         </div>
       </section>
 
-      <!-- ==================== VIEW 3: BUILT-IN CHAT PLAYGROUND ==================== -->
+      <!-- ==================== VIEW 4: BUILT-IN CHAT PLAYGROUND ==================== -->
       <section class="view" id="view-chat">
         <div class="chat-shell">
           <div class="card stack">
@@ -254,38 +349,19 @@
               <div class="card-title">Endpoint Config</div>
               <button class="btn btn-sm" onclick="clearChatHistory()">Clear</button>
             </div>
-            <div class="field">
-              <label>OpenAI-Compatible Base URL</label>
-              <input type="text" id="chatBaseUrl" class="mono" value="http://127.0.0.1:8000/v1" />
-            </div>
-            <div class="field">
-              <label>Model ID</label>
-              <input type="text" id="chatModel" class="mono" value="ultronforge-model" />
-            </div>
-            <div class="field">
-              <label>API Key (Optional)</label>
-              <input type="text" id="chatApiKey" class="mono" placeholder="Bearer token if enabled" />
-            </div>
+            <div class="field"><label>OpenAI-Compatible Base URL</label><input type="text" id="chatBaseUrl" class="mono" value="http://127.0.0.1:8000/v1" /></div>
+            <div class="field"><label>Model ID</label><input type="text" id="chatModel" class="mono" value="ultronforge-model" /></div>
+            <div class="field"><label>API Key (Optional)</label><input type="text" id="chatApiKey" class="mono" placeholder="Bearer token if enabled" /></div>
             <div class="grid-2">
-              <div class="field">
-                <label>Temp</label>
-                <input type="number" id="chatTemp" class="mono" value="0.7" step="0.1" min="0" max="2" />
-              </div>
-              <div class="field">
-                <label>Max Tokens</label>
-                <input type="number" id="chatMaxTok" class="mono" value="512" min="16" max="8192" />
-              </div>
+              <div class="field"><label>Temp</label><input type="number" id="chatTemp" class="mono" value="0.7" step="0.1" min="0" max="2" /></div>
+              <div class="field"><label>Max Tokens</label><input type="number" id="chatMaxTok" class="mono" value="512" min="16" max="8192" /></div>
             </div>
-            <div class="field">
-              <label>System Prompt</label>
-              <textarea id="chatSysPrompt" rows="4" placeholder="Optional system instruction...">You are a helpful, concise AI assistant served by UltronForge.</textarea>
-            </div>
+            <div class="field"><label>System Prompt</label><textarea id="chatSysPrompt" rows="4">You are a helpful, concise AI assistant served by UltronForge.</textarea></div>
           </div>
-
           <div class="card chat-window">
             <div class="card-head">
               <div class="card-title">Live Model Chat Playground</div>
-              <span class="page-chip">Proxy -> /api/chat/proxy</span>
+              <span class="page-chip">SSE Stream -> /api/chat/stream</span>
             </div>
             <div class="chat-messages" id="chatMessages"></div>
             <div class="input-row">
@@ -296,74 +372,48 @@
         </div>
       </section>
 
-      <!-- ==================== VIEW 4: SERVE & TUNNEL ==================== -->
+      <!-- ==================== VIEW 5: SERVE & TUNNEL ==================== -->
       <section class="view" id="view-serve">
         <div class="forge-grid">
           <div class="card stack">
             <div class="card-head">
               <div>
-                <div class="card-title">OpenAI, Ollama &amp; vLLM API Server + Public HTTPS Tunnel</div>
-                <div class="card-sub">Serve ULTRON-X Low-VRAM checkpoints (with Zipfian LRU paging), GGUF files, or Hugging Face models with zero-signup Cloudflare Quick Tunnels.</div>
+                <div class="card-title">OpenAI &amp; Ollama API Server + Public HTTPS Tunnel</div>
+                <div class="card-sub">Managed <code>llama-server</code> (<code>-fa on --jinja --parallel --metrics</code> + <code>/health</code> gate) for GGUF, or ULTRON-X Low-VRAM runtime with zero-signup Cloudflare Quick Tunnels.</div>
               </div>
             </div>
-            <div class="field">
-              <label>Model Path, `.gguf` File, or Hugging Face Repo ID</label>
-              <input type="text" id="srvModel" class="mono" value="./publish_staging_ultron_x_hyper" oninput="updateServeSnippets()" />
-            </div>
+            <div class="field"><label>Model Path, `.gguf` File, or Hugging Face Repo ID</label><input type="text" id="srvModel" class="mono" value="org/my-model-ULTRON-GGUF" oninput="updateServeSnippets()" /></div>
             <div class="grid-3">
-              <div class="field">
-                <label>Port</label>
-                <input type="number" id="srvPort" class="mono" value="8000" oninput="updateServeSnippets()" />
-              </div>
-              <div class="field">
-                <label>Zipfian LRU Fraction (0.1–1.0)</label>
-                <input type="number" id="srvCacheFrac" class="mono" value="1.0" step="0.05" min="0.05" max="1.0" oninput="updateServeSnippets()" />
-              </div>
-              <div class="field">
-                <label>Bearer API Key (Optional)</label>
-                <input type="text" id="srvKey" class="mono" placeholder="Protects OpenAI + Ollama" oninput="updateServeSnippets()" />
-              </div>
+              <div class="field"><label>Port</label><input type="number" id="srvPort" class="mono" value="8000" oninput="updateServeSnippets()" /></div>
+              <div class="field"><label>Zipfian LRU Fraction</label><input type="number" id="srvCacheFrac" class="mono" value="1.0" step="0.05" min="0.05" max="1.0" oninput="updateServeSnippets()" /></div>
+              <div class="field"><label>Bearer API Key (Optional)</label><input type="text" id="srvKey" class="mono" placeholder="Protects OpenAI + Ollama" oninput="updateServeSnippets()" /></div>
             </div>
             <label class="toggle-row">
-              <div><div class="toggle-label">Public HTTPS Tunnel</div><div class="toggle-desc">Zero-signup Cloudflare Quick Tunnel</div></div>
+              <div><div class="toggle-label">Public HTTPS Tunnel</div><div class="toggle-desc">Opens strictly after /health == 200</div></div>
               <input type="checkbox" id="srvTunnel" checked onchange="updateServeSnippets()" />
             </label>
-            <div class="field">
-              <label>1. Launch Server Command (Local or Cloud GPU)</label>
-              <div class="code-box" id="srvCliBox"></div>
-            </div>
-            <div class="field">
-              <label>2. Connect via Python OpenAI SDK</label>
-              <div class="code-box" id="srvPyBox"></div>
-            </div>
+            <div class="field"><label>1. Launch Server Command</label><div class="code-box" id="srvCliBox"></div></div>
+            <div class="field"><label>2. Connect via Python OpenAI SDK</label><div class="code-box" id="srvPyBox"></div></div>
           </div>
-
           <div class="card stack">
             <div class="card-head"><div class="card-title">Supported API Surface</div></div>
             <div class="kv-list">
-              <div class="kv"><span class="k">OpenAI Chat (Streaming SSE)</span><span class="v">POST /v1/chat/completions</span></div>
-              <div class="kv"><span class="k">OpenAI Completions</span><span class="v">POST /v1/completions</span></div>
-              <div class="kv"><span class="k">OpenAI Models List</span><span class="v">GET /v1/models</span></div>
-              <div class="kv"><span class="k">Ollama Chat &amp; Generate</span><span class="v">POST /api/chat</span></div>
-              <div class="kv"><span class="k">Ollama Tags</span><span class="v">GET /api/tags</span></div>
-              <div class="kv"><span class="k">vLLM Plugin Bridge</span><span class="v">ultron_x</span></div>
+              <div class="kv"><span class="k">OpenAI Chat (SSE)</span><span class="v">POST /v1/chat/completions</span></div>
+              <div class="kv"><span class="k">OpenAI Models</span><span class="v">GET /v1/models</span></div>
+              <div class="kv"><span class="k">Ollama Native Run</span><span class="v">ollama run hf.co/org/repo</span></div>
+              <div class="kv"><span class="k">Health Readiness Gate</span><span class="v">GET /health</span></div>
+              <div class="kv"><span class="k">Prometheus Telemetry</span><span class="v">GET /metrics</span></div>
             </div>
-            <div class="field">
-              <label>Quick cURL Verification</label>
-              <div class="code-box" id="srvCurlBox"></div>
-            </div>
+            <div class="field"><label>Quick cURL Verification</label><div class="code-box" id="srvCurlBox"></div></div>
           </div>
         </div>
       </section>
 
-      <!-- ==================== VIEW 5: CODE & MODEL CARD IDE ==================== -->
+      <!-- ==================== VIEW 6: CODE & MODEL CARD IDE ==================== -->
       <section class="view" id="view-ide">
         <div class="ide-grid">
           <div class="pane">
-            <div class="pane-head">
-              <span>Explorer</span>
-              <button class="btn btn-sm" onclick="loadFileTree()">Refresh</button>
-            </div>
+            <div class="pane-head"><span>Explorer</span><button class="btn btn-sm" onclick="loadFileTree()">Refresh</button></div>
             <div class="pane-body" id="fileTree">Loading files...</div>
           </div>
           <div class="pane">
@@ -391,33 +441,33 @@
         </div>
       </section>
 
-      <!-- ==================== VIEW 6: LIVE WEBSOCKET CLI CONSOLE ==================== -->
+      <!-- ==================== VIEW 7: LIVE WEBSOCKET CLI CONSOLE ==================== -->
       <section class="view" id="view-console">
         <div class="card stack">
           <div class="card-head">
             <div>
               <div class="card-title">Live WebSocket UltronForge CLI Console</div>
-              <div class="card-sub">Streams allowlisted <code>ultronforge</code> jobs line-by-line in real time over <code>/ws/jobs/{job_id}</code>.</div>
+              <div class="card-sub">Streams allowlisted <code>ultronforge</code> jobs line-by-line over <code>/ws/jobs/{job_id}</code>.</div>
             </div>
             <span class="live-pill" id="wsStatusPill">IDLE</span>
           </div>
           <div class="chip-row">
             <span class="chip" onclick="runQuickCli('info')">ultronforge info</span>
-            <span class="chip" onclick="runQuickCli('bench --arena --seed 42')">ultronforge bench --arena</span>
-            <span class="chip" onclick="runQuickCli('prove')">ultronforge prove</span>
+            <span class="chip" onclick="runQuickCli('bench --gguf-arena --seed 42')">bench --gguf-arena</span>
+            <span class="chip" onclick="runQuickCli('bench --gguf-next-arena --seed 42')">bench --gguf-next-arena</span>
+            <span class="chip" onclick="runQuickCli('bench --arena --seed 42')">bench --arena</span>
             <span class="chip" onclick="runQuickCli('validate recipes/01_balanced_compression.yaml')">validate 01_balanced</span>
-            <span class="chip" onclick="runQuickCli('validate recipes/03_streaming_large_model.yaml')">validate 03_streaming</span>
             <span class="chip" onclick="runQuickCli('model-card recipes/01_balanced_compression.yaml')">model-card preview</span>
           </div>
           <div class="input-row">
-            <input type="text" id="cliInput" class="mono" placeholder="info | bench --arena | inspect <repo> | validate <recipe.yaml> | prove" onkeydown="if(event.key==='Enter') execCli()" />
+            <input type="text" id="cliInput" class="mono" placeholder="info | bench --gguf-arena | eval-hf <repo> --profile quick | inspect <repo>" onkeydown="if(event.key==='Enter') execCli()" />
             <button class="btn btn-primary" onclick="execCli()">Stream Run</button>
           </div>
-          <div class="term-out" id="termOut">UltronForge Live Console Ready. Pick a command chip above or enter any allowlisted subcommand.</div>
+          <div class="term-out" id="termOut">UltronForge v4.0 Live Console Ready. Pick a command chip above or enter any allowlisted subcommand.</div>
         </div>
       </section>
 
-      <!-- ==================== VIEW 7: NOTEBOOKS & ARTIFACTS ==================== -->
+      <!-- ==================== VIEW 8: NOTEBOOKS & ARTIFACTS ==================== -->
       <section class="view" id="view-artifacts">
         <div class="card stack">
           <div class="card-head">

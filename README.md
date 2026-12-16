@@ -4,15 +4,15 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Version-3.5.0-0EA5E9?style=for-the-badge" alt="Version 3.5.0" />
+  <img src="https://img.shields.io/badge/Version-4.0.0-0EA5E9?style=for-the-badge" alt="Version 4.0.0" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
   <img src="https://img.shields.io/badge/Ollama_%26_llama.cpp-Native_GGUF-0A0A0A?style=for-the-badge" alt="Ollama and llama.cpp Native GGUF" />
-  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-88%2F88_Passing-22C55E?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
+  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-Passing-22C55E?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
 </p>
 
 <p align="center">
-  <strong>Next-Generation Universal LLM Compression Platform: <code>ULTRON-GGUF v2</code> (100% Native Ollama / <code>llama.cpp</code> Max <code>tok/s</code>) + <code>ULTRON-X v5.3</code> (Adaptive SVQ &amp; CUDA C++ Frontier Engine).</strong>
+  <strong>Enterprise Universal LLM Compression, 9-Suite Frontier Benchmark &amp; Serving Platform: <code>HYPERION-GGUF</code> (100% Native Ollama / <code>llama.cpp</code> Max <code>tok/s</code>) + <code>ULTRON-X v5.3</code> (Adaptive SVQ &amp; CUDA C++ Frontier Engine).</strong>
 </p>
 
 ---
@@ -21,7 +21,7 @@
 
 Modern frontier open-weight LLMs (Sparse MoE, 3D Fused MoE, Hybrid Linear + Full Attention, Native MTP, and Per-Layer N-Gram Embedding models) routinely span **70 GB – 600+ GB**, locking them behind enterprise multi-GPU server clusters.
 
-**UltronForge v2.0** compresses any open-weight Hugging Face, Ollama, or local checkpoint into a **single high-fidelity, single-GPU-ready artifact** via two complementary engines:
+**UltronForge v4.0** compresses any open-weight Hugging Face, Ollama, or local checkpoint into a **single high-fidelity, single-GPU-ready artifact**, then verifies its true intelligence across **9 industry-standard frontier benchmarks** and automatically publishes an enterprise Hugging Face Model Card (`library_name: gguf`, official `model-index:` YAML metadata, and embedded SVG Scorecard):
 1. **Pillar 1 — `ULTRON-GGUF v2` (`ULTRON_GGUF_DYNAMIC`, Primary Ollama / LM Studio / `llama.cpp` Engine):** Produces **100% standard `.gguf` files** with **0% runtime overhead** and **maximum native C++/CUDA `tok/s`**—beating stock `llama.cpp` `Q4_K` by **2.97× lower Logit KL-Divergence at 28% smaller file size** via Offline-Fusable Global Orthogonal Rotation + Automated KL-Knapsack (`TARGET_SIZE_GB`) + Direct-GGML Cholesky OBC + Zero-Overhead Superblock Scale Self-Distillation.
 2. **Pillar 2 — `ULTRON-X v5.3` (`ULTRON_X_EXTREME` / `HYPER` / `ULTRA`, Day-0 & 400–600 GB Frontier Engine):** Adaptive Spherical Vector Quantization (`SVQ-2D/3D/4D`), 2D/3D Shared-Subspace `DeltaMoE`, Native CUDA C++ SVQ + `13 µs` GatedDeltaNet kernels, and Full-Block `CUDAGraphs` for bleeding-edge architectures before `llama.cpp` support even lands.
 
@@ -119,10 +119,15 @@ Measured head-to-head in live PyTorch across three frontier topologies (`ultronf
 | **GGUF Standard** | `Q4_K_M` / `IQ4_XS` | **~3.3x – 3.8x** | Balanced 4-bit + Offline Rotation + Multi-Domain `imatrix` | Ollama, LM Studio, `llama.cpp` |
 | **GGUF Compact** | `IQ3_M` / `IQ2_M` | **~4.5x – 6.0x** | Ultra-compact GGUF with Offline Rotation + protected `Q6_K` output/embeddings | Ollama, LM Studio, `llama.cpp` |
 
-### 4. Production Infrastructure Features
+### 4. Enterprise 9-Suite Frontier Benchmark & Auto-HF Publisher (`ultronforge eval-hf`, `v4.0.0`)
+- **All 9 Industry-Standard Benchmarks:** Evaluates ANY published Hugging Face Repo URL (`.gguf` via `ManagedLlamaServer` with `/health` gate, `ULTRON-X`, or standard HF) across **MMLU-Pro**, **MMLU**, **GSM8K**, **MATH-500** (`SymPy` symbolic equivalence + `\boxed{}`), **GPQA Diamond**, **HumanEval+** (real isolated subprocess Python execution `Pass@1`), **LiveCodeBench** (real isolated subprocess `stdin/stdout` & test execution `Pass@1`), **IFEval** (25 official deterministic verifiable constraints: Prompt-Strict & Inst-Strict), and **BBH + Multi-Depth Needle-in-a-Haystack + Strict JSON Tool-Call**, plus an optional `--backend lm-eval` bridge.
+- **Full Hardware & Speed Telemetry + Crash-Safe JSONL Resume:** Concurrent request execution (`--concurrency 4`), hardware-accurate `decode tok/s` (mean & P50), `prefill tok/s`, median `TTFT ms`, optional `WikiText-2` Perplexity (`llama-perplexity`), Peak GPU VRAM, and per-item `eval_details.jsonl` crash recovery on disk or Google Drive.
+- **One-Command Atomic HF Repo Publishing (`--publish-to-hf`):** Renders a clean commercial `benchmarks/ultron_scorecard.svg`, archives `benchmarks/eval_summary.json` & `eval_details.jsonl`, and non-destructively injects official Hugging Face **`model-index:`** YAML frontmatter + `library_name: gguf` + scorecard tables directly into the target Hugging Face repository's `README.md`!
+
+### 5. Production Infrastructure Features
 - **Crash-Safe DiskGuard & External Volume Spillover:** Automatically inspects exact checkpoint byte size prior to downloading, purges ephemeral blobs after every shard, isolates staging per format (`publish_staging_<format>`), and supports mounted external cloud/network volumes for massive GGUF conversions.
-- **Editorial White & Black Modular Studio Web UI (`v1.1.0`):** Modularized pure-white + obsidian-black workbench (`styles.css` + `app.js` + `index.html`) featuring live model architecture introspection, visual format selector, ULTRON-X Research Lab & 3-Architecture Benchmark Arena, **Built-In Model Chat Playground**, **Live WebSocket CLI Job Streaming** (`/ws/jobs/{id}`), and YAML/Model-Card IDE.
-- **Built-in OpenAI & Ollama-Compatible API Server + Public HTTPS Tunnel:** Serve **ULTRON-X**, **GGUF** (`llama-server`), or **Hugging Face** checkpoints via `/v1/chat/completions` (SSE streaming), `/v1/models`, `/api/chat`, and `/api/tags`—with one-click zero-signup Cloudflare Quick Tunneling (`--tunnel`).
+- **Editorial White & Black Modular Studio Web UI (`v4.0.0`):** Modularized pure-white + obsidian-black workbench (`styles.css` + `app.js` + `index.html`) featuring HYPERION-GGUF (`ULTRON_GGUF_DYNAMIC`, `TARGET_SIZE_GB`, Fase 1–5 toggles), **Enterprise 9-Suite HF Benchmark launcher**, Research Lab (HYPERION-GGUF v3.0, GGUF-Next Fase 5, ULTRON-X 3-Arch Arenas), **Built-In Model Chat Playground**, **Live WebSocket CLI Job Streaming** (`/ws/jobs/{id}`), and YAML/Model-Card IDE.
+- **Managed OpenAI & Ollama-Compatible API Server + Public HTTPS Tunnel (`v4.0.0`):** Serves **GGUF** (`ManagedLlamaServer` with `-fa on --jinja --parallel --metrics` + strict `/health == 200` gate before opening Cloudflare Tunnel!), **ULTRON-X**, or **Hugging Face** checkpoints via `/v1/chat/completions`, `/v1/models`, `/api/chat`, and `/api/tags`.
 
 ---
 
@@ -138,8 +143,8 @@ python -m venv .venv
 # Windows: .venv\Scripts\activate  |  Linux/macOS: source .venv/bin/activate
 
 pip install -e .
-# For GPU compression, low-VRAM inference & Hugging Face Hub publishing:
-pip install -e ".[gpu]"
+# For GPU compression, 9-Suite Frontier Benchmarks & Hugging Face Hub publishing:
+pip install -e ".[gpu,eval]"
 ```
 
 ### 2. Launch UltronForge Studio UI
@@ -156,13 +161,14 @@ ultronforge studio
 ultronforge inspect https://huggingface.co/org/model-name
 ultronforge inspect "ollama run namespace/model:tag"
 
-# Run ULTRON-GGUF v2 Head-to-Head Native Ollama Benchmark Arena
+# Run HYPERION-GGUF v3.0 & Fase 5 GGUF-Next Head-to-Head Benchmark Arenas
 ultronforge bench --gguf-arena --seed 42 -o runs/bench_gguf_v2
+ultronforge bench --gguf-next-arena --seed 42 -o runs/bench_gguf_next
 
 # Run reproducible 3-Architecture Benchmark Arena (exports JSON, Markdown & SVG Pareto chart)
 ultronforge bench --arena --seed 42 -o runs/bench_arena
 
-# Compress 1-to-1 into 100% Native Ollama GGUF with exact target size (ULTRON-GGUF v2!)
+# Compress 1-to-1 into 100% Native Ollama GGUF with exact target size (HYPERION-GGUF!)
 python -m ultronforge.runner \
   --input "https://huggingface.co/org/model-name" \
   --format ULTRON_GGUF_DYNAMIC \
@@ -170,13 +176,11 @@ python -m ultronforge.runner \
   --storage auto \
   --push-to-hub "username/my-ultron-gguf-model"
 
-# Benchmark any live ULTRON-X / HF checkpoint or OpenAI API endpoint (Perplexity, KL vs BF16, GSM8K, tok/s)
-ultronforge bench --model ./publish_staging_ultron_x_hyper --reference ./source_checkpoint
+# Evaluate ANY published HF GGUF/ULTRON-X Repo across all 9 Frontier Suites & auto-update HF README.md!
+ultronforge eval-hf "https://huggingface.co/username/my-ultron-gguf-model" \
+  --profile standard --concurrency 4 --publish-to-hf
 
-# Run live head-to-head mathematical proof (ULTRON-X vs INT4, INT2, BitNet 1.58, ASVD)
-ultronforge prove
-
-# Compress 1-to-1 with optional 1-pass Auto-Hessian calibration and publish directly to Hugging Face Hub
+# Compress 1-to-1 with ULTRON-X v5.3 SVQ and publish directly to Hugging Face Hub
 python -m ultronforge.runner \
   --input "https://huggingface.co/org/model-name" \
   --format ULTRON_X_HYPER \
@@ -187,19 +191,19 @@ python -m ultronforge.runner \
 # Audit real numerical & activation-output fidelity (Original vs Compressed)
 ultronforge verify ./source_checkpoint ./publish_staging_ultron_x_hyper
 
-# Serve any ULTRON-X, GGUF, or HF model (URL or Repo ID) as an OpenAI/Ollama API + Public HTTPS Tunnel
-ultronforge serve "https://huggingface.co/username/my-compressed-model" --port 8000 --tunnel
+# Serve any GGUF, ULTRON-X, or HF model (URL or Repo ID) as an OpenAI/Ollama API + Public HTTPS Tunnel
+ultronforge serve "https://huggingface.co/username/my-ultron-gguf-model" --port 8000 --tunnel
 ```
 
 ### 4. Cloud / Google Colab Notebooks
 
-1. **Compress, Verify & Publish (5-Cell Runner):** Open [notebooks/run_ultronforge_colab.ipynb](notebooks/run_ultronforge_colab.ipynb) in Google Colab (**GPU** runtime):
-   - **Cell 1:** Clone / update UltronForge & install GPU dependencies.
-   - **Cell 2:** Configure `MODEL_INPUT`, select 1 `OUTPUT_FORMAT` (`ULTRON_X_HYPER`, `ULTRON_X_EXTREME`, `GGUF`, `FP8`, etc.), toggle optional `AUTO_HESSIAN_CALIB` or External Volume Spillover (Google Drive), and set `HF_REPO_ID`.
-   - **Cell 3:** Execute live-streaming compression with progress bars, ETA, and automatic Hugging Face Hub release.
-   - **Cell 4:** Run real Original-vs-Compressed fidelity audit + live low-VRAM chat test.
-   - **Cell 5 (Standalone — can run directly after Cell 1!):** Download & serve **ANY** Hugging Face URL/Repo ID (`ULTRON-X`, `GGUF`, or HF) as an **OpenAI & Ollama-Compatible API Server + Public HTTPS Tunnel**.
-2. **1-Click Serve Any Model from Hugging Face → Tunnel (2-Cell Runner):** Open [notebooks/serve_ultronforge_colab.ipynb](notebooks/serve_ultronforge_colab.ipynb) when you only want to download an already-compressed model from Hugging Face and immediately get a public OpenAI/Ollama HTTPS Tunnel URL (zero compression needed!).
+1. **Compress, Benchmark & Publish (5-Cell Runner):** Open [notebooks/run_ultronforge_colab.ipynb](notebooks/run_ultronforge_colab.ipynb) in Google Colab (**GPU** runtime):
+   - **Cell 1:** Clone / update UltronForge v4.0 & install `[gpu,eval]` dependencies.
+   - **Cell 2:** Configure `MODEL_INPUT`, select 1 `OUTPUT_FORMAT` (`ULTRON_GGUF_DYNAMIC`, `ULTRON_X_HYPER`, `Q4_K_M`, `FP8_E4M3`, etc.), set `TARGET_SIZE_GB`, toggle Fase 1–5 options (`DIRECT_GGUF_STREAMING`, `ENABLE_REAP_COMPACTION`, `ENABLE_ON_POLICY_JSD`), and set `HF_REPO_ID`.
+   - **Cell 3:** Execute live-streaming compression with progress bars, ETA, and automatic Hugging Face Hub release (`library_name: gguf` + Ollama `Modelfile`).
+   - **Cell 4 (Standalone — GGUF & ULTRON-X Native!):** Paste **ANY** Hugging Face Repo URL to run the full **Enterprise 9-Suite Frontier Benchmark** (MMLU-Pro, MMLU, GSM8K, MATH-500, GPQA Diamond, HumanEval+, LiveCodeBench, IFEval, BBH+LongCtx + `tok/s` + WikiText-2 PPL + VRAM) with Google Drive crash-safe JSONL resume and automatic Hugging Face `README.md` + `model-index:` YAML publishing!
+   - **Cell 5 (Standalone — can run directly after Cell 1!):** Download & serve **ANY** Hugging Face URL/Repo ID (`GGUF` via `ManagedLlamaServer` with `/health` gate, `ULTRON-X`, or HF) as an **OpenAI & Ollama-Compatible API Server + Public HTTPS Tunnel**.
+2. **1-Click Serve Any Model from Hugging Face → Tunnel (3-Cell Runner):** Open [notebooks/serve_ultronforge_colab.ipynb](notebooks/serve_ultronforge_colab.ipynb) when you only want to download an already-compressed model from Hugging Face and immediately get a public OpenAI/Ollama HTTPS Tunnel URL.
 
 ---
 
@@ -214,10 +218,11 @@ pytest -v
 
 ## Documentation, Whitepaper & Community
 
-- [docs/WHITEPAPER.md](docs/WHITEPAPER.md) — **ULTRON-X v4.0 Technical Whitepaper** (math derivations, benchmarks & BibTeX)
+- [docs/RESEARCH_SUB20GB_GGUF_PARITY.md](docs/RESEARCH_SUB20GB_GGUF_PARITY.md) — **HYPERION-GGUF Research Monograph** (Fases 1–5 rate-distortion theory & proofs)
+- [docs/GGUF_NEXT_RFC.md](docs/GGUF_NEXT_RFC.md) — **Upstream `llama.cpp` / `ggml` RFC** (`GGML_TYPE_QTIP_2B` & `GGML_TYPE_DELTAMOE_SVQ`)
+- [docs/WHITEPAPER.md](docs/WHITEPAPER.md) — **ULTRON-X Technical Whitepaper** (math derivations, benchmarks & BibTeX)
 - [docs/VLLM_INTEGRATION.md](docs/VLLM_INTEGRATION.md) — **Production Serving Guide** (`ultronforge serve`, `vLLM` plugin, OpenAI/Ollama SDK, HTTPS Tunnel)
-- [docs/LAUNCH_PLAYBOOK.md](docs/LAUNCH_PLAYBOOK.md) — **Global Launch Playbook & Open-Core Blueprint**
-- [CHANGELOG.md](CHANGELOG.md) — Release history and engineering milestones (`v0.4.0` → `v1.0.0`)
+- [CHANGELOG.md](CHANGELOG.md) — Release history and engineering milestones (`v0.4.0` → `v4.0.0`)
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Contribution guidelines and development workflow
 - [SECURITY.md](SECURITY.md) — Security architecture and vulnerability reporting
 - [LICENSE](LICENSE) — MIT License
@@ -226,10 +231,10 @@ pytest -v
 
 ```bibtex
 @software{ultronforge2026,
-  title   = {UltronForge: Sub-2-Bit Cross-Expert Factored MoE Compression and Zero-Materialization Runtime},
+  title   = {UltronForge: HYPERION-GGUF and ULTRON-X High-Fidelity LLM Compression & Enterprise Benchmarking Platform},
   author  = {UltronForge Contributors},
   year    = {2026},
-  version = {1.0.0},
+  version = {4.0.0},
   url     = {https://github.com/bamboysan/ultronforge}
 }
 ```

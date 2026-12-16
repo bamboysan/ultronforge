@@ -1,6 +1,6 @@
-"""Comprehensive Phase 1 v2 tests: Universal Resolver, Dynamic Introspector, FP8 Dequant,
-QuaRot Hadamard, SmoothQuant, KL Quality Gate, MoEfication, MTP, 3-Tier Storage,
-HF Model Card, Cloud Notebook AST + Hardware-Agnostic Audit, and IDE API Security.
+"""Core Platform Tests: Universal Resolver, Dynamic Introspector, FP8 Dequant,
+3-Tier Storage, HF Model Card, Cloud Notebook AST + Hardware-Agnostic Audit,
+and IDE API Security.
 """
 
 from __future__ import annotations
@@ -19,34 +19,14 @@ from ultronforge.colab.generator import (
     generate_colab_notebook,
     generate_github_colab_notebook,
 )
-from ultronforge.compress.moefy import (
-    merge_redundant_moe_experts,
-    moefy_checkpoint_streaming,
-    moefy_ffn_weights,
-)
-from ultronforge.compress.mtp import build_speculative_mtp_draft_adapter, detect_mtp_tensors
 from ultronforge.compress.quantize import (
     build_gguf_pipeline_commands,
     get_full_quantization_catalog,
     quantize_groupwise_symmetric,
 )
-from ultronforge.compress.rotation import (
-    apply_block_hadamard,
-    compute_offline_fusable_smoothquant,
-    hadamard_matrix,
-)
-from ultronforge.compress.sensitivity import (
-    build_mixed_precision_plan,
-    compute_logit_parity_metrics,
-    compute_tensor_sensitivity,
-)
 from ultronforge.config import ForgeRecipe
 from ultronforge.core.storage import ResumeCheckpointState, plan_storage_strategy
-from ultronforge.core.streaming import (
-    SafetensorsCheckpoint,
-    create_synthetic_checkpoint,
-    dequantize_fp8_blockwise,
-)
+from ultronforge.core.streaming import dequantize_fp8_blockwise
 from ultronforge.hub.publisher import generate_hf_model_card, write_publish_bundle_metadata
 from ultronforge.web.app import app
 
@@ -171,122 +151,12 @@ def test_fp8_blockwise_dequantization() -> None:
     assert abs(deq[199, 299] - 10.0) < 1e-5
 
 
-def test_quarot_hadamard_orthogonality_and_sqnr_boost() -> None:
-    h = hadamard_matrix(64)
-    np.testing.assert_allclose(h.T @ h, np.eye(64, dtype=np.float32), atol=1e-5)
-
+def test_groupwise_quantization_sanity() -> None:
     rng = np.random.default_rng(7)
-    x = rng.normal(0.0, 1.0, size=(16, 64)).astype(np.float32)
     w = rng.normal(0.0, 1.0, size=(48, 64)).astype(np.float32)
-    # Inject extreme outlier column (typical LLM quantization destroyer!)
-    w[:, 3] *= 35.0
-    x[:, 3] *= 25.0
-
-    # Exact lossless invariance in full precision: (X Q)(W Q)^T == X W^T
-    x_rot = apply_block_hadamard(x, axis=-1, max_block=64)
-    w_rot = apply_block_hadamard(w, axis=-1, max_block=64)
-    np.testing.assert_allclose(x_rot @ w_rot.T, x @ w.T, rtol=1e-4, atol=1e-3)
-
-    # Provable INT4 SQNR improvement after Hadamard dispersion!
-    _, sqnr_raw, _, _, _ = quantize_groupwise_symmetric(w, bits=4, group_size=64)
-    _, sqnr_rot, _, _, _ = quantize_groupwise_symmetric(w_rot, bits=4, group_size=64)
-    assert sqnr_rot > sqnr_raw + 3.0
-
-    # Offline-fusable SmoothQuant migrates activation outliers (classic LLM regime: spiky X, normal W)
-    w_norm = rng.normal(0.0, 1.0, size=(48, 64)).astype(np.float32)
-    act_max = np.max(np.abs(x), axis=0)
-    sq = compute_offline_fusable_smoothquant(w_norm, act_max, alpha=0.5)
-    np.testing.assert_allclose((x * sq.inv_activation_scales[None, :]) @ sq.smoothed_weight.T, x @ w_norm.T, rtol=1e-4, atol=1e-3)
-    assert sq.outlier_reduction_ratio > 2.5
-
-
-def test_kl_parity_gate_and_mixed_precision_sensitivity() -> None:
-    rng = np.random.default_rng(21)
-    orig = rng.normal(0.0, 2.5, size=(32, 128)).astype(np.float32)
-    near_exact = orig + rng.normal(0.0, 0.02, size=orig.shape).astype(np.float32)
-    corrupted = orig + rng.normal(0.0, 3.5, size=orig.shape).astype(np.float32)
-
-    m_pass = compute_logit_parity_metrics(orig, near_exact, max_kl=0.03, min_top1_agreement=0.92)
-    assert m_pass.passed is True
-    assert m_pass.kl_forward < 0.01
-    assert m_pass.top1_agreement > 0.95
-
-    m_fail = compute_logit_parity_metrics(orig, corrupted, max_kl=0.03, min_top1_agreement=0.92)
-    assert m_fail.passed is False
-    assert "ROLLBACK" in m_fail.reason
-
-    # Sensitivity scoring distinguishes outlier tensors from Gaussian tensors
-    w_gauss = rng.normal(0.0, 1.0, size=(64, 64)).astype(np.float32)
-    w_outlier = w_gauss.copy()
-    w_outlier[0, 0] = 40.0
-    assert compute_tensor_sensitivity(w_outlier) > compute_tensor_sensitivity(w_gauss)
-
-    plan = build_mixed_precision_plan(
-        {
-            "model.embed_tokens.weight": 2.0,
-            "model.layers.0.self_attn.v_proj.weight": 8.5,
-            "model.layers.5.mlp.down_proj.weight": 1.2,
-            "lm_head.weight": 3.0,
-            "model.mtp.0.proj.weight": 2.1,
-        },
-        base_quant="IQ4_XS",
-        protected_quant="Q6_K",
-        ultra_protected_quant="Q8_0",
-    )
-    assert plan.tensor_assignments["lm_head.weight"] == "Q8_0"
-    assert plan.tensor_assignments["model.mtp.0.proj.weight"] == "Q8_0"
-    assert plan.tensor_assignments["model.layers.0.self_attn.v_proj.weight"] == "Q6_K"
-    assert plan.tensor_assignments["model.layers.5.mlp.down_proj.weight"] == "IQ4_XS"
-
-
-def test_moefication_exact_reconstruction_and_mtp_draft(tmp_path: Path) -> None:
-    rng = np.random.default_rng(11)
-    h, inter = 32, 64
-    g = rng.normal(0.0, 0.2, size=(inter, h)).astype(np.float32)
-    u = rng.normal(0.0, 0.2, size=(inter, h)).astype(np.float32)
-    d = rng.normal(0.0, 0.2, size=(h, inter)).astype(np.float32)
-    x = rng.normal(0.0, 1.0, size=(4, h)).astype(np.float32)
-
-    def silu(z: np.ndarray) -> np.ndarray:
-        return z / (1.0 + np.exp(-z))
-
-    dense_out = (silu(x @ g.T) * (x @ u.T)) @ d.T
-
-    moef = moefy_ffn_weights(g, u, d, num_experts=4, seed=42)
-    assert len(moef.expert_gates) == 4
-    assert sum(moef.expert_sizes) == inter
-    # When all experts are active with unit gating, MoEfied output MUST exactly equal Dense FFN output!
-    moe_sum = np.zeros_like(dense_out)
-    for eg, eu, ed in zip(moef.expert_gates, moef.expert_ups, moef.expert_downs):
-        moe_sum += (silu(x @ eg.T) * (x @ eu.T)) @ ed.T
-    np.testing.assert_allclose(moe_sum, dense_out, rtol=1e-4, atol=1e-4)
-
-    # Full checkpoint MoEfication
-    src = tmp_path / "dense_ckpt"
-    create_synthetic_checkpoint(src, num_layers=2, hidden_size=32, intermediate_size=64, seed=5)
-    m_res = moefy_checkpoint_streaming(src, tmp_path / "moe_ckpt", num_experts=4, active_experts=2, dtype="float32")
-    assert m_res["num_experts"] == 4
-    ckpt = SafetensorsCheckpoint(tmp_path / "moe_ckpt")
-    assert ckpt.load_config()["num_local_experts"] == 4
-    assert ckpt.has_key("model.layers.0.mlp.experts.3.down_proj.weight")
-
-    # Expert similarity merging
-    e_base = rng.normal(size=(16, 16)).astype(np.float32)
-    experts = [e_base, e_base + 0.001, rng.normal(size=(16, 16)).astype(np.float32), rng.normal(size=(16, 16)).astype(np.float32)]
-    merged_exps, pairs = merge_redundant_moe_experts(experts, target_num_experts=3)
-    assert len(merged_exps) == 3
-    assert pairs[0] == (0, 1)
-
-    # MTP detection + external speculative draft adapter
-    assert detect_mtp_tensors(["model.layers.0.weight", "model.mtp.0.proj.weight", "nextn_predict.0.weight"]) == [
-        "model.mtp.0.proj.weight",
-        "nextn_predict.0.weight",
-    ]
-    mtp_res = build_speculative_mtp_draft_adapter(
-        tmp_path / "mtp_adapter", base_model_id="Qwen/Qwen3-14B", hidden_size=32, num_heads=3, dtype="float32"
-    )
-    assert mtp_res["num_mtp_heads"] == 3
-    assert (tmp_path / "mtp_adapter" / "mtp_adapter_config.json").exists()
+    _, sqnr, _, _, q_bytes = quantize_groupwise_symmetric(w, bits=4, group_size=64)
+    assert sqnr > 14.0
+    assert q_bytes < w.size * 2
 
 
 def test_storage_overflow_strategies_and_resumable_state(tmp_path: Path) -> None:

@@ -1,4 +1,4 @@
-"""UltronForge Enterprise CLI: inspect, validate, compile cloud notebooks, model-card, compress, merge, demo, and IDE."""
+"""UltronForge Enterprise CLI: inspect, validate, compile cloud notebooks, model-card, bench, eval-hf, verify, serve, and Studio IDE."""
 
 from __future__ import annotations
 
@@ -14,13 +14,10 @@ from rich.table import Table
 from ultronforge import __version__
 from ultronforge.arch.introspector import inspect_model_architecture
 from ultronforge.colab.generator import generate_colab_notebook, generate_github_colab_notebook
-from ultronforge.compress.engine import CompressionEngine
 from ultronforge.config import ForgeRecipe
 from ultronforge.core.backend import get_runtime_capabilities
 from ultronforge.core.estimator import estimate_recipe_resources
-from ultronforge.demo import run_local_sandbox_forge
 from ultronforge.hub.publisher import generate_hf_model_card
-from ultronforge.merge.engine import MergeEngine
 
 app = typer.Typer(
     name="ultronforge",
@@ -129,94 +126,6 @@ def model_card(
         console.print(f"[green]Model Card saved -> {output}[/green]")
     else:
         console.print(card)
-
-
-@app.command()
-def compress(
-    recipe_path: Path = typer.Argument(..., exists=True, help="Path to ForgeRecipe YAML."),
-    input_dir: Path = typer.Argument(..., exists=True, help="Input local safetensors checkpoint directory."),
-    output_dir: Optional[Path] = typer.Option(None, "-o", "--output", help="Output compressed checkpoint directory."),
-) -> None:
-    """Execute local out-of-core surgical compression on a checkpoint directory."""
-    recipe = ForgeRecipe.from_yaml(recipe_path)
-    out = output_dir or Path(recipe.runtime.output_dir) / "compressed"
-    rep = CompressionEngine(recipe).run(input_dir, out)
-    console.print_json(json.dumps(rep.to_dict()))
-
-
-@app.command()
-def merge(
-    recipe_path: Path = typer.Argument(..., exists=True, help="Path to Phase 2 Merge ForgeRecipe YAML."),
-    output_dir: Optional[Path] = typer.Option(None, "-o", "--output", help="Output checkpoint directory."),
-) -> None:
-    """Execute Phase 2 out-of-core streaming model merge on local checkpoints."""
-    recipe = ForgeRecipe.from_yaml(recipe_path)
-    out = output_dir or Path(recipe.runtime.output_dir) / "merged"
-    ckpt_map = {m.id: Path(m.id) for m in recipe.models}
-    rep = MergeEngine(recipe).run(ckpt_map, out)
-    console.print_json(json.dumps(rep.to_dict()))
-
-
-@app.command()
-def demo(
-    method: str = typer.Option("della", "--method", "-m", help="Sandbox pipeline mode."),
-    output: Path = typer.Option(Path("runs/sandbox_demo"), "-o", "--output", help="Output directory."),
-) -> None:
-    """Run an end-to-end local verification pipeline (safetensors streaming + rotation + compression + parity eval)."""
-    console.print(f"[bold cyan]Running UltronForge Local Verification Pipeline ({method})...[/bold cyan]")
-    res = run_local_sandbox_forge(output_root=output, merge_method=method)
-
-    table = Table(title=f"Verification Complete in {res['elapsed_seconds']}s — Parity & Pareto Arena")
-    table.add_column("Artifact", style="cyan")
-    table.add_column("Size (GB)", justify="right")
-    table.add_column("Score /100", justify="right", style="bold green")
-    table.add_column("IPG (Score/GB)", justify="right", style="yellow")
-    table.add_column("Pareto", justify="center")
-    for e in res["eval_report"]["entries"]:
-        table.add_row(
-            e["model_name"],
-            f"{e['disk_gb']:.2f}",
-            f"{e['overall_score']:.1f}",
-            f"{e['intelligence_per_gb']:.1f}",
-            "[bold green]OPTIMAL[/bold green]" if e["is_pareto_optimal"] else "[dim]-[/dim]",
-        )
-    console.print(table)
-    console.print(f"Report saved -> [green]{res['report_path']}[/green]")
-
-
-@app.command()
-def prove(seed: int = typer.Option(42, help="Random seed for reproducible numerical proof.")) -> None:
-    """Run live head-to-head scientific proof comparing ULTRON-X HSR-Codec vs INT4, INT2, BitNet 1.58-bit & ASVD."""
-    from ultronforge.compress.ultron_x_proof import run_ultron_x_scientific_proof
-
-    res = run_ultron_x_scientific_proof(seed=seed)
-    t_dense = Table(title=f"Proof A — Heavy-Tailed Dense Projection ({res['elapsed_seconds']}s)")
-    t_dense.add_column("Method", style="cyan")
-    t_dense.add_column("BPW", justify="right")
-    t_dense.add_column("Ratio", justify="right")
-    t_dense.add_column("Out SQNR (dB)", justify="right", style="bold green")
-    t_dense.add_column("Out Cosine", justify="right", style="yellow")
-    for row in res["dense_benchmark"]:
-        t_dense.add_row(row["method"], str(row["effective_bpw"]), f"{row['ratio_vs_bf16']}x", str(row["output_sqnr_db"]), f"{row['output_cosine']:.5f}")
-    console.print(t_dense)
-
-    t_moe = Table(title="Proof B — Sparse MoE Block + Top-4 Routing + Logit Parity (Projected to 114 GB Model)")
-    t_moe.add_column("Method", style="cyan")
-    t_moe.add_column("Expert BPW", justify="right")
-    t_moe.add_column("114GB -> Size", justify="right", style="bold magenta")
-    t_moe.add_column("Hidden Cos", justify="right")
-    t_moe.add_column("Logit KL ↓", justify="right", style="yellow")
-    t_moe.add_column("Top-1 Agree ↑", justify="right", style="bold green")
-    for row in res["moe_benchmark"]:
-        t_moe.add_row(
-            row["method"],
-            str(row["expert_bpw"]),
-            f"{row['projected_114gb_to_gb']} GB ({row['compression_ratio']}x)",
-            f"{row['hidden_cosine']:.5f}",
-            f"{row['logit_kl_div']:.3f}",
-            f"{row['top1_agreement_pct']}%",
-        )
-    console.print(t_moe)
 
 
 @app.command()
@@ -418,6 +327,69 @@ def bench(
         f"  Markdown -> [cyan]{output / 'arena_report.md'}[/cyan]\n"
         f"  SVG Chart-> [cyan]{output / 'arena_pareto.svg'}[/cyan]"
     )
+
+
+@app.command("eval-hf")
+def eval_hf(
+    model_repo: str = typer.Argument(..., help="Hugging Face Repo URL/ID or local GGUF/ULTRON-X path."),
+    profile: str = typer.Option("standard", "--profile", "-p", help="Benchmark profile: 'quick' (~3m), 'standard' (~20m), or 'full' (leaderboard)."),
+    suites: Optional[str] = typer.Option(None, "--suites", help="Comma-separated suite subset (default: all 9 frontier suites)."),
+    api_url: Optional[str] = typer.Option(None, "--api-url", help="Optional existing OpenAI API base URL (skips local server launch)."),
+    api_key: Optional[str] = typer.Option(None, "--api-key", help="Optional Bearer API key for --api-url."),
+    publish_to_hf: bool = typer.Option(False, "--publish-to-hf", help="Auto-upload benchmarks/ & update HF Repo README.md with official model-index YAML."),
+    concurrency: int = typer.Option(4, "--concurrency", "-c", min=1, max=32, help="Concurrent request slots (matches llama-server --parallel)."),
+    ctx_size: int = typer.Option(8192, "--ctx-size", help="Context window for GGUF llama-server."),
+    resume_dir: Optional[Path] = typer.Option(None, "--resume-dir", "-o", help="Crash-safe resume directory storing eval_details.jsonl & artifacts."),
+    backend: str = typer.Option("native", "--backend", help="Evaluation backend: 'native' (UltronForge 9-suite) or 'lm-eval'."),
+    no_ppl: bool = typer.Option(False, "--no-ppl", help="Skip WikiText-2 llama-perplexity check."),
+    offline_fixtures: bool = typer.Option(False, "--offline-fixtures", help="Use deterministic built-in smoke fixtures (zero dataset download)."),
+    trust_remote_code: bool = typer.Option(False, "--trust-remote-code", help="Explicit opt-in for custom repo Python code."),
+) -> None:
+    """Benchmark any published HF Repo (GGUF / ULTRON-X / HF) across 9 frontier suites & auto-publish results to HF README.md."""
+    from ultronforge.eval.hf_evaluator import evaluate_hf_repo
+
+    suite_list = [s.strip() for s in suites.split(",") if s.strip()] if suites else None
+    console.print(f"[bold cyan]UltronForge v{__version__} Enterprise Frontier Evaluation -> {model_repo} (profile={profile})[/bold cyan]")
+    rep = evaluate_hf_repo(
+        model_repo,
+        profile=profile,
+        suites=suite_list,
+        api_url=api_url,
+        api_key=api_key,
+        publish_to_hf=publish_to_hf,
+        resume_dir=resume_dir,
+        concurrency=concurrency,
+        ctx_size=ctx_size,
+        measure_ppl=not no_ppl,
+        backend=backend,
+        trust_remote_code=trust_remote_code,
+        offline_fixtures=offline_fixtures,
+    )
+
+    if "suites" in rep:
+        tbl = Table(title=f"Enterprise Frontier Scorecard — {rep['model_id']} (Composite: {rep['overall_score']}/100)")
+        tbl.add_column("Benchmark", style="cyan")
+        tbl.add_column("Metric")
+        tbl.add_column("Score (±SE)", justify="right", style="bold green")
+        tbl.add_column("Samples", justify="right")
+        tbl.add_column("Decode tok/s", justify="right", style="yellow")
+        for s in rep["suites"].values():
+            tbl.add_row(
+                s["display_name"],
+                s["metric_name"],
+                f"{s['score']:.2f}% ± {s['stderr']:.2f}%",
+                str(s["total"]),
+                f"{s['mean_decode_tok_s']:.1f}",
+            )
+        console.print(tbl)
+        tel = rep.get("telemetry") or {}
+        console.print(
+            f"[bold]Telemetry:[/bold] Decode {tel.get('decode_tok_s_mean', 0):.1f} tok/s (P50 {tel.get('decode_tok_s_p50', 0):.1f}) | "
+            f"Prefill {tel.get('prefill_tok_s_mean', 0):.0f} tok/s | VRAM {tel.get('vram_used_gb', 0):.2f} GB | "
+            f"Size {tel.get('artifact_size_gb', 0):.2f} GB | PPL {tel.get('wikitext2_ppl', 'N/A')}"
+        )
+        if rep.get("hf_publish"):
+            console.print(f"[bold green]Published to Hugging Face ->[/bold green] {rep['hf_publish']['repo_url']}")
 
 
 @app.command()
