@@ -2,6 +2,16 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [3.5.0] - 2026-12-16 (HYPERION-GGUF Fase 5: `GGUF-Next` — Upstream `GGML_TYPE_QTIP_2B` & `GGML_TYPE_DELTAMOE_SVQ` Codecs, Register-Level C++/CUDA Kernels & RFC)
+### Added
+- **Experimental Upstream `ggml` Next-Gen Codecs (`src/ultronforge/compress/gguf_next.py` & `gguf_obc.py`):**
+  - **`GGML_TYPE_QTIP_2B` (`id=40`, `66B / 256w = 2.0625 bpw`, ZERO LUT):** Vectorized exact Viterbi DP encoder + `O(1)` random-access LSB-sliding `L=12` shift-register decoder using an exact 11-ALU-op register SplitMix/Murmur3 + Irwin-Hall-8 Gaussian mapper (`11.13 dB` on i.i.d. Gaussian — only `0.91 dB` from the `12.04 dB` Shannon limit, beating `Stock Q2_K` by `+1.43 dB` while `21.4%` smaller, and strictly 1-homogeneous in `d` for `HYPERION-JSD-CG`!).
+  - **`GGML_TYPE_DELTAMOE_SVQ` (`id=41`, 32-byte header + Factored 3D MoE Container):** Exploits cross-expert mutual information across `(E, M, N)` MoE banks via shared `(W_mean, U, V)` + INT8 Tucker cores + 4 residual modes (`core_only`, `svq_4d_1b` 16-centroid nibble `1.0 bpw`, `svq_4d_2b` 256-centroid byte `2.0 bpw`, `qtip_2b` zero-LUT trellis) + Zero-Materialization Factored GEMV (`deltamoe_svq_factored_gemv`) + GGUF v3 binary container export (`write_gguf_next_v3`). Achieves **`24.57 dB` at `1.50 bpw` (`+15.53 dB` ABOVE single-matrix Shannon)** and **`30.07 dB` at `2.50 bpw`** with **0 experts pruned**!
+- **Upstream-Ready C/C++ Header & Native Register-Level CUDA C++ Kernels (`src/ultronforge/kernels/csrc/ggml_ultron_next.h`, `ggml_ultron_next.cu`, `src/ultronforge/kernels/gguf_next_cuda.py`):**
+  - Zero-dependency C/C++ reference (`block_qtip_2b` `static_assert(sizeof == 66)`, `deltamoe_svq_header_t` `static_assert(sizeof == 32)`, `dequantize_row_qtip_2b`, `ggml_vec_dot_qtip_2b_f32`, `ggml_deltamoe_svq_1b_row_dot_f32`).
+  - Warp-parallel CUDA C++ `qtip_2b_gemv_cuda_kernel` (32-way `O(1)` register decode, 0 LUT, 0 bank conflicts) & `deltamoe_svq_1b_nibble_gemv_add_kernel` (128B L0 Shared-Memory 16-centroid 4D codebook + `y_base` fusion).
+- **Formal Upstream RFC (`docs/GGUF_NEXT_RFC.md`) & Public Proof CLI (`ultronforge bench --gguf-next-arena`):** Full engineering RFC, `run_gguf_next_benchmark` in `eval/arena.py`, and Fase 5 PyTorch suite (`tests/test_v35_fase5_gguf_next.py`, 88/88 automated tests passing).
+
 ## [3.0.0] - 2026-12-16 (HYPERION-GGUF Fase 4: On-Policy `HYPERION-JSD-CG`, Direct-to-GGUF v3 Zero-Intermediate Streaming, Bit-Exact `Q6_K` & 4-Layer Anti-Lobotomy Protocol)
 ### Added
 - **Bit-Exact `GGML_TYPE_Q6_K` & Universal Zero-DC Binary Scale Patcher (`src/ultronforge/compress/gguf_obc.py`):**

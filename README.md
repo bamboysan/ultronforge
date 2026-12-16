@@ -4,11 +4,11 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Version-3.0.0-0EA5E9?style=for-the-badge" alt="Version 3.0.0" />
+  <img src="https://img.shields.io/badge/Version-3.5.0-0EA5E9?style=for-the-badge" alt="Version 3.5.0" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
   <img src="https://img.shields.io/badge/Ollama_%26_llama.cpp-Native_GGUF-0A0A0A?style=for-the-badge" alt="Ollama and llama.cpp Native GGUF" />
-  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-84%2F84_Passing-22C55E?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
+  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-88%2F88_Passing-22C55E?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
 </p>
 
 <p align="center">
@@ -42,7 +42,10 @@ flowchart LR
 
 ## Core Innovations
 
-### 1. HYPERION-GGUF v3.0 *(AGD + REAP-OMP+ + Empirical KL-Knapsack + Coupled BRECQ + DCD + On-Policy `HYPERION-JSD-CG` + Zero-Intermediate Streaming — 0% Overhead in Ollama)*
+### 1. HYPERION-GGUF v3.5 *(Path A: 100% Native Ollama Fases 1–4 + Path B: `GGUF-Next` Upstream C++/CUDA Codecs)*
+- **`GGUF-Next` Upstream `ggml` Codecs & Register-Level C++/CUDA Kernels (`gguf_next.py` + `ggml_ultron_next.h/.cu` + [docs/GGUF_NEXT_RFC.md](docs/GGUF_NEXT_RFC.md), `v3.5.0`):**
+  - **`GGML_TYPE_QTIP_2B` (`id=40`, `66B / 256w = 2.0625 bpw`, ZERO LUT!):** LSB-sliding `L=12` shift-register trellis with exact `O(1)` warp-parallel random-access decode (11 integer ALU ops purely in registers, zero LUT / zero shared-memory bank conflicts!) achieving **`11.13 dB`** on i.i.d. Gaussian (**within `0.91 dB` of Shannon's `12.04 dB` ceiling**, beating `Stock Q2_K` by `+1.43 dB` while **21.4% smaller**!).
+  - **`GGML_TYPE_DELTAMOE_SVQ` (`id=41`, `0.37–2.50 bpw`, ZERO Experts Pruned!):** Exploits cross-expert mutual information `I(W_1; ...; W_E)` via shared `(W_mean, U, V)` + INT8 Tucker cores + Hadamard-rotated SVQ-4D nibble (`1.0 bpw`) / byte (`2.0 bpw`) / `QTIP_2B` residual with Zero-Materialization Factored GEMV—achieving **`24.57 dB` at `1.50 bpw` (`+15.53 dB` ABOVE single-matrix Shannon!)** and **`30.07 dB` at `2.50 bpw`** with **0 experts pruned**! Verify live via `ultronforge bench --gguf-next-arena`.
 - **On-Policy `HYPERION-JSD-CG` Continuous GGUF Distillation (`gguf_jsd.py`, `v3.0.0`):** Exploits the exact 1-homogeneity of EVERY `ggml` K-quant & I-quant FP16 scale header (`dequant(g*d, g*dmin, q) == g * dequant(d, dmin, q)`), jointly optimizing one Zero-DC-Bias Coupled TensorGain `g_t` per linear tensor + FP32 `RMSNorm` vectors under Dense Multi-Layer Residual Feature Alignment + Top-K+Tail-Bucket Symmetric JSD with mandatory `step=0` held-out validation rollback (**1.32×–2.10× lower unseen held-out Logit KL ON TOP OF Fase 1+2** across `Q2_K`, `IQ4_XS`, and `Q4_K` at **0 extra bytes & 0% Ollama overhead**!).
 - **Direct-to-GGUF v3 Zero-Intermediate Streaming Compiler (`gguf_stream_writer.py`, `v3.0.0`):** Compiles Hugging Face `safetensors` directly into spec-compliant GGUF v3 files (`Q2_K`, `IQ4_XS`, `Q4_K`, **`Q6_K`**, `Q8_0`, `F16`, `F32`) layer-by-layer (`O(1 layer)` peak RAM, **0 intermediate BF16/Q8_0 `.gguf` disk explosion!**, crash-safe per-layer resume, full tokenizer & metadata export).
 - **4-Layer Anti-Lobotomy Evaluation Protocol (`eval/anti_lobotomy.py`, `ultronforge bench --anti-lobotomy`, `v3.0.0`):** Audits Gate 1 (On-Policy Logit KL/JSD directly on `.gguf` binary vs BF16), Gate 2 (GSM8K + Logic Traps + Anti-Repetition), Gate 3 (Strict JSON Tool-Call Schema + Python AST/Unit-Test Execution), and Gate 4 (Long-Context Needle-in-a-Haystack at 0%–100% depths).

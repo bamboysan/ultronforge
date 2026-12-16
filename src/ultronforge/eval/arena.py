@@ -1594,3 +1594,98 @@ def run_gguf_v2_benchmark(
         out.mkdir(parents=True, exist_ok=True)
         (out / "gguf_v2_arena_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
+
+
+def run_gguf_next_benchmark(
+    *,
+    seed: int = 42,
+    device: Optional[str] = None,
+    output_dir: Optional[str | Path] = None,
+) -> dict[str, Any]:
+    """Reproducible real-PyTorch proof for HYPERION-GGUF Fase 5 (`GGUF-Next`: `QTIP_2B` & `DELTAMOE_SVQ`).
+
+    Benchmarks:
+      1. `GGML_TYPE_QTIP_2B` (id=40, 2.0625 bpw, ZERO LUT!) vs `Stock Q2_K` (2.625 bpw) & Shannon (12.04 dB)
+      2. `GGML_TYPE_DELTAMOE_SVQ` (id=41, 0 experts pruned!) breaking the single-matrix Shannon ceiling on 32E MoE!
+    """
+    import torch
+    from ultronforge.compress.gguf_next import (
+        pack_deltamoe_svq_tensor,
+        pack_qtip_2b_blocks,
+        unpack_deltamoe_svq_tensor,
+        unpack_qtip_2b_blocks,
+    )
+    from ultronforge.compress.gguf_obc import pack_ggml_tensor, unpack_ggml_tensor
+    from ultronforge.compress.ultron_x_runtime import _block_hadamard_runtime
+
+    t0 = time.perf_counter()
+    dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    gen = torch.Generator().manual_seed(seed)
+
+    def _sqnr(ref: torch.Tensor, est: torch.Tensor) -> float:
+        return round(
+            10.0 * math.log10(max(float(ref.pow(2).mean().item()), 1e-12) / max(float((ref - est).pow(2).mean().item()), 1e-12)),
+            2,
+        )
+
+    # 1. Single-Matrix Gaussian Rate-Distortion Proof (QTIP_2B vs Stock Q2_K vs Shannon 12.04 dB)
+    w_g = torch.randn((32, 256), generator=gen, dtype=torch.float32).to(dev)
+    w_q2 = unpack_ggml_tensor(pack_ggml_tensor(w_g, "Q2_K"), w_g.shape, "Q2_K", device=str(dev))
+    raw_qtip = pack_qtip_2b_blocks(w_g, device=str(dev))
+    w_qtip = unpack_qtip_2b_blocks(raw_qtip, w_g.shape, device=str(dev))
+
+    single_matrix_rows = [
+        {"method": "Stock Q2_K (Scalar)", "effective_bpw": 2.625, "lut_bytes": 0, "sqnr_db": _sqnr(w_g, w_q2)},
+        {"method": "GGML_TYPE_QTIP_2B (L=12, 0 LUT!)", "effective_bpw": 2.0625, "lut_bytes": 0, "sqnr_db": _sqnr(w_g, w_qtip)},
+        {"method": "Shannon Bound @ 2.00 bpw", "effective_bpw": 2.0, "lut_bytes": 0, "sqnr_db": 12.04},
+    ]
+
+    # 2. 3D MoE Cross-Expert Proof (32E x 256 x 256, 0 Experts Pruned -> Breaking Single-Matrix Shannon!)
+    e_cnt, m_out, n_in = 32, 256, 256
+    w_moe = _make_realistic_moe_weights(e_cnt, m_out, n_in, gen=gen, shared_rank=16, scale=0.05).to(dev)
+    x_moe = (torch.randn((64, n_in), generator=gen) * 0.5).to(dev)
+    y_ref = torch.einsum("tn,emn->etm", x_moe, w_moe)
+
+    w_m_q2 = unpack_ggml_tensor(pack_ggml_tensor(w_moe.reshape(e_cnt * m_out, n_in), "Q2_K"), (e_cnt, m_out, n_in), "Q2_K", device=str(dev))
+    moe_rows: list[dict[str, Any]] = [
+        {
+            "method": "Stock Q2_K (Independent)",
+            "effective_bpw": 2.625,
+            "ratio_vs_bf16": 6.10,
+            "weight_sqnr_db": _sqnr(w_moe, w_m_q2),
+            "act_out_sqnr_db": _sqnr(y_ref, torch.einsum("tn,emn->etm", x_moe, w_m_q2)),
+            "single_matrix_shannon_db": round(6.0206 * 2.625, 2),
+            "gain_above_shannon_db": round(_sqnr(w_moe, w_m_q2) - 6.0206 * 2.625, 2),
+            "experts_pruned": 0,
+        }
+    ]
+    for mode in ("core_only", "svq_4d_1b", "svq_4d_2b"):
+        raw_dm, m_dm = pack_deltamoe_svq_tensor(w_moe, rank_ratio=0.09375, resid_mode=mode, device=str(dev))
+        w_dm = unpack_deltamoe_svq_tensor(raw_dm, device=str(dev))
+        moe_rows.append(
+            {
+                "method": f"GGML_TYPE_DELTAMOE_SVQ ({mode})",
+                "effective_bpw": m_dm["effective_bpw"],
+                "ratio_vs_bf16": m_dm["ratio_vs_bf16"],
+                "weight_sqnr_db": m_dm["weight_sqnr_db"],
+                "act_out_sqnr_db": _sqnr(y_ref, torch.einsum("tn,emn->etm", x_moe, w_dm)),
+                "single_matrix_shannon_db": m_dm["single_matrix_shannon_db"],
+                "gain_above_shannon_db": m_dm["gain_above_shannon_db"],
+                "experts_pruned": 0,
+            }
+        )
+
+    rep = {
+        "ultronforge_version": __version__,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "seed": seed,
+        "device": str(dev),
+        "single_matrix_qtip_2b": single_matrix_rows,
+        "deltamoe_svq_3d_moe": moe_rows,
+        "elapsed_seconds": round(time.perf_counter() - t0, 2),
+    }
+    if output_dir is not None:
+        out = Path(output_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "gguf_next_arena_report.json").write_text(json.dumps(rep, indent=2), encoding="utf-8")
+    return rep

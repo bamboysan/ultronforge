@@ -243,6 +243,11 @@ def bench(
         "--gguf-arena",
         help="Run the HYPERION-GGUF v3.0 Head-to-Head Arena (AGD + Coupled BRECQ + OBC + DCD + On-Policy JSD vs Stock GGUF).",
     ),
+    gguf_next_arena: bool = typer.Option(
+        False,
+        "--gguf-next-arena",
+        help="Run the Fase 5 GGUF-Next Arena (GGML_TYPE_QTIP_2B zero-LUT trellis & GGML_TYPE_DELTAMOE_SVQ breaking single-matrix Shannon!).",
+    ),
     anti_lobotomy: bool = typer.Option(
         False,
         "--anti-lobotomy",
@@ -268,8 +273,43 @@ def bench(
     max_new_tokens: int = typer.Option(96, "--max-new-tokens", help="Max generated tokens per GSM8K/reasoning item in live mode."),
     trust_remote_code: bool = typer.Option(False, "--trust-remote-code", help="Explicit opt-in for custom repo Python code."),
 ) -> None:
-    """Run UltronForge Public Benchmark Arena (ULTRON-X 3-Arch, HYPERION-GGUF v3.0, Anti-Lobotomy, OR Live Model/API)."""
-    from ultronforge.eval.arena import benchmark_live_model, run_gguf_v2_benchmark, run_three_architecture_arena
+    """Run UltronForge Public Benchmark Arena (ULTRON-X 3-Arch, HYPERION-GGUF v3.0, GGUF-Next Fase 5, Anti-Lobotomy, OR Live Model/API)."""
+    from ultronforge.eval.arena import (
+        benchmark_live_model,
+        run_gguf_next_benchmark,
+        run_gguf_v2_benchmark,
+        run_three_architecture_arena,
+    )
+
+    if gguf_next_arena:
+        console.print(f"[bold cyan]Running HYPERION-GGUF Fase 5 (GGUF-Next) Proof Arena (seed={seed})...[/bold cyan]")
+        rep_gn = run_gguf_next_benchmark(seed=seed, output_dir=output)
+        t1 = Table(title="1. GGML_TYPE_QTIP_2B (Zero-LUT Register Trellis) vs Stock Q2_K & Shannon Limit")
+        t1.add_column("Codec", style="cyan")
+        t1.add_column("Eff. BPW", justify="right")
+        t1.add_column("LUT Bytes", justify="right")
+        t1.add_column("Gaussian SQNR (dB)", justify="right", style="bold green")
+        for r in rep_gn["single_matrix_qtip_2b"]:
+            t1.add_row(r["method"], f"{r['effective_bpw']:.4f}", str(r["lut_bytes"]), f"{r['sqnr_db']:.2f}")
+        console.print(t1)
+
+        t2 = Table(title="2. GGML_TYPE_DELTAMOE_SVQ (32E MoE, 0 Experts Pruned -> Breaking Single-Matrix Shannon!)")
+        t2.add_column("Method", style="cyan")
+        t2.add_column("Eff. BPW", justify="right")
+        t2.add_column("Ratio", justify="right", style="magenta")
+        t2.add_column("ActOut SQNR", justify="right", style="bold green")
+        t2.add_column("vs Shannon", justify="right", style="yellow")
+        for r in rep_gn["deltamoe_svq_3d_moe"]:
+            t2.add_row(
+                r["method"],
+                f"{r['effective_bpw']:.3f}",
+                f"{r['ratio_vs_bf16']:.2f}x",
+                f"{r['act_out_sqnr_db']:.2f} dB",
+                f"{r['gain_above_shannon_db']:+.2f} dB",
+            )
+        console.print(t2)
+        console.print(f"[bold green]Complete in {rep_gn['elapsed_seconds']}s[/bold green] -> [cyan]{output / 'gguf_next_arena_report.json'}[/cyan]")
+        return
 
     if anti_lobotomy:
         from ultronforge.eval.anti_lobotomy import build_openai_generate_fn, run_anti_lobotomy_protocol

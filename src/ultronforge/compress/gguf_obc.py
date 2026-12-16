@@ -39,6 +39,9 @@ GGML_TYPE_IQ3_S = 21
 GGML_TYPE_IQ2_S = 22
 GGML_TYPE_IQ4_XS = 23
 GGML_TYPE_BF16 = 30
+# Experimental GGUF-Next (UltronForge Fase 5 upstream ggml proposal IDs)
+GGML_TYPE_QTIP_2B = 40       # Compute-in-Register 256D Bitshift Trellis (66B / 256w = 2.0625 bpw, 0 LUT!)
+GGML_TYPE_DELTAMOE_SVQ = 41  # Cross-Expert Shared-Subspace Delta + Byte-Aligned SVQ 3D MoE container
 
 GGML_NAME_TO_ID: dict[str, int] = {
     "F32": GGML_TYPE_F32,
@@ -59,6 +62,8 @@ GGML_NAME_TO_ID: dict[str, int] = {
     "IQ3_S": GGML_TYPE_IQ3_S,
     "IQ2_S": GGML_TYPE_IQ2_S,
     "IQ4_XS": GGML_TYPE_IQ4_XS,
+    "QTIP_2B": GGML_TYPE_QTIP_2B,
+    "DELTAMOE_SVQ": GGML_TYPE_DELTAMOE_SVQ,
 }
 
 # Verified `llama.cpp` block geometry & raw IEEE-754 FP16 super-block scale header offsets:
@@ -80,6 +85,7 @@ GGML_SCALE_HEADER_SPECS: dict[int, tuple[int, int, tuple[int, ...]]] = {
     GGML_TYPE_IQ3_S: (256, 110, (0,)),
     GGML_TYPE_IQ2_S: (256, 82, (0,)),
     GGML_TYPE_IQ4_XS: (256, 136, (0,)),
+    GGML_TYPE_QTIP_2B: (256, 66, (0,)),
 }
 
 GGML_ID_TO_NAME: dict[int, str] = {
@@ -100,6 +106,8 @@ GGML_ID_TO_NAME: dict[int, str] = {
     GGML_TYPE_IQ3_S: "IQ3_S",
     GGML_TYPE_IQ2_S: "IQ2_S",
     GGML_TYPE_IQ4_XS: "IQ4_XS",
+    GGML_TYPE_QTIP_2B: "QTIP_2B",
+    GGML_TYPE_DELTAMOE_SVQ: "DELTAMOE_SVQ",
 }
 
 
