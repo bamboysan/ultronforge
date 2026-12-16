@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ultronforge"
-version = "4.1.0"
+version = "4.1.1"
 description = "Enterprise 1-to-1 High-Fidelity LLM Compression (HYPERION-GGUF & ULTRON-X), 9-Suite Frontier Benchmark & Serving Platform"
 readme = "README.md"
 requires-python = ">=3.10"

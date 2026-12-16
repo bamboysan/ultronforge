@@ -657,14 +657,38 @@ def run_compression_pipeline(
                 # --- HYPERION-GGUF Fase 1: Automated Gauge Discovery (AGD — 0% Ollama runtime overhead!) ---
                 local_scratch = local_base / recipe.name
                 local_scratch.mkdir(parents=True, exist_ok=True)
+                ext_workspace = ext_mount / recipe.name
                 is_drive_root = str(active_root).startswith("/content/drive")
 
-                # Reclaim any stale incomplete AGD directory left by a previous interrupted run!
-                if not state.is_stage_done("gguf_agd_done"):
-                    for _stale in (active_root / "agd_gauge_checkpoint", local_scratch / "agd_gauge_checkpoint"):
-                        if _stale.exists():
-                            print(f"[DiskGuard] Cleaning stale incomplete AGD staging -> {_stale}", flush=True)
-                            shutil.rmtree(_stale, ignore_errors=True)
+                def _is_verified_agd_dir(cand_dir: Path) -> Optional[dict[str, Any]]:
+                    cfg_p = cand_dir / "config.json"
+                    if not cfg_p.exists():
+                        return None
+                    try:
+                        c_obj = json.loads(cfg_p.read_text(encoding="utf-8"))
+                        if isinstance(c_obj.get("ultron_agd_gauge"), dict):
+                            return c_obj["ultron_agd_gauge"]
+                    except Exception:
+                        pass
+                    return None
+
+                # Search across local NVMe, active_root & external Drive for an already-completed AGD checkpoint!
+                verified_agd_dir: Optional[Path] = None
+                verified_agd_cfg: Optional[dict[str, Any]] = None
+                for _cand_base in (local_scratch, active_root, ext_workspace):
+                    _cand_agd = _cand_base / "agd_gauge_checkpoint"
+                    _v_cfg = _is_verified_agd_dir(_cand_agd)
+                    if _v_cfg is not None:
+                        verified_agd_dir = _cand_agd
+                        verified_agd_cfg = _v_cfg
+                        break
+
+                # Reclaim any stale INCOMPLETE AGD directory (lacking `ultron_agd_gauge` commit marker) across local & Drive!
+                for _cand_base in (active_root, local_scratch, ext_workspace):
+                    _stale = _cand_base / "agd_gauge_checkpoint"
+                    if _stale.exists() and _stale != verified_agd_dir and _is_verified_agd_dir(_stale) is None:
+                        print(f"[DiskGuard] Cleaning stale incomplete AGD staging -> {_stale}", flush=True)
+                        shutil.rmtree(_stale, ignore_errors=True)
 
                 free_local_gb = probe_free_disk_gb(local_scratch)
                 free_active_gb = probe_free_disk_gb(active_root)
@@ -689,7 +713,18 @@ def run_compression_pipeline(
                 if any_agd_req:
                     rot_meta = state.get_stage_meta("gguf_agd_done")
                     saved_agd_path = Path(rot_meta["path"]) if rot_meta.get("path") else rotated_dir
-                    if state.is_stage_done("gguf_agd_done") and (saved_agd_path / "config.json").exists():
+                    if verified_agd_dir is not None:
+                        rotated_dir = verified_agd_dir
+                        gguf_src_dir = rotated_dir
+                        rotation_report = rot_meta.get("report") or {
+                            "applied": True,
+                            "output_dir": str(rotated_dir),
+                            "global_rotation": {"applied": bool((verified_agd_cfg or {}).get("global_rotation_applied"))},
+                            "intra_attention_rotation": (verified_agd_cfg or {}).get("intra_attention_rotation", {}),
+                            "swiglu_gauge": (verified_agd_cfg or {}).get("swiglu_gauge", {}),
+                        }
+                        print(f"[HYPERION-GGUF AGD] Reusing verified zero-overhead gauge checkpoint -> {rotated_dir} (0 min re-run!)", flush=True)
+                    elif state.is_stage_done("gguf_agd_done") and (saved_agd_path / "config.json").exists():
                         rotated_dir = saved_agd_path
                         gguf_src_dir = rotated_dir
                         rotation_report = rot_meta.get("report")
@@ -768,14 +803,23 @@ def run_compression_pipeline(
                         flush=True,
                     )
 
-                # Prefer fast local NVMe SSD for temporary intermediate GGUF when active_root is slow Drive FUSE!
+                # Choose best storage volume for temporary intermediate GGUF across local NVMe, active_root & mounted Drive!
+                need_q8_gb = max(profile.source_disk_gb * 0.65, 25.0)
                 free_local_now = probe_free_disk_gb(local_scratch)
                 free_active_now = probe_free_disk_gb(active_root)
-                inter_base = (
-                    local_scratch
-                    if (is_drive_root and free_local_now >= max(profile.source_disk_gb * 0.65, 25.0))
-                    else active_root
-                )
+                free_ext_now = probe_free_disk_gb(ext_workspace) if ext_mount.parent.exists() else 0.0
+                if free_local_now >= need_q8_gb:
+                    inter_base = local_scratch
+                elif ext_mount.parent.exists() and free_ext_now >= max(free_active_now, need_q8_gb * 0.85):
+                    ext_workspace.mkdir(parents=True, exist_ok=True)
+                    inter_base = ext_workspace
+                    print(
+                        f"[DiskGuard] Local NVMe ({free_local_now:.1f} GB) tight after AGD -> spilling intermediate GGUF "
+                        f"to mounted external volume ({free_ext_now:.1f} GB free) -> {inter_base}",
+                        flush=True,
+                    )
+                else:
+                    inter_base = active_root
                 free_disk = probe_free_disk_gb(inter_base)
                 inter_type = qcfg.gguf_intermediate_type
                 inter_ready = False
@@ -784,7 +828,7 @@ def run_compression_pipeline(
                 # Reuse existing completed intermediate GGUF ONLY when committed & verified intact!
                 inter_meta = state.get_stage_meta("gguf_inter_done")
                 if state.is_stage_done("gguf_inter_done"):
-                    for search_dir in (inter_base, active_root, local_scratch):
+                    for search_dir in (inter_base, active_root, local_scratch, ext_workspace):
                         for cand_t in (inter_type, "q8_0", "bf16", "f16"):
                             cand_p = search_dir / f"intermediate-{cand_t}.gguf"
                             if verify_gguf_file(cand_p, expected_size=inter_meta.get("size_bytes"), min_bytes=1024):
