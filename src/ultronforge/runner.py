@@ -35,6 +35,7 @@ from ultronforge.core.storage import (
     atomic_save_safetensors,
     atomic_write_json,
     cleanup_stale_tmp_files,
+    gguf_has_tensor_name,
     probe_free_disk_gb,
     resumable_download_hf_file,
     verify_gguf_file,
@@ -77,6 +78,107 @@ def _run_live_cmd(cmd: str, *, check: bool = True) -> int:
     if check and rc != 0:
         raise subprocess.CalledProcessError(rc, cmd)
     return rc
+
+
+def _run_convert_hf_to_gguf(
+    llama_dir: Path,
+    src_dir: Path,
+    outfile: Path,
+    outtype: str,
+    *,
+    trust_remote_code: bool = False,
+) -> None:
+    """Run `llama.cpp/convert_hf_to_gguf.py` cleanly without interactive `trust_remote_code` EOF crashes."""
+    needs_remote_code = bool(trust_remote_code)
+    if not needs_remote_code:
+        for cfg_name in ("config.json", "tokenizer_config.json"):
+            cp = src_dir / cfg_name
+            if cp.exists():
+                try:
+                    if '"auto_map"' in cp.read_text(encoding="utf-8", errors="ignore"):
+                        needs_remote_code = True
+                        break
+                except OSError:
+                    pass
+    if not needs_remote_code and any(src_dir.glob("*.py")):
+        needs_remote_code = True
+
+    conv_script = llama_dir / "convert_hf_to_gguf.py"
+    if not needs_remote_code:
+        _run_live_cmd(f'"{sys.executable}" "{conv_script}" "{src_dir}" --outfile "{outfile}" --outtype {outtype}')
+        return
+
+    shim = (
+        "import os, runpy, sys\n"
+        "try:\n"
+        "    import transformers\n"
+        "    import transformers.dynamic_module_utils as _dmu\n"
+        "    _orig_resolve = getattr(_dmu, 'resolve_trust_remote_code', None)\n"
+        "    if _orig_resolve is not None:\n"
+        "        def _patched_resolve(trust_remote_code, *args, **kwargs):\n"
+        "            return True if trust_remote_code is None else _orig_resolve(trust_remote_code, *args, **kwargs)\n"
+        "        _dmu.resolve_trust_remote_code = _patched_resolve\n"
+        "        for _mod_name in (\n"
+        "            'transformers.models.auto.tokenization_auto',\n"
+        "            'transformers.models.auto.configuration_auto',\n"
+        "            'transformers.models.auto.processing_auto',\n"
+        "        ):\n"
+        "            try:\n"
+        "                _m = __import__(_mod_name, fromlist=['resolve_trust_remote_code'])\n"
+        "                if hasattr(_m, 'resolve_trust_remote_code'):\n"
+        "                    setattr(_m, 'resolve_trust_remote_code', _patched_resolve)\n"
+        "            except Exception:\n"
+        "                pass\n"
+        "    for _cls_name in ('AutoTokenizer', 'AutoConfig', 'AutoProcessor'):\n"
+        "        _cls = getattr(transformers, _cls_name, None)\n"
+        "        if _cls is not None and hasattr(_cls, 'from_pretrained'):\n"
+        "            _orig_fp = _cls.from_pretrained.__func__\n"
+        "            def _make_wrap(_fn):\n"
+        "                @classmethod\n"
+        "                def _wrapped(cls, *args, **kwargs):\n"
+        "                    if kwargs.get('trust_remote_code') is None:\n"
+        "                        kwargs['trust_remote_code'] = True\n"
+        "                    return _fn(cls, *args, **kwargs)\n"
+        "                return _wrapped\n"
+        "            _cls.from_pretrained = _make_wrap(_orig_fp)\n"
+        "except Exception:\n"
+        "    pass\n"
+        "script = sys.argv[1]\n"
+        "sys.path.insert(0, os.path.dirname(os.path.abspath(script)))\n"
+        "sys.argv = sys.argv[1:]\n"
+        "runpy.run_path(script, run_name='__main__')\n"
+    )
+    print(
+        "[GGUF] Custom checkpoint code detected -> enabling non-interactive trust_remote_code shim for convert_hf_to_gguf.py...",
+        flush=True,
+    )
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    cmd_list = [
+        sys.executable,
+        "-c",
+        shim,
+        str(conv_script),
+        str(src_dir),
+        "--outfile",
+        str(outfile),
+        "--outtype",
+        str(outtype),
+    ]
+    proc = subprocess.Popen(
+        cmd_list,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        env=env,
+    )
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        print(line, end="", flush=True)
+    rc = proc.wait()
+    if rc != 0:
+        raise subprocess.CalledProcessError(rc, cmd_list)
 
 
 def _download_with_retry(fn: Any, *args: Any, max_retries: int = 5, **kwargs: Any) -> Any:
@@ -803,14 +905,20 @@ def run_compression_pipeline(
                         flush=True,
                     )
 
+                # Clean abandoned partial temp files across volumes before choosing intermediate GGUF destination
+                for _tmp_root in (local_scratch, active_root, ext_workspace):
+                    if _tmp_root.exists():
+                        cleanup_stale_tmp_files(_tmp_root)
+
                 # Choose best storage volume for temporary intermediate GGUF across local NVMe, active_root & mounted Drive!
-                need_q8_gb = max(profile.source_disk_gb * 0.65, 25.0)
+                # Q8_0 occupies ~0.53125x BF16 size (+5% header/margin -> 0.56x)
+                need_q8_gb = max(profile.source_disk_gb * 0.56, 20.0)
                 free_local_now = probe_free_disk_gb(local_scratch)
                 free_active_now = probe_free_disk_gb(active_root)
                 free_ext_now = probe_free_disk_gb(ext_workspace) if ext_mount.parent.exists() else 0.0
                 if free_local_now >= need_q8_gb:
                     inter_base = local_scratch
-                elif ext_mount.parent.exists() and free_ext_now >= max(free_active_now, need_q8_gb * 0.85):
+                elif ext_mount.parent.exists() and free_ext_now >= max(free_active_now, need_q8_gb):
                     ext_workspace.mkdir(parents=True, exist_ok=True)
                     inter_base = ext_workspace
                     print(
@@ -818,6 +926,34 @@ def run_compression_pipeline(
                         f"to mounted external volume ({free_ext_now:.1f} GB free) -> {inter_base}",
                         flush=True,
                     )
+                elif (
+                    not qcfg.direct_gguf_streaming
+                    and target_fmt not in ("F16", "BF16")
+                    and gguf_src_dir == rotated_dir
+                    and rotated_dir.parent == local_scratch
+                    and source_dir is not None
+                    and source_dir != rotated_dir
+                    and free_local_now < need_q8_gb
+                    and free_ext_now < need_q8_gb
+                ):
+                    # Prevent guaranteed ENOSPC when neither local NVMe nor external Drive has room for intermediate-q8_0.gguf
+                    reclaimable_gb = sum(
+                        p.stat().st_size for p in rotated_dir.rglob("*") if p.is_file() and not p.is_symlink()
+                    ) / (1024**3)
+                    if free_local_now + reclaimable_gb >= need_q8_gb + 2.0:
+                        print(
+                            f"[DiskGuard] Neither Local NVMe ({free_local_now:.1f} GB) nor External Drive ({free_ext_now:.1f} GB) "
+                            f"has {need_q8_gb:.1f} GB free for intermediate GGUF -> reclaiming {reclaimable_gb:.1f} GB local AGD mirror "
+                            "so conversion finishes cleanly without ENOSPC (KL-Knapsack + imatrix + In-Place BRECQ/OBC/DCD + JSD remain active)!",
+                            flush=True,
+                        )
+                        shutil.rmtree(rotated_dir, ignore_errors=True)
+                        state.unmark_stage_done("gguf_agd_done")
+                        gguf_src_dir = source_dir
+                        rotation_report = None
+                        inter_base = local_scratch
+                    else:
+                        inter_base = active_root
                 else:
                     inter_base = active_root
                 free_disk = probe_free_disk_gb(inter_base)
@@ -894,7 +1030,7 @@ def run_compression_pipeline(
                     if tmp_out.exists():
                         tmp_out.unlink()
                     print(f"[GGUF] Converting source -> {out_gguf.name} ({target_fmt.lower()}, live output)...", flush=True)
-                    _run_live_cmd(f'"{sys.executable}" "{llama_dir}/convert_hf_to_gguf.py" "{gguf_src_dir}" --outfile "{tmp_out}" --outtype {target_fmt.lower()}')
+                    _run_convert_hf_to_gguf(llama_dir, gguf_src_dir, tmp_out, target_fmt.lower(), trust_remote_code=trust_rc)
                     if not verify_gguf_file(tmp_out, min_bytes=1024):
                         raise IOError(f"Converted GGUF failed verification: {tmp_out}")
                     os.replace(str(tmp_out), str(out_gguf))
@@ -906,7 +1042,7 @@ def run_compression_pipeline(
                             if _old.exists():
                                 _old.unlink()
                         print(f"[GGUF] Converting source -> intermediate ({inter_type}, live output)...", flush=True)
-                        _run_live_cmd(f'"{sys.executable}" "{llama_dir}/convert_hf_to_gguf.py" "{gguf_src_dir}" --outfile "{tmp_inter}" --outtype {inter_type}')
+                        _run_convert_hf_to_gguf(llama_dir, gguf_src_dir, tmp_inter, inter_type, trust_remote_code=trust_rc)
                         if not verify_gguf_file(tmp_inter, min_bytes=1024):
                             raise IOError(f"Intermediate GGUF failed verification: {tmp_inter}")
                         os.replace(str(tmp_inter), str(inter_gguf))
@@ -914,6 +1050,7 @@ def run_compression_pipeline(
                     else:
                         print(f"[GGUF Resume] Reusing ALREADY VERIFIED intermediate -> {inter_gguf.name} ({inter_gguf.stat().st_size/(1024**3):.2f} GB, 0 min convert!)", flush=True)
 
+                    has_ple_embd = gguf_has_tensor_name(inter_gguf, "per_layer_token_embd")
                     imatrix_arg = ""
                     if qcfg.use_imatrix and target_fmt not in ("Q8_0", "Q6_K"):
                         calib_txt = active_root / "ultron_calib.txt"
@@ -932,14 +1069,21 @@ def run_compression_pipeline(
                                 if _old.exists():
                                     _old.unlink()
                             inter_gb = inter_gguf.stat().st_size / (1024**3)
+                            ple_ot_arg = '-ot "per_layer_token_embd=CPU"' if has_ple_embd else ""
+                            gpu_pool_gb = inter_gb * (0.62 if has_ple_embd else 1.0)
                             if device == "cuda" and vram_gb > 4.0:
-                                safe_ratio = min(1.0, max(0.0, (vram_gb - 3.0) / max(inter_gb * 1.15, 1.0)))
+                                safe_ratio = min(1.0, max(0.0, (vram_gb - 3.0) / max(gpu_pool_gb * 1.15, 1.0)))
                                 ngl = 99 if safe_ratio >= 0.98 else max(0, int(profile.num_layers * safe_ratio))
                             else:
                                 ngl = 0
-                            print(f"[GGUF] Computing Balanced Multi-Domain imatrix (inter={inter_gb:.1f} GB, VRAM={vram_gb:.1f} GB -> -ngl {ngl})...", flush=True)
+                            print(
+                                f"[GGUF] Computing Balanced Multi-Domain imatrix (inter={inter_gb:.1f} GB, VRAM={vram_gb:.1f} GB -> -ngl {ngl}"
+                                + (" + PLE CPU offload" if has_ple_embd else "")
+                                + ")...",
+                                flush=True,
+                            )
                             rc = _run_live_cmd(
-                                f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 --chunks 24 -ngl {ngl}',
+                                f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 --chunks 24 -ngl {ngl} {ple_ot_arg}'.strip(),
                                 check=False,
                             )
                             if rc != 0 and ngl > 0:
@@ -1010,6 +1154,8 @@ def run_compression_pipeline(
                         if tmp_out.exists():
                             tmp_out.unlink()
                         safe_flags = f"--output-tensor-type {qcfg.gguf_protect_output_type} --token-embedding-type {qcfg.gguf_protect_embed_type}"
+                        if has_ple_embd:
+                            safe_flags += ' --tensor-type "^per_layer_token_embd\\.weight$=IQ4_NL"'
                         q_rc = _run_live_cmd(
                             f'"{quant_bin}" {imatrix_arg} {safe_flags} "{inter_gguf}" "{tmp_out}" {llama_quant_target}',
                             check=False,

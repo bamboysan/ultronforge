@@ -808,9 +808,12 @@ def build_llama_server_command(
     kv_cache_type: Optional[str] = "q8_0",
     jinja: bool = True,
     metrics: bool = True,
+    offload_ple_to_cpu: bool = True,
     api_key: Optional[str] = None,
 ) -> list[str]:
-    """Construct production `llama-server` CLI arguments (Flash Attention, Q8 KV cache, Jinja templates, parallel slots, metrics)."""
+    """Construct production `llama-server` CLI arguments (Flash Attention, Q8 KV cache, PLE CPU offload, Jinja templates, parallel slots, metrics)."""
+    from ultronforge.core.storage import gguf_has_tensor_name
+
     cmd = [
         str(llama_srv),
         "-m",
@@ -826,6 +829,8 @@ def build_llama_server_command(
         "--parallel",
         str(max(1, int(parallel))),
     ]
+    if offload_ple_to_cpu and n_gpu_layers != 0 and gguf_has_tensor_name(gguf_file, "per_layer_token_embd"):
+        cmd.extend(["-ot", "per_layer_token_embd=CPU"])
     if flash_attn:
         cmd.extend(["-fa", "on"])
         if kv_cache_type:
@@ -928,7 +933,15 @@ class ManagedLlamaServer:
     def base_url(self) -> str:
         return f"{self.root_url}/v1"
 
-    def _spawn(self, llama_srv: str, *, flash_attn: bool, jinja: bool, kv_cache_type: Optional[str] = "q8_0") -> subprocess.Popen[str]:
+    def _spawn(
+        self,
+        llama_srv: str,
+        *,
+        flash_attn: bool,
+        jinja: bool,
+        kv_cache_type: Optional[str] = "q8_0",
+        offload_ple_to_cpu: bool = True,
+    ) -> subprocess.Popen[str]:
         self.tail_logs = []
         self.command = build_llama_server_command(
             llama_srv,
@@ -942,6 +955,7 @@ class ManagedLlamaServer:
             kv_cache_type=kv_cache_type,
             jinja=jinja,
             metrics=self.metrics,
+            offload_ple_to_cpu=offload_ple_to_cpu,
             api_key=self.api_key,
         )
         print(f"[Serve GGUF] Launching llama-server on http://{self.host}:{self.port} ({self.gguf_file.name}, parallel={self.parallel}, ctx={self.ctx_size})...", flush=True)
@@ -980,8 +994,8 @@ class ManagedLlamaServer:
         except RuntimeError as first_err:
             joined = " ".join(self.tail_logs).lower()
             if (self.flash_attn or self.jinja) and ("invalid" in joined or "unknown" in joined or "error" in joined):
-                print("[Serve GGUF] Retrying llama-server with legacy-compatible flags (without -fa/-ctk/--jinja)...", flush=True)
-                self.proc = self._spawn(llama_srv, flash_attn=False, jinja=False, kv_cache_type=None)
+                print("[Serve GGUF] Retrying llama-server with legacy-compatible flags (without -fa/-ctk/--jinja/-ot)...", flush=True)
+                self.proc = self._spawn(llama_srv, flash_attn=False, jinja=False, kv_cache_type=None, offload_ple_to_cpu=False)
                 wait_for_server_health(
                     self.root_url,
                     proc=self.proc,

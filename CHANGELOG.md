@@ -2,6 +2,17 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [4.1.2] - 2026-12-16 (Hotfix: Non-Interactive `trust_remote_code` GGUF Shim, PLE `QK=32` `IQ4_NL` Knapsack, Automatic `-ot per_layer_token_embd=CPU` & ENOSPC DiskGuard)
+### Fixed & Upgraded
+- **Non-Interactive `trust_remote_code` Shim for `convert_hf_to_gguf.py` (`src/ultronforge/runner.py`):**
+  - Added `_run_convert_hf_to_gguf(...)` which detects custom checkpoint modules (`auto_map`, local `.py` files, or `trust_remote_code=True`) and patches `AutoTokenizer` / `AutoConfig` / `AutoProcessor` + `resolve_trust_remote_code` inside a clean subprocess so `llama.cpp/convert_hf_to_gguf.py` never crashes with `EOFError` at `Set model tokenizer`.
+- **Exact `ggml` Block-Size Legality (`QK_K=256` vs `QK=32`) & Sharded PLE Merging (`src/ultronforge/compress/gguf_knapsack.py`):**
+  - Added `IQ4_NL` (`QK=32`, 4.50 bpw, works with or without `imatrix`) and `GGML_BLOCK_SIZE_MAP` to `GGML_QUANT_LADDER`, mapped multi-shard `ngram_embedding`/`ple_embedding` tensors into ONE canonical `per_layer_token_embd.weight` MCKP entry, and enforced `ne[0] % qk == 0` so narrow-row tables (e.g. Qwen4 `{128, 160003584}`) receive legal `IQ4_NL`/`Q8_0` instead of crashing or bloating to 21.8 GB.
+- **Automatic `per_layer_token_embd=CPU` Offload (`src/ultronforge/core/storage.py`, `serve/server.py`, `eval/hf_evaluator.py`, `runner.py`):**
+  - Added fast `<5 ms` `gguf_has_tensor_name(...)` header scanner; automatically passes `-ot per_layer_token_embd=CPU` to `llama-server`, `llama-perplexity`, and `llama-imatrix` whenever a GGUF contains `per_layer_token_embd`, preventing VRAM OOM on 12–24 GB GPUs while keeping all Transformer/MoE layers on CUDA!
+- **Cross-Volume Verified AGD Reuse & Anti-ENOSPC DiskGuard (`v4.1.1`–`v4.1.2`, `runner.py`):**
+  - Reuses completed `agd_gauge_checkpoint` across local NVMe and external Drive volumes (0 min re-run), cleans stale incomplete AGD/temp files across volumes before probing free space, spills `intermediate-*.gguf` to mounted external storage when local NVMe is tight, and automatically reclaims temporary local AGD mirrors if neither volume alone can fit `intermediate-q8_0.gguf`.
+
 ## [4.1.0] - 2026-12-16 (Production Perfection Audit: `llama-quantize` Preset/Enum Exact Mapping, Thinking-Model Token Budgets, Q8 KV-Cache & Full Binary Prebuild)
 ### Fixed & Upgraded
 - **Exact `llama-quantize` Preset vs `ggml_type` Enum Separation (`src/ultronforge/compress/gguf_knapsack.py` & `runner.py`):**

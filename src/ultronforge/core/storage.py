@@ -218,6 +218,33 @@ def verify_gguf_file(path: str | Path, *, expected_size: Optional[int] = None, m
         return False
 
 
+def gguf_has_tensor_name(path: str | Path, needle: str, *, max_scan_bytes: int = 32 * 1024 * 1024) -> bool:
+    """Fast O(1) GGUF header scan (<5 ms) to detect special tensors (e.g. `per_layer_token_embd`)."""
+    p = Path(path)
+    if not p.exists() or not p.is_file() or not needle:
+        return False
+    needle_b = needle.encode("utf-8")
+    try:
+        with p.open("rb") as fh:
+            magic = fh.read(4)
+            if magic != b"GGUF":
+                return False
+            scanned = 4
+            overlap = b""
+            chunk_sz = 4 * 1024 * 1024
+            while scanned < max_scan_bytes:
+                buf = fh.read(min(chunk_sz, max_scan_bytes - scanned))
+                if not buf:
+                    break
+                if needle_b in (overlap + buf):
+                    return True
+                overlap = buf[-len(needle_b) :]
+                scanned += len(buf)
+        return False
+    except OSError:
+        return False
+
+
 def cleanup_stale_tmp_files(directory: str | Path) -> int:
     """Remove abandoned `*.ultron.tmp` partial files left behind by sudden VM disconnects or crashes."""
     d = Path(directory)

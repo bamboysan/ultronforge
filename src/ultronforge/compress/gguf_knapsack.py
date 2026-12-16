@@ -37,7 +37,8 @@ GGML_QUANT_LADDER: tuple[tuple[str, float, float], ...] = (
     ("IQ3_S", 3.44, 15.9),
     ("Q3_K", 3.89, 17.4),
     ("IQ4_XS", 4.25, 20.2),
-    ("Q4_K", 4.50, 21.0),
+    ("IQ4_NL", 4.50, 20.9),
+    ("Q4_K", 4.50, 21.2),
     ("Q5_K", 5.50, 26.1),
     ("Q6_K", 6.56, 31.8),
     ("Q8_0", 8.50, 42.5),
@@ -47,6 +48,12 @@ GGML_QUANT_LADDER: tuple[tuple[str, float, float], ...] = (
 GGML_BPW_MAP: dict[str, float] = {t: b for t, b, _ in GGML_QUANT_LADDER}
 GGML_SQNR_MAP: dict[str, float] = {t: s for t, _, s in GGML_QUANT_LADDER}
 GGML_RANK_MAP: dict[str, int] = {t: idx for idx, (t, _, _) in enumerate(GGML_QUANT_LADDER)}
+# Minimum contiguous row dimension (`ne[0] = shape[-1]`) required by llama.cpp ggml quantizers:
+# K-quants & IQ1/IQ2/IQ3/IQ4_XS require QK_K=256; IQ4_NL & Q8_0 require QK=32; F16 requires 1.
+GGML_BLOCK_SIZE_MAP: dict[str, int] = {
+    t: (1 if t == "F16" else (32 if t in ("IQ4_NL", "Q8_0") else 256))
+    for t, _, _ in GGML_QUANT_LADDER
+}
 
 _LAYER_RE = re.compile(r"(?:layers|blk)\.(\d+)\.")
 
@@ -88,6 +95,8 @@ def to_llama_tensor_type_enum(qtype: str) -> str:
 def hf_key_to_gguf_name(key: str) -> str:
     """Map standard Hugging Face tensor names to canonical `llama.cpp` GGUF tensor names."""
     low = key.lower()
+    if "ngram_embedding" in low or "ple_embedding" in low:
+        return "per_layer_token_embd.weight"
     if low.endswith("embed_tokens.weight") or low == "token_embd.weight":
         return "token_embd.weight"
     if low == "lm_head.weight" or low.endswith(".lm_head.weight") or low == "output.weight":
@@ -233,7 +242,10 @@ def _infer_tensor_role_and_prior(
     if any(s in low for s in ("embed_tokens", "token_embd")) and "ngram" not in low:
         return "embed", None, 5.5, "Q4_K", True
     if any(s in low for s in ("ngram_embedding", "ple_embedding", "engram")):
-        return "ngram", l_idx, 0.65, "IQ2_XXS", True
+        # PLE/N-gram tables often have narrow row dim (e.g. ne[0]=128 -> QK=32 only, not QK_K=256!)
+        row_dim = int(shape[-1]) if shape else 0
+        min_ple_q = "IQ2_XXS" if (row_dim > 0 and row_dim % 256 == 0) else ("IQ4_NL" if (row_dim > 0 and row_dim % 32 == 0) else "F16")
+        return "ngram", l_idx, 0.65, min_ple_q, (min_ple_q != "F16")
     if any(s in low for s in ("attn_v", "v_proj", "attn_output", "o_proj", "wo.weight")):
         return "attn_vo", l_idx, 4.8 * bnd_mult, "IQ4_XS", True
     if any(s in low for s in ("attn_q", "q_proj", "attn_k", "k_proj", "qkv_proj", "wq.weight", "wk.weight", "linear_attn")):
@@ -280,13 +292,13 @@ class KnapsackMixedPrecisionPlan:
         if emb_q and emb_q != "F16":
             flags.append(f"--token-embedding-type {to_llama_tensor_type_enum(emb_q)}")
 
-        # Emit per-tensor overrides ONLY for canonical GGUF tensor names (`blk.*`) differing from `base_q`
+        # Emit per-tensor overrides ONLY for canonical GGUF tensor names (`blk.*` or `per_layer_token_embd.weight`) differing from `base_q`
         overrides: list[tuple[str, str]] = []
         for gname, qtype in sorted(self.gguf_assignments.items()):
             q_enum = to_llama_tensor_type_enum(qtype)
             if gname in ("output.weight", "token_embd.weight", "output_norm.weight") or q_enum in (base_q, "F16"):
                 continue
-            if not gname.startswith("blk."):
+            if not (gname.startswith("blk.") or gname == "per_layer_token_embd.weight"):
                 # Skip unmapped raw HF names (e.g. architecture-specific sidecars) so llama-quantize regexes stay clean
                 continue
             overrides.append((gname, q_enum))
@@ -416,7 +428,47 @@ def solve_knapsack_mixed_precision(
     if not items:
         raise ValueError("Cannot solve mixed-precision knapsack on empty tensor list.")
 
-    total_params = sum(it.numel for it in items)
+    # Group sharded HF tensors sharing one canonical GGUF tensor name (e.g. 128 PLE ngram shards -> per_layer_token_embd.weight)
+    # so the MCKP solver assigns ONE unified, block-size-legal quant type to the true GGUF tensor!
+    grouped_map: dict[str, list[TensorSensitivityItem]] = {}
+    group_order: list[str] = []
+    for it in items:
+        is_canonical = it.gguf_name in ("per_layer_token_embd.weight", "token_embd.weight", "output.weight", "output_norm.weight") or it.gguf_name.startswith("blk.")
+        gkey = it.gguf_name if is_canonical else f"__raw__:{it.key}"
+        if gkey not in grouped_map:
+            grouped_map[gkey] = []
+            group_order.append(gkey)
+        grouped_map[gkey].append(it)
+
+    solved_items: list[TensorSensitivityItem] = []
+    solved_members: list[list[TensorSensitivityItem]] = []
+    for gkey in group_order:
+        members = grouped_map[gkey]
+        if len(members) == 1:
+            solved_items.append(members[0])
+            solved_members.append(members)
+        else:
+            tot_n = sum(m.numel for m in members)
+            w_kurt = sum(m.kurtosis * m.numel for m in members) / max(tot_n, 1)
+            row_dim = int(members[0].shape[-1]) if members[0].shape else 0
+            merged_shape = (tot_n // max(row_dim, 1), row_dim) if row_dim > 0 else members[0].shape
+            merged_item = TensorSensitivityItem(
+                key=members[0].key,
+                gguf_name=members[0].gguf_name,
+                numel=tot_n,
+                shape=merged_shape,
+                importance_weight=sum(m.importance_weight for m in members),
+                kurtosis=round(w_kurt, 3),
+                min_quant=max((m.min_quant for m in members), key=lambda q: GGML_RANK_MAP.get(q, 0)),
+                max_quant=max((m.max_quant for m in members), key=lambda q: GGML_RANK_MAP.get(q, 0)),
+                quantizable=all(m.quantizable for m in members),
+                layer_idx=members[0].layer_idx,
+                role=members[0].role,
+            )
+            solved_items.append(merged_item)
+            solved_members.append(members)
+
+    total_params = sum(it.numel for it in solved_items)
     if target_bytes is None:
         if target_gb is not None:
             target_bytes = int(round(float(target_gb) * (1024**3)))
@@ -430,61 +482,87 @@ def solve_knapsack_mixed_precision(
         ladder = [t for t, _, _ in GGML_QUANT_LADDER]
     ladder_idx = {t: i for i, t in enumerate(ladder)}
 
-    # 1. Initialize every quantizable tensor at its minimum safe rung
-    cur_idx: list[int] = []
-    min_idx: list[int] = []
-    max_idx: list[int] = []
-    for it in items:
+    # 1. Build per-tensor legal ggml rung lists (respecting ne[0] % QK == 0) & initialize at minimum safe rung
+    valid_rungs: list[list[int]] = []
+    cur_pos: list[int] = []  # index INTO valid_rungs[i], or -1 if unquantizable
+    max_pos: list[int] = []
+    for it in solved_items:
         if not it.quantizable:
-            cur_idx.append(-1)
-            min_idx.append(-1)
-            max_idx.append(-1)
+            valid_rungs.append([])
+            cur_pos.append(-1)
+            max_pos.append(-1)
             continue
-        lo = ladder_idx.get(it.min_quant, 0)
-        hi = ladder_idx.get(it.max_quant, len(ladder) - 1)
-        if lo > hi:
-            lo = hi
-        cur_idx.append(lo)
-        min_idx.append(lo)
-        max_idx.append(hi)
+        row_dim = int(it.shape[-1]) if it.shape else 0
+        rungs = [
+            idx for idx, t in enumerate(ladder)
+            if row_dim <= 0 or (row_dim % GGML_BLOCK_SIZE_MAP.get(t, 256) == 0)
+        ]
+        if not rungs:
+            valid_rungs.append([])
+            cur_pos.append(-1)
+            max_pos.append(-1)
+            continue
+        min_rank = GGML_RANK_MAP.get(it.min_quant, 0)
+        max_rank = GGML_RANK_MAP.get(it.max_quant, len(GGML_QUANT_LADDER) - 1)
+        lo_p = 0
+        for p_idx, l_idx_r in enumerate(rungs):
+            if GGML_RANK_MAP.get(ladder[l_idx_r], 0) >= min_rank:
+                lo_p = p_idx
+                break
+        else:
+            lo_p = len(rungs) - 1
+        hi_p = len(rungs) - 1
+        for p_idx in range(len(rungs) - 1, -1, -1):
+            if GGML_RANK_MAP.get(ladder[rungs[p_idx]], 0) <= max_rank:
+                hi_p = p_idx
+                break
+        if lo_p > hi_p:
+            lo_p = hi_p
+        valid_rungs.append(rungs)
+        cur_pos.append(lo_p)
+        max_pos.append(hi_p)
+
+    def _qtype_at(i: int, pos: int) -> str:
+        return ladder[valid_rungs[i][pos]] if pos >= 0 else "F16"
 
     cur_bytes = sum(
-        items[i].bytes_for(ladder[cur_idx[i]]) if cur_idx[i] >= 0 else items[i].bytes_for("F16")
-        for i in range(len(items))
+        solved_items[i].bytes_for(_qtype_at(i, cur_pos[i]))
+        for i in range(len(solved_items))
     )
 
-    # 2. If safe floor exceeds strict target budget, relax lowest-criticality non-router tensors gracefully
+    # 2. If safe floor exceeds strict target budget, relax lowest-criticality non-router tensors gracefully (within legal rungs)
     if cur_bytes > target_bytes:
         relax_order = sorted(
-            [i for i in range(len(items)) if cur_idx[i] > 0 and items[i].role != "router"],
-            key=lambda i: items[i].importance_weight,
+            [i for i in range(len(solved_items)) if cur_pos[i] > 0 and solved_items[i].role != "router"],
+            key=lambda i: solved_items[i].importance_weight,
         )
         for i in relax_order:
-            while cur_idx[i] > 0 and cur_bytes > target_bytes:
-                old_b = items[i].bytes_for(ladder[cur_idx[i]])
-                cur_idx[i] -= 1
-                new_b = items[i].bytes_for(ladder[cur_idx[i]])
+            while cur_pos[i] > 0 and cur_bytes > target_bytes:
+                old_b = solved_items[i].bytes_for(_qtype_at(i, cur_pos[i]))
+                cur_pos[i] -= 1
+                new_b = solved_items[i].bytes_for(_qtype_at(i, cur_pos[i]))
                 cur_bytes -= (old_b - new_b)
             if cur_bytes <= target_bytes:
                 break
 
     # 3. Marginal-utility max-heap greedy MCKP: upgrade tensor with highest distortion reduction per extra byte!
-    #    Push (-gain_per_byte, item_i, target_rung)
+    #    Push (-gain_per_byte, item_i, target_pos_in_valid_rungs)
     heap: list[tuple[float, int, int]] = []
 
     def _push_next_upgrade(i: int) -> None:
-        c = cur_idx[i]
-        if c < 0 or c >= max_idx[i]:
+        c = cur_pos[i]
+        if c < 0 or c >= max_pos[i]:
             return
-        it = items[i]
-        cur_b = it.bytes_for(ladder[c])
-        cur_d = it.distortion_for(ladder[c])
-        # Pick the best upper-convex-hull next rung (handles non-uniform step sizes cleanly!)
+        it = solved_items[i]
+        cur_qt = _qtype_at(i, c)
+        cur_b = it.bytes_for(cur_qt)
+        cur_d = it.distortion_for(cur_qt)
         best_slope = -1.0
         best_nxt = -1
-        for nxt in range(c + 1, max_idx[i] + 1):
-            db = it.bytes_for(ladder[nxt]) - cur_b
-            dd = cur_d - it.distortion_for(ladder[nxt])
+        for nxt in range(c + 1, max_pos[i] + 1):
+            nxt_qt = _qtype_at(i, nxt)
+            db = it.bytes_for(nxt_qt) - cur_b
+            dd = cur_d - it.distortion_for(nxt_qt)
             if db > 0 and dd > 0:
                 slope = dd / float(db)
                 if slope > best_slope:
@@ -493,25 +571,24 @@ def solve_knapsack_mixed_precision(
         if best_nxt != -1:
             heapq.heappush(heap, (-best_slope, i, best_nxt))
 
-    for i in range(len(items)):
+    for i in range(len(solved_items)):
         _push_next_upgrade(i)
 
     while heap and cur_bytes < target_bytes:
         neg_slope, i, nxt = heapq.heappop(heap)
-        if nxt <= cur_idx[i]:
+        if nxt <= cur_pos[i]:
             continue
-        it = items[i]
-        delta_b = it.bytes_for(ladder[nxt]) - it.bytes_for(ladder[cur_idx[i]])
+        it = solved_items[i]
+        delta_b = it.bytes_for(_qtype_at(i, nxt)) - it.bytes_for(_qtype_at(i, cur_pos[i]))
         if cur_bytes + delta_b <= target_bytes:
-            cur_idx[i] = nxt
+            cur_pos[i] = nxt
             cur_bytes += delta_b
             _push_next_upgrade(i)
         else:
-            # Try a smaller 1-step upgrade that still fits remaining budget
-            for step_r in range(cur_idx[i] + 1, nxt):
-                db_s = it.bytes_for(ladder[step_r]) - it.bytes_for(ladder[cur_idx[i]])
+            for step_p in range(cur_pos[i] + 1, nxt):
+                db_s = it.bytes_for(_qtype_at(i, step_p)) - it.bytes_for(_qtype_at(i, cur_pos[i]))
                 if db_s > 0 and cur_bytes + db_s <= target_bytes:
-                    cur_idx[i] = step_r
+                    cur_pos[i] = step_p
                     cur_bytes += db_s
                     _push_next_upgrade(i)
                     break
@@ -523,20 +600,23 @@ def solve_knapsack_mixed_precision(
     total_dist = 0.0
     by_bytes_q: Counter[str] = Counter()
 
-    for i, it in enumerate(items):
-        qt = ladder[cur_idx[i]] if cur_idx[i] >= 0 else "F16"
-        assignments[it.key] = qt
+    for i, it in enumerate(solved_items):
+        qt = _qtype_at(i, cur_pos[i])
+        for mem in solved_members[i]:
+            assignments[mem.key] = qt
+            hist[qt] += 1
         gguf_assignments[it.gguf_name] = qt
-        hist[qt] += 1
-        if it.quantizable:
+        if it.quantizable and cur_pos[i] >= 0:
             total_dist += it.distortion_for(qt)
-            by_bytes_q[qt] += it.bytes_for(qt)
+            # Dominant base quant reflects QK_K=256 bulk transformer weights (not QK=32 sidecar tables like PLE)
+            if it.role != "ngram":
+                by_bytes_q[qt] += it.bytes_for(qt)
 
     eff_bpw = (cur_bytes * 8.0) / max(float(total_params), 1.0)
     # Closest uniform ggml type at or below effective BPW (for apples-to-apples comparison)
     unif_candidates = [t for t in ladder if GGML_BPW_MAP[t] <= eff_bpw + 0.05]
     unif_q = unif_candidates[-1] if unif_candidates else ladder[0]
-    unif_dist = sum(it.distortion_for(unif_q) for it in items if it.quantizable)
+    unif_dist = sum(it.distortion_for(unif_q) for it in solved_items if it.quantizable)
     dom_q = by_bytes_q.most_common(1)[0][0] if by_bytes_q else unif_q
     # Prefer standard llama-quantize base preset names
     dom_preset_map = {"Q3_K": "Q3_K_M", "Q4_K": "Q4_K_M", "Q5_K": "Q5_K_M"}

@@ -94,6 +94,8 @@ def measure_gguf_wikitext2_ppl(
         tf.write(wiki_txt)
         corpus_path = tf.name
     try:
+        from ultronforge.core.storage import gguf_has_tensor_name
+
         cmd = [
             ppl_bin,
             "-m",
@@ -107,6 +109,8 @@ def measure_gguf_wikitext2_ppl(
             "-ngl",
             "99",
         ]
+        if gguf_has_tensor_name(gguf_file, "per_layer_token_embd"):
+            cmd.extend(["-ot", "per_layer_token_embd=CPU"])
         print(f"[Eval:PPL] Measuring WikiText-2 Perplexity ({chunks} chunks, ctx={ctx_size})...", flush=True)
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False)
         out_all = (proc.stdout or "") + "\n" + (proc.stderr or "")

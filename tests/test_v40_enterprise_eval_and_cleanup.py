@@ -275,6 +275,7 @@ def test_v40_managed_llama_server_health_gate_and_gguf_finder(tmp_path: Path) ->
     assert to_llama_tensor_type_enum("IQ2_M") == "IQ2_S"
     assert to_llama_tensor_type_enum("IQ3_XS") == "IQ3_XXS"
     assert hf_key_to_gguf_name("model.language_model.norm.weight") == "output_norm.weight"
+    assert hf_key_to_gguf_name("model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight") == "per_layer_token_embd.weight"
     plan_sample = KnapsackMixedPrecisionPlan(
         target_bytes=1000,
         predicted_bytes=950,
@@ -289,13 +290,78 @@ def test_v40_managed_llama_server_health_gate_and_gguf_finder(tmp_path: Path) ->
             "token_embd.weight": "Q6_K",
             "blk.0.attn_v.weight": "Q4_K_M",
             "blk.1.ffn_down_exps.weight": "IQ2_M",
-            "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight": "IQ2_XXS",
+            "per_layer_token_embd.weight": "IQ4_NL",
+            "unmapped.custom.sidecar.weight": "IQ2_XXS",
         },
     )
     q_flags = " ".join(plan_sample.to_llama_quantize_flags())
-    assert "ngram_embedding" not in q_flags
+    assert "unmapped.custom.sidecar" not in q_flags
+    assert "per_layer_token_embd" in q_flags
+    assert "=IQ4_NL\"" in q_flags
     assert "=Q4_K\"" in q_flags and "=IQ2_S\"" in q_flags
     assert "=IQ2_M\"" not in q_flags and "=Q4_K_M\"" not in q_flags
+
+    # 1c. Verify v4.1.2: QK=32 block-size constraint + sharded PLE merging + GGUF PLE header scan + convert shim
+    from ultronforge.compress.gguf_knapsack import TensorSensitivityItem, solve_knapsack_mixed_precision
+    from ultronforge.core.storage import gguf_has_tensor_name
+    from ultronforge.runner import _run_convert_hf_to_gguf
+
+    ple_items = [
+        TensorSensitivityItem(
+            key=f"model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_{i}.weight",
+            gguf_name="per_layer_token_embd.weight",
+            numel=1_000_000 * 128,
+            shape=(1_000_000, 128),
+            importance_weight=10.0,
+            kurtosis=3.1,
+            min_quant="IQ4_NL",
+            quantizable=True,
+            role="ngram",
+        )
+        for i in range(4)
+    ] + [
+        TensorSensitivityItem(
+            key="model.layers.0.mlp.experts.down_proj.weight",
+            gguf_name="blk.0.ffn_down_exps.weight",
+            numel=256 * 2048 * 512,
+            shape=(256, 2048, 512),
+            importance_weight=25.0,
+            kurtosis=3.5,
+            min_quant="IQ2_XXS",
+            quantizable=True,
+            role="ffn_down",
+        )
+    ]
+    ple_plan = solve_knapsack_mixed_precision(ple_items, target_gb=0.35)
+    # ne[0]=128 MUST receive a QK=32 legal quant (IQ4_NL or Q8_0), NEVER a QK_K=256 type!
+    assert ple_plan.gguf_assignments["per_layer_token_embd.weight"] in ("IQ4_NL", "Q8_0")
+    assert len({ple_plan.assignments[f"model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_{i}.weight"] for i in range(4)}) == 1
+
+    fake_ple_gguf = tmp_path / "ple_model.gguf"
+    fake_ple_gguf.write_bytes(b"GGUF\x03\x00\x00\x00" + b"\x00" * 64 + b"per_layer_token_embd.weight" + b"\x00" * 64)
+    fake_std_gguf = tmp_path / "std_model.gguf"
+    fake_std_gguf.write_bytes(b"GGUF\x03\x00\x00\x00" + b"\x00" * 64 + b"blk.0.attn_q.weight" + b"\x00" * 64)
+    assert gguf_has_tensor_name(fake_ple_gguf, "per_layer_token_embd") is True
+    assert gguf_has_tensor_name(fake_std_gguf, "per_layer_token_embd") is False
+    cmd_ple = build_llama_server_command("/bin/llama-server", fake_ple_gguf)
+    cmd_std = build_llama_server_command("/bin/llama-server", fake_std_gguf)
+    assert "-ot" in cmd_ple and "per_layer_token_embd=CPU" in cmd_ple
+    assert "-ot" not in cmd_std
+
+    mock_llama = tmp_path / "mock_llama"
+    mock_llama.mkdir()
+    mock_src = tmp_path / "mock_src"
+    mock_src.mkdir()
+    (mock_src / "config.json").write_text('{"auto_map": {"AutoModel": "modeling_custom.CustomModel"}}', encoding="utf-8")
+    (mock_llama / "convert_hf_to_gguf.py").write_text(
+        "import pathlib, sys\n"
+        "out = pathlib.Path(sys.argv[sys.argv.index('--outfile') + 1])\n"
+        "out.write_bytes(b'GGUF' + b'0' * 128)\n",
+        encoding="utf-8",
+    )
+    mock_out = tmp_path / "converted.gguf"
+    _run_convert_hf_to_gguf(mock_llama, mock_src, mock_out, "q8_0", trust_remote_code=False)
+    assert mock_out.exists() and mock_out.read_bytes().startswith(b"GGUF")
 
     # 2. find_gguf_file skips mmproj sidecar and picks split-00001 or largest GGUF
     d1 = tmp_path / "repo_mmproj"
