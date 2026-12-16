@@ -458,6 +458,10 @@ def refine_gguf_inplace_from_checkpoint(
         if has_all_attn_hf and nh_q > 0:
             wq, wk, wv, wo = _load_hf(gguf_to_hf[gq]), _load_hf(gguf_to_hf[gk]), _load_hf(gguf_to_hf[gv]), _load_hf(gguf_to_hf[go])
             head_dim = int(wq.shape[0]) // nh_q
+            if int(wk.shape[0]) != nh_kv * head_dim or int(wv.shape[0]) != nh_kv * head_dim or int(wo.shape[1]) != nh_q * head_dim:
+                # Hybrid / gated-Q attention (e.g. Qwen4 q_proj = 2*nh_q*hd) -> skip standard GQA attention coupling cleanly
+                del wq, wk, wv, wo
+                continue
             rep = max(1, nh_q // max(nh_kv, 1))
 
             def _attn_eval(qw: torch.Tensor, kw: torch.Tensor, vw: torch.Tensor, ow: torch.Tensor) -> torch.Tensor:

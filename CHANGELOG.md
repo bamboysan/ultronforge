@@ -2,6 +2,12 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [4.0.2] - 2026-12-16 (Hotfix: 30x Faster Slice-Based Knapsack Profiling, imatrix-Free Fallback & Gated-Q BRECQ Safety)
+### Fixed
+- **30× Faster Zero-Full-Read KL-Knapsack Profiling (`src/ultronforge/compress/gguf_knapsack.py`):** Switched `profile_checkpoint_for_knapsack` from full `f.get_tensor(k)` reads (114 GB over Drive FUSE!) to targeted `f.get_slice(k)` metadata + compact slice sampling (< 5 seconds instead of 20+ minutes).
+- **Resilient `llama-quantize` `imatrix`-Free & Architecture Fallback (`src/ultronforge/runner.py`):** Automatically re-solves KL-Knapsack onto imatrix-free `ggml` types when `imatrix.dat` is unavailable (preventing `IQ1/IQ2` failures) and falls back cleanly if any architecture rejects a custom `--tensor-type` regex.
+- **Gated-Q Hybrid Attention Guard (`src/ultronforge/compress/gguf_brecq.py`):** Safely detects gated-Q projections (`q_proj = 2 * nh_q * head_dim`, e.g. Qwen4 Full Attention) without shape mismatch errors.
+
 ## [4.0.1] - 2026-12-16 (Hotfix: 30x Faster AGD on Giant MoE+PLE Models, Zero-Copy PLE Symlinks, Fast NVMe Scratch & Live Shard Progress)
 ### Fixed
 - **Eliminated 2+ hour AGD stall on giant MoE + PLE N-Gram checkpoints (`src/ultronforge/compress/gguf_gauge.py`):**

@@ -913,7 +913,29 @@ def run_compression_pipeline(
                         if imat_ok and imat_path.exists():
                             imatrix_arg = f'--imatrix "{imat_path}"'
 
+                    # If imatrix was unavailable, re-solve knapsack using strictly imatrix-free ggml types so llama-quantize never rejects IQ1/IQ2!
+                    imatrix_required_quants = {"IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M", "IQ3_XXS", "IQ3_XS"}
+                    if knapsack_plan is not None and not imatrix_arg:
+                        has_iq_dep = (knapsack_plan.dominant_base_quant in imatrix_required_quants) or any(
+                            qt in imatrix_required_quants for qt in knapsack_plan.assignments.values()
+                        )
+                        if has_iq_dep:
+                            from ultronforge.compress.gguf_knapsack import solve_knapsack_mixed_precision
+
+                            print("[GGUF] imatrix unavailable -> re-solving KL-Knapsack with imatrix-free native ggml ladder...", flush=True)
+                            ks_bpw_fb = qcfg.target_bpw if qcfg.target_bpw is not None else (None if qcfg.target_size_gb is not None else 2.85)
+                            knapsack_plan = solve_knapsack_mixed_precision(
+                                ks_items,
+                                target_gb=qcfg.target_size_gb,
+                                target_bpw=ks_bpw_fb,
+                                allowed_types=("Q2_K", "Q3_K_S", "Q3_K_M", "IQ4_XS", "IQ4_NL", "Q4_K_S", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"),
+                            )
+                            knapsack_summary = knapsack_plan.to_dict()
+
                     llama_quant_target = knapsack_plan.dominant_base_quant if knapsack_plan is not None else target_fmt
+                    if (not imatrix_arg) and llama_quant_target in imatrix_required_quants:
+                        llama_quant_target = "Q2_K" if "2" in llama_quant_target or "1" in llama_quant_target else "Q3_K_S"
+
                     mix_flags = ""
                     if knapsack_plan is not None:
                         mix_flags = " ".join(knapsack_plan.to_llama_quantize_flags())
@@ -927,7 +949,23 @@ def run_compression_pipeline(
                     if tmp_out.exists():
                         tmp_out.unlink()
                     print(f"[GGUF] Quantizing -> {out_gguf.name} (base={llama_quant_target}, live output)...", flush=True)
-                    _run_live_cmd(f'"{quant_bin}" {imatrix_arg} {mix_flags} "{inter_gguf}" "{tmp_out}" {llama_quant_target}')
+                    q_rc = _run_live_cmd(
+                        f'"{quant_bin}" {imatrix_arg} {mix_flags} "{inter_gguf}" "{tmp_out}" {llama_quant_target}',
+                        check=False,
+                    )
+                    if q_rc != 0 and mix_flags:
+                        print("[GGUF] Retrying llama-quantize with protected output/embed fallback flags (architecture tensor-type guard)...", flush=True)
+                        if tmp_out.exists():
+                            tmp_out.unlink()
+                        safe_flags = f"--output-tensor-type {qcfg.gguf_protect_output_type} --token-embedding-type {qcfg.gguf_protect_embed_type}"
+                        q_rc = _run_live_cmd(
+                            f'"{quant_bin}" {imatrix_arg} {safe_flags} "{inter_gguf}" "{tmp_out}" {llama_quant_target}',
+                            check=False,
+                        )
+                    if q_rc != 0:
+                        if tmp_out.exists():
+                            tmp_out.unlink()
+                        _run_live_cmd(f'"{quant_bin}" {imatrix_arg} "{inter_gguf}" "{tmp_out}" {llama_quant_target}')
                     if not verify_gguf_file(tmp_out, min_bytes=1024):
                         raise IOError(f"Quantized GGUF failed verification: {tmp_out}")
                     os.replace(str(tmp_out), str(out_gguf))

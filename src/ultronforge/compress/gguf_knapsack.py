@@ -304,15 +304,29 @@ def profile_checkpoint_for_knapsack(
             for k in f.keys():
                 if k.endswith(("_scale_inv", "_scales", "_scale_2")):
                     continue
-                t = f.get_tensor(k)
-                shape = tuple(int(s) for s in t.shape)
-                numel = int(t.numel())
+                sl = f.get_slice(k)
+                shape = tuple(int(s) for s in sl.get_shape())
+                numel = 1
+                for dim_v in shape:
+                    numel *= dim_v
                 role, l_idx, crit, min_q, quantizable = _infer_tensor_role_and_prior(k, shape, num_layers)
 
                 kurt = 3.0
                 weight_energy = 1.0
-                if quantizable:
-                    flat = t.float().reshape(-1)
+                if quantizable and numel > 0:
+                    # Fast zero-full-read slice sampling (avoids reading 100+ GB over network/Drive mounts!)
+                    if len(shape) == 3:
+                        e_take = min(shape[0], 4)
+                        r_take = min(shape[1], 64)
+                        sample = sl[:e_take, :r_take, :]
+                    elif len(shape) == 2:
+                        r_take = min(shape[0], 128)
+                        sample = sl[:r_take, :]
+                    elif len(shape) == 1:
+                        sample = sl[: min(shape[0], 65536)]
+                    else:
+                        sample = f.get_tensor(k)
+                    flat = sample.float().reshape(-1)
                     if flat.numel() > 65536:
                         flat = flat[:: max(1, flat.numel() // 65536)]
                     std = float(flat.std().item())
