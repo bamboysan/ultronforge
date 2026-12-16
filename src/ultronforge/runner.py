@@ -256,40 +256,15 @@ def run_compression_pipeline(
     print(f"[UltronForge] Source : {src_spec.input} -> {repo_id}", flush=True)
     print(f"[UltronForge] Output : 1x '{target_fmt}' (1-to-1 Architecture Mirror)", flush=True)
 
-    # Setup workspace & crash-proof persistent checkpoint state
+    # Setup initial workspace & fast local HF metadata cache (keep HF_HOME on local NVMe, never Drive FUSE!)
     local_base = Path("/content/ultron_work") if Path("/content").exists() else Path(recipe.storage.workspace_dir)
+    local_base.mkdir(parents=True, exist_ok=True)
     ext_mount = Path(recipe.storage.external_mount_path)
     req_storage = recipe.storage.mode
     ext_mounted = ext_mount.parent.exists()
-    use_ext_persistent = False
-    if ext_mounted and req_storage in ("external_mount_spillover", "auto"):
-        try:
-            ext_free_init = probe_free_disk_gb(ext_mount)
-            # In Cloud/Colab environments, prefer mounted persistent external volume (e.g. Google Drive)
-            # whenever mounted with headroom so ALL shard progress & partial downloads survive VM disconnects!
-            if req_storage == "external_mount_spillover" or (Path("/content").exists() and ext_free_init >= 5.0):
-                use_ext_persistent = True
-        except Exception:
-            use_ext_persistent = req_storage == "external_mount_spillover"
+    os.environ["HF_HOME"] = str(local_base / "_hf_cache")
 
-    active_root = (ext_mount / recipe.name) if use_ext_persistent else (local_base / recipe.name)
-    active_root.mkdir(parents=True, exist_ok=True)
-    cleanup_stale_tmp_files(active_root)
-    os.environ["HF_HOME"] = str(active_root / "hf_cache")
-    if use_ext_persistent:
-        print(
-            f"[Persistence] Mounted external storage active -> {active_root} "
-            f"(free: {probe_free_disk_gb(active_root):.1f} GB; checkpoints & partial downloads survive disconnects!)",
-            flush=True,
-        )
-    elif Path("/content").exists():
-        print(
-            "[Persistence] Using ephemeral local runtime disk. Tip: mount external storage (e.g. Google Drive) "
-            "so shard progress survives disconnects.",
-            flush=True,
-        )
-
-    # Introspect config & index BEFORE downloading weights
+    # Introspect config & index BEFORE committing storage placement or downloading weights
     source_dir: Optional[Path] = None
     weight_index: Optional[dict[str, Any]] = None
     if resolved.source_kind == "local":
@@ -314,38 +289,8 @@ def run_compression_pipeline(
         flush=True,
     )
 
-    # Dynamic DiskGuard: choose storage mode AFTER knowing exact checkpoint size
-    free_now = probe_free_disk_gb(active_root)
-    storage_mode = "external_mount_spillover" if use_ext_persistent else (req_storage if req_storage != "auto" else "local_workspace")
-    needs_full_copy = not (target_fmt.startswith("ULTRON_X_") or target_fmt in ("FP8_E4M3", "FP8_E5M2", "FULL_BF16", "FULL_FP16"))
-    disk_multiplier = 2.15 if needs_full_copy else 1.25
-    if source_dir is None and not use_ext_persistent and req_storage == "auto" and profile.source_disk_gb * disk_multiplier > free_now:
-        if ext_mount.parent.exists() and probe_free_disk_gb(ext_mount) > profile.source_disk_gb * disk_multiplier:
-            active_root = ext_mount / recipe.name
-            active_root.mkdir(parents=True, exist_ok=True)
-            os.environ["HF_HOME"] = str(active_root / "hf_cache")
-            storage_mode = "external_mount_spillover"
-            print(f"[DiskGuard] Switched to External Volume Spillover -> {active_root} (free: {probe_free_disk_gb(active_root):.1f} GB)", flush=True)
-        elif not needs_full_copy:
-            storage_mode = "streaming_shard_by_shard"
-            print("[DiskGuard] Switched to Zero-Blob Shard-by-Shard Streaming (crash-safe low disk mode).", flush=True)
-        else:
-            print(
-                f"[DiskGuard] Warning: local free disk ({free_now:.1f} GB) is tight for full GGUF/quant conversion (~{profile.source_disk_gb * disk_multiplier:.1f} GB peak). "
-                "Mount an external volume (e.g. Google Drive) and enable `external_mount_spillover` if needed.",
-                flush=True,
-            )
-
-    # Format-isolated staging directory so outputs from different formats (ULTRON-X vs GGUF vs FP8) NEVER contaminate each other!
-    staging_dir = active_root / f"publish_staging_{target_fmt.lower()}"
-    staging_dir.mkdir(parents=True, exist_ok=True)
-    cleanup_stale_tmp_files(staging_dir)
-    state = ResumeCheckpointState(active_root / "resume_state.json")
-    out_dtype = torch.bfloat16 if qcfg.full_dtype == "bfloat16" else torch.float16
-    produced_artifact: dict[str, Any] = {}
-
-    # Reuse an already-downloaded local source_checkpoint ONLY if every expected shard passes structural integrity check!
-    for cand_root in (active_root, local_base / recipe.name, ext_mount / recipe.name):
+    # Check if an already-downloaded verified source_checkpoint exists on EITHER external Drive or local NVMe first!
+    for cand_root in (ext_mount / recipe.name, local_base / recipe.name):
         cached_src = cand_root / "source_checkpoint"
         if source_dir is None and cached_src.exists() and (cached_src / "config.json").exists():
             expected_shards = sorted(set(weight_index["weight_map"].values())) if weight_index else ["model.safetensors"]
@@ -365,6 +310,110 @@ def run_compression_pipeline(
                         (cached_src / bad_sf).unlink()
                     except OSError:
                         pass
+
+    # Post-Introspection Smart Dual-Volume DiskGuard (handles 15 GB, 100 GB, 200 GB & 2 TB Drives cleanly!)
+    free_local_init = probe_free_disk_gb(local_base)
+    free_ext_init = 0.0
+    if ext_mounted:
+        try:
+            free_ext_init = probe_free_disk_gb(ext_mount)
+        except Exception:
+            free_ext_init = 0.0
+
+    needs_full_copy = not (target_fmt.startswith("ULTRON_X_") or target_fmt in ("FP8_E4M3", "FP8_E5M2", "FULL_BF16", "FULL_FP16"))
+    need_src_gb = max(profile.source_disk_gb * 1.05, 2.0)
+    need_out_gb = max((float(qcfg.target_size_gb) if qcfg.target_size_gb else profile.source_disk_gb * 0.30) + 2.5, 4.0)
+    need_inter_gb = max(profile.source_disk_gb * 0.56, 20.0) if (needs_full_copy and not qcfg.direct_gguf_streaming and target_fmt not in ("F16", "BF16")) else 0.0
+
+    use_ext_persistent = False
+    source_download_root: Path = local_base / recipe.name
+    if ext_mounted and req_storage in ("external_mount_spillover", "auto"):
+        if req_storage == "external_mount_spillover":
+            use_ext_persistent = True
+            source_download_root = (ext_mount / recipe.name) if (free_ext_init >= need_src_gb or free_local_init < need_src_gb) else (local_base / recipe.name)
+        elif Path("/content").exists():
+            if not needs_full_copy:
+                # Zero-blob streaming formats only need output + 1 shard (~need_out_gb + 6 GB) on persistent Drive
+                if free_ext_init >= need_out_gb + 6.0:
+                    use_ext_persistent = True
+            elif source_dir is not None:
+                # Source already cached -> persist staging/state on Drive if final output fits!
+                if free_ext_init >= need_out_gb:
+                    use_ext_persistent = True
+            elif free_ext_init >= need_src_gb + need_out_gb:
+                # Large Drive (e.g. 200 GB / 2 TB): persist EVERYTHING including source_checkpoint on Drive!
+                use_ext_persistent = True
+                source_download_root = ext_mount / recipe.name
+            elif free_ext_init >= need_out_gb and free_local_init >= need_src_gb:
+                # Medium Drive (e.g. 100 GB Drive): keep source_checkpoint on fast local NVMe, persist final GGUF & state on Drive!
+                use_ext_persistent = True
+                source_download_root = local_base / recipe.name
+                print(
+                    f"[DiskGuard] Smart Dual-Volume Split: Drive ({free_ext_init:.1f} GB free) holds final output & state; "
+                    f"fast local NVMe ({free_local_init:.1f} GB free) holds {profile.source_disk_gb:.1f} GB source_checkpoint!",
+                    flush=True,
+                )
+            else:
+                # Small Free Drive (e.g. 15 GB): NEVER overflow Drive quota -> run cleanly on local NVMe!
+                use_ext_persistent = False
+                source_download_root = local_base / recipe.name
+                print(
+                    f"[DiskGuard] Mounted external storage has only {free_ext_init:.1f} GB free "
+                    f"(< {need_out_gb:.1f} GB final output / {need_src_gb:.1f} GB source) -> using fast local NVMe "
+                    f"({free_local_init:.1f} GB free) so external storage never hits quota error!",
+                    flush=True,
+                )
+    else:
+        source_download_root = local_base / recipe.name
+
+    # Pre-Flight Dual-Volume Capacity Verification (prevent guaranteed ENOSPC crashes after 20+ min of downloading!)
+    if source_dir is None and needs_full_copy and profile.source_disk_gb >= 15.0:
+        if max(free_local_init, free_ext_init) < need_src_gb:
+            raise RuntimeError(
+                f"[DiskGuard Pre-Flight] Insufficient disk space to download {profile.source_disk_gb:.1f} GB source checkpoint "
+                f"(need >= {need_src_gb:.1f} GB on one volume; Local NVMe={free_local_init:.1f} GB, External Drive={free_ext_init:.1f} GB). "
+                "Mount a larger external volume (>= 150 GB free), use a high-disk GPU runtime, "
+                "or switch OUTPUT_FORMAT to 'ULTRON_X_HYPER' / 'FP8_E4M3' (zero-blob shard streaming uses < 25 GB!)."
+            )
+        if need_inter_gb > 0.0:
+            src_on_ext = str(source_download_root).startswith(str(ext_mount))
+            rem_local = max(0.0, free_local_init - (0.0 if src_on_ext else profile.source_disk_gb))
+            rem_ext = max(0.0, free_ext_init - (profile.source_disk_gb if src_on_ext else 0.0))
+            if max(rem_local, rem_ext) < need_inter_gb:
+                raise RuntimeError(
+                    f"[DiskGuard Pre-Flight] After downloading {profile.source_disk_gb:.1f} GB source checkpoint, "
+                    f"neither volume will have {need_inter_gb:.1f} GB free for intermediate GGUF conversion "
+                    f"(remaining Local NVMe={rem_local:.1f} GB, remaining External Drive={rem_ext:.1f} GB). "
+                    "Use a Google Drive with >= 100 GB free (or 200+ GB high-disk runtime), "
+                    "OR enable DIRECT_GGUF_STREAMING=True, OR use OUTPUT_FORMAT='ULTRON_X_HYPER'."
+                )
+
+    active_root = (ext_mount / recipe.name) if use_ext_persistent else (local_base / recipe.name)
+    active_root.mkdir(parents=True, exist_ok=True)
+    cleanup_stale_tmp_files(active_root)
+    storage_mode = "external_mount_spillover" if use_ext_persistent else (req_storage if req_storage != "auto" else "local_workspace")
+    if use_ext_persistent:
+        print(
+            f"[Persistence] Mounted external storage active -> {active_root} "
+            f"(free: {probe_free_disk_gb(active_root):.1f} GB | Local NVMe: {free_local_init:.1f} GB)",
+            flush=True,
+        )
+    elif Path("/content").exists():
+        print(
+            f"[Persistence] Using fast local NVMe workspace -> {active_root} "
+            f"(free: {free_local_init:.1f} GB"
+            + (f" | External Drive: {free_ext_init:.1f} GB" if ext_mounted else "")
+            + ")",
+            flush=True,
+        )
+
+    # Format-isolated staging directory so outputs from different formats (ULTRON-X vs GGUF vs FP8) NEVER contaminate each other!
+    staging_dir = active_root / f"publish_staging_{target_fmt.lower()}"
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    cleanup_stale_tmp_files(staging_dir)
+    state = ResumeCheckpointState(active_root / "resume_state.json")
+    out_dtype = torch.bfloat16 if qcfg.full_dtype == "bfloat16" else torch.float16
+    produced_artifact: dict[str, Any] = {}
 
     # --- PATH A0: ULTRON-X Zero-Blob Shard-by-Shard GPU Streaming (supports 3D fused MoE & 2D Separated-Expert MoE!) ---
     if target_fmt.startswith("ULTRON_X_"):
@@ -579,9 +628,10 @@ def run_compression_pipeline(
     else:
         # --- PATH B: Local / Full-Checkpoint Acquisition -> Single Target Output (GGUF / HQQ / BNB / Full) ---
         if source_dir is None:
-            raw_dir = active_root / "source_checkpoint"
+            raw_dir = source_download_root / "source_checkpoint"
             raw_dir.mkdir(parents=True, exist_ok=True)
-            print(f"[Acquire] Resumable download of '{repo_id}' (bounded max_workers=2) -> {raw_dir}...", flush=True)
+            dl_workers = 2 if str(raw_dir).startswith("/content/drive") else 4
+            print(f"[Acquire] Resumable download of '{repo_id}' (max_workers={dl_workers}) -> {raw_dir}...", flush=True)
             ignore_pats = ["*.bin", "*.pt", "*.pth", "original/*"]
             if weight_index is not None:
                 ignore_pats.append("*.gguf")
@@ -593,7 +643,7 @@ def run_compression_pipeline(
                         revision=revision,
                         token=token,
                         local_dir=str(raw_dir),
-                        max_workers=2,
+                        max_workers=dl_workers,
                         ignore_patterns=ignore_pats,
                     )
                 )

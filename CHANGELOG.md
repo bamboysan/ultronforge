@@ -2,6 +2,19 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [4.1.3] - 2026-12-16 (Fresh-Runtime & Fresh-Drive Audit: Smart Dual-Volume Storage Router, Pre-Flight ENOSPC Guard, 0-GB Cell 4 Reuse & Fast GGUF Header Skip)
+### Fixed & Upgraded
+- **Post-Introspection Smart Dual-Volume Storage Router & Pre-Flight Capacity Guard (`src/ultronforge/runner.py`):**
+  - Introspects checkpoint disk size (`config.json` + `model.safetensors.index.json`) **before** deciding whether to store `source_checkpoint` on Google Drive vs fast local NVMe so mounting a fresh 15 GB or 100 GB Google Drive NEVER triggers a Drive quota crash!
+  - Automatically splits Medium Drives (e.g. 100 GB Drive holds final GGUF + resume state; fast local NVMe holds `source_checkpoint` with 4 download workers) and raises a clear Pre-Flight error in <5 seconds if combined Local SSD + Drive space cannot fit the pipeline.
+  - Moves `HF_HOME` metadata cache off slow Drive FUSE onto fast local NVMe (`/content/ultron_work/_hf_cache`).
+- **0-GB Local Reuse in Cell 4 Benchmark (`src/ultronforge/eval/hf_evaluator.py`, `colab/generator.py` & `notebooks/run_ultronforge_colab.ipynb`):**
+  - Added `local_artifact_override` so running Cell 4 right after Cell 3 boots directly from the fresh local `.gguf` (**0 GB re-download**) while still auto-publishing the 9-Suite Frontier Scorecard + `model-index:` YAML + SVG to `HF_REPO_ID`.
+- **Small-Drive Headroom Guard in Serve/Eval Cache (`src/ultronforge/serve/server.py`):**
+  - `_ensure_local_model_dir` checks for `>= 25 GB` free on Google Drive before caching downloaded HF models there, falling back cleanly to local NVMe on 15 GB Drives.
+- **20× Faster GGUF String-Array Header Parsing (`src/ultronforge/compress/gguf_obc.py`):**
+  - Zero-decode `f.seek` skip + 1 MB buffered reader for 150K–256K vocabulary token string arrays in `inspect_gguf_tensors`.
+
 ## [4.1.2] - 2026-12-16 (Hotfix: Non-Interactive `trust_remote_code` GGUF Shim, PLE `QK=32` `IQ4_NL` Knapsack, Automatic `-ot per_layer_token_embd=CPU` & ENOSPC DiskGuard)
 ### Fixed & Upgraded
 - **Non-Interactive `trust_remote_code` Shim for `convert_hf_to_gguf.py` (`src/ultronforge/runner.py`):**

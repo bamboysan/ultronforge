@@ -260,11 +260,15 @@ if not os.environ.get("HF_TOKEN"):
 from ultronforge.eval.hf_evaluator import evaluate_hf_repo
 
 target_eval = MODEL_TO_EVAL.strip()
+local_eval_override = None
 if not target_eval:
+    _last_art = str(globals().get("LAST_ARTIFACT_PATH", "") or "").strip()
     if "HF_REPO_ID" in globals() and str(HF_REPO_ID).strip():
         target_eval = str(HF_REPO_ID).strip()
-    elif "LAST_ARTIFACT_PATH" in globals() and LAST_ARTIFACT_PATH and Path(LAST_ARTIFACT_PATH).exists():
-        target_eval = str(LAST_ARTIFACT_PATH)
+        if _last_art and Path(_last_art).exists():
+            local_eval_override = _last_art
+    elif _last_art and Path(_last_art).exists():
+        target_eval = _last_art
     else:
         raise ValueError(
             "Paste ANY Hugging Face Repo URL (https://huggingface.co/user/model-GGUF), Repo ID (user/model), "
@@ -284,6 +288,7 @@ eval_report = evaluate_hf_repo(
     measure_ppl=bool(MEASURE_WIKITEXT2_PPL),
     backend=EVAL_BACKEND,
     trust_remote_code=bool(TRUST_REMOTE_CODE_EVAL or globals().get("TRUST_REMOTE_CODE", False)),
+    local_artifact_override=local_eval_override,
     hf_token=os.environ.get("HF_TOKEN"),
 )
 

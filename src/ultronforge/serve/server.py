@@ -162,19 +162,24 @@ def _ensure_local_model_dir(
         return local_p
 
     from huggingface_hub import snapshot_download
-    from ultronforge.core.storage import verify_safetensors_file
+    from ultronforge.core.storage import probe_free_disk_gb, verify_safetensors_file
 
     token = hf_token or os.environ.get("HF_TOKEN")
+    slug = norm.replace("/", "__")
     if cache_root is not None:
         cache_dir = Path(cache_root)
     elif Path("/content/drive/MyDrive").exists():
-        cache_dir = Path("/content/drive/MyDrive/UltronForge_ServeCache")
+        drive_cache = Path("/content/drive/MyDrive/UltronForge_ServeCache")
+        # Only cache on Drive if already present there OR Drive has >= 25 GB free (prevents crashing 15 GB Free Drive!)
+        if (drive_cache / slug).exists() or probe_free_disk_gb(Path("/content/drive/MyDrive")) >= 25.0:
+            cache_dir = drive_cache
+        else:
+            cache_dir = Path("/content/ultron_serve_cache")
     elif Path("/content").exists():
         cache_dir = Path("/content/ultron_serve_cache")
     else:
         cache_dir = Path("./runs/serve_cache")
 
-    slug = norm.replace("/", "__")
     dest = cache_dir / slug
     dest.mkdir(parents=True, exist_ok=True)
     print(f"[UltronForge Download] Fetching (resumable) '{norm}' from Hugging Face Hub -> {dest}...", flush=True)

@@ -150,6 +150,7 @@ def evaluate_hf_repo(
     hf_token: Optional[str] = None,
     offline_fixtures: bool = False,
     base_scores: Optional[dict[str, float]] = None,
+    local_artifact_override: Optional[str | Path] = None,
     seed: int = 42,
 ) -> dict[str, Any]:
     """Download, boot, benchmark across 9 frontier suites, and optionally auto-update the HF Repo README.md!"""
@@ -189,7 +190,11 @@ def evaluate_hf_repo(
             seed=seed,
         )
     else:
-        local_dir = ensure_local_model_dir(norm_id, hf_token=hf_token)
+        if local_artifact_override is not None and Path(local_artifact_override).exists():
+            local_dir = Path(local_artifact_override)
+            print(f"[Eval-HF] Reusing freshly compressed local artifact -> {local_dir} (0 GB re-download!)", flush=True)
+        else:
+            local_dir = ensure_local_model_dir(norm_id, hf_token=hf_token)
         gguf_file = find_gguf_file(local_dir)
         is_gguf = gguf_file is not None
         artifact_size_gb = _compute_artifact_size_gb(local_dir, gguf_file)
