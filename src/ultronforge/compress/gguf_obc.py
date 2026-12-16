@@ -339,24 +339,212 @@ def _obc_subblock_quant(w_sub: Any, qt: str) -> Any:
     return kv[idx] * sc
 
 
+def dcd_refine_ggml_blocks(
+    raw_ggml: bytes,
+    w_target: Any,
+    hessian: Any,
+    *,
+    qtype: str,
+    sweeps: int = 2,
+    device: str = "cpu",
+) -> tuple[bytes, Any, int]:
+    """Exact Vectorized Row-Parallel Discrete Coordinate Descent (DCD / AdaRound-GGML) inside native `ggml` blocks!
+
+    Performs exact discrete index flips (`q -> q +/- 1`) across all `m` rows simultaneously per column `j`
+    using the exact Hessian quadratic change `dL = 2 * delta * (E H)[:, j] + H[j, j] * delta^2`:
+      - Strictly monotonically non-increasing on `tr(E H E^T)` (ZERO Straight-Through Estimator bias!)
+      - Works bit-exact on BOTH linear grids (`Q2_K`, `Q4_K`, `Q8_0`) AND non-linear `IQ4_XS` (`KVALUES_IQ4NL`)
+      - Writes updated nibbles/2-bit codes back into the exact same `ggml` byte buffer (0 extra bytes, 0% overhead!)
+    """
+    import torch
+
+    qt = qtype.upper()
+    dev = torch.device(device)
+    w_tgt = w_target.detach().to(device=dev, dtype=torch.float32)
+    m, n = int(w_tgt.shape[0]), int(w_tgt.shape[1])
+    h_mat = hessian.detach().to(device=dev, dtype=torch.float32)
+    if h_mat.ndim == 1:
+        h_mat = torch.diag(h_mat.clamp(min=1e-6))
+    h_diag = torch.diag(h_mat).clamp(min=1e-12)
+
+    # Extract exact discrete codes & reconstruction parameters directly from native `ggml` bytes
+    is_lut = False
+    lut_t = None
+    if qt in ("Q4_K", "Q4_K_M"):
+        n_sb = len(raw_ggml) // 144
+        buf = np.frombuffer(raw_ggml, dtype=np.uint8).reshape(n_sb, 144).copy()
+        d = buf[:, 0:2].copy().view(np.float16).astype(np.float32)
+        dmin = buf[:, 2:4].copy().view(np.float16).astype(np.float32)
+        sc12 = buf[:, 4:16]
+        qs = buf[:, 16:144].reshape(n_sb, 4, 32)
+        sc = np.zeros((n_sb, 8), dtype=np.float32)
+        mn = np.zeros((n_sb, 8), dtype=np.float32)
+        for j in range(4):
+            sc[:, j] = sc12[:, j] & 63
+            mn[:, j] = sc12[:, j + 4] & 63
+        for j in range(4, 8):
+            sc[:, j] = (sc12[:, j + 4] & 0x0F) | ((sc12[:, j - 4] >> 6) << 4)
+            mn[:, j] = (sc12[:, j + 4] >> 4) | ((sc12[:, j] >> 6) << 4)
+        q_arr = np.empty((n_sb, 8, 32), dtype=np.int32)
+        st_arr = np.empty((n_sb, 8, 32), dtype=np.float32)
+        off_arr = np.empty((n_sb, 8, 32), dtype=np.float32)
+        for c in range(4):
+            q_arr[:, 2 * c, :] = qs[:, c, :] & 0x0F
+            q_arr[:, 2 * c + 1, :] = qs[:, c, :] >> 4
+            st_arr[:, 2 * c, :] = d * sc[:, 2 * c : 2 * c + 1]
+            st_arr[:, 2 * c + 1, :] = d * sc[:, 2 * c + 1 : 2 * c + 2]
+            off_arr[:, 2 * c, :] = -dmin * mn[:, 2 * c : 2 * c + 1]
+            off_arr[:, 2 * c + 1, :] = -dmin * mn[:, 2 * c + 1 : 2 * c + 2]
+        q_min, q_max = 0, 15
+    elif qt == "Q2_K":
+        n_sb = len(raw_ggml) // 84
+        buf = np.frombuffer(raw_ggml, dtype=np.uint8).reshape(n_sb, 84).copy()
+        sc16 = buf[:, 0:16]
+        qs = buf[:, 16:80].reshape(n_sb, 2, 32)
+        d = buf[:, 80:82].copy().view(np.float16).astype(np.float32)
+        dmin = buf[:, 82:84].copy().view(np.float16).astype(np.float32)
+        sc = (sc16 & 0x0F).astype(np.float32)
+        mn = (sc16 >> 4).astype(np.float32)
+        q_arr = np.empty((n_sb, 2, 8, 16), dtype=np.int32)
+        st_arr = np.empty((n_sb, 2, 8, 16), dtype=np.float32)
+        off_arr = np.empty((n_sb, 2, 8, 16), dtype=np.float32)
+        for c in range(2):
+            for sh in range(4):
+                ib0, ib1 = c * 8 + 2 * sh, c * 8 + 2 * sh + 1
+                q_arr[:, c, 2 * sh, :] = (qs[:, c, 0:16] >> (2 * sh)) & 0x03
+                q_arr[:, c, 2 * sh + 1, :] = (qs[:, c, 16:32] >> (2 * sh)) & 0x03
+                st_arr[:, c, 2 * sh, :] = d * sc[:, ib0 : ib0 + 1]
+                st_arr[:, c, 2 * sh + 1, :] = d * sc[:, ib1 : ib1 + 1]
+                off_arr[:, c, 2 * sh, :] = -dmin * mn[:, ib0 : ib0 + 1]
+                off_arr[:, c, 2 * sh + 1, :] = -dmin * mn[:, ib1 : ib1 + 1]
+        q_min, q_max = 0, 3
+    elif qt == "IQ4_XS":
+        is_lut = True
+        n_sb = len(raw_ggml) // 136
+        buf = np.frombuffer(raw_ggml, dtype=np.uint8).reshape(n_sb, 136).copy()
+        d = buf[:, 0:2].copy().view(np.float16).astype(np.float32)
+        sh = buf[:, 2:4].copy().view(np.uint16).reshape(n_sb)
+        sl = buf[:, 4:8]
+        qs = buf[:, 8:136].reshape(n_sb, 8, 16)
+        q_arr = np.empty((n_sb, 8, 32), dtype=np.int32)
+        st_arr = np.empty((n_sb, 8, 32), dtype=np.float32)
+        for ib in range(8):
+            lo4 = (sl[:, ib // 2] & 0x0F) if (ib % 2 == 0) else (sl[:, ib // 2] >> 4)
+            hi2 = ((sh >> (2 * ib)) & 0x03).astype(np.uint8)
+            ls = ((lo4 | (hi2 << 4)).astype(np.int32) - 32)[:, None].astype(np.float32)
+            st_arr[:, ib, :] = d * ls
+            q_arr[:, ib, 0:16] = qs[:, ib, :] & 0x0F
+            q_arr[:, ib, 16:32] = qs[:, ib, :] >> 4
+        off_arr = None
+        lut_t = torch.tensor(KVALUES_IQ4NL, device=dev, dtype=torch.float32)
+        q_min, q_max = 0, 15
+    elif qt == "Q8_0":
+        n_blk = len(raw_ggml) // 34
+        buf = np.frombuffer(raw_ggml, dtype=np.uint8).reshape(n_blk, 34).copy()
+        d = buf[:, :2].copy().view(np.float16).astype(np.float32)
+        q_arr = buf[:, 2:].view(np.int8).astype(np.int32)
+        st_arr = np.broadcast_to(d, (n_blk, 32)).copy()
+        off_arr = np.zeros((n_blk, 32), dtype=np.float32)
+        q_min, q_max = -127, 127
+    else:
+        return raw_ggml, unpack_ggml_tensor(raw_ggml, (m, n), qt, device=str(dev)), 0
+
+    q_t = torch.from_numpy(q_arr.reshape(m, n)).to(device=dev, dtype=torch.long)
+    st_t = torch.from_numpy(st_arr.reshape(m, n)).to(device=dev, dtype=torch.float32)
+    if is_lut:
+        assert lut_t is not None
+        w_hat = st_t * lut_t[q_t]
+    else:
+        assert off_arr is not None
+        off_t = torch.from_numpy(off_arr.reshape(m, n)).to(device=dev, dtype=torch.float32)
+        w_hat = st_t * q_t.float() + off_t
+
+    # Exact Row-Parallel DCD Sweeps with O(1) incremental gradient tracking G = (W_hat - W_tgt) @ H
+    g_mat = (w_hat - w_tgt) @ h_mat  # (m, n)
+    total_flips = 0
+    for _ in range(max(1, sweeps)):
+        sweep_flips = 0
+        for j in range(n):
+            qj = q_t[:, j]
+            sj = st_t[:, j]
+            gj = g_mat[:, j]
+            hjj = h_diag[j]
+
+            qp = torch.clamp(qj + 1, max=q_max)
+            qm = torch.clamp(qj - 1, min=q_min)
+            if is_lut:
+                assert lut_t is not None
+                cur_v = lut_t[qj]
+                dp = sj * (lut_t[qp] - cur_v)
+                dm = sj * (lut_t[qm] - cur_v)
+            else:
+                dp = sj * (qp - qj).float()
+                dm = sj * (qm - qj).float()
+
+            dl_p = 2.0 * dp * gj + hjj * (dp * dp)
+            dl_m = 2.0 * dm * gj + hjj * (dm * dm)
+            # Invalidate moves that don't actually change q (boundary clamp)
+            dl_p = torch.where(qp != qj, dl_p, torch.zeros_like(dl_p))
+            dl_m = torch.where(qm != qj, dl_m, torch.zeros_like(dl_m))
+
+            take_p = (dl_p < -1e-10) & (dl_p <= dl_m)
+            take_m = (dl_m < -1e-10) & (dl_m < dl_p)
+            delta = torch.where(take_p, dp, torch.where(take_m, dm, torch.zeros_like(dp)))
+            moved = take_p | take_m
+            if moved.any():
+                n_mv = int(moved.sum().item())
+                sweep_flips += n_mv
+                q_t[:, j] = torch.where(take_p, qp, torch.where(take_m, qm, qj))
+                idx = torch.nonzero(moved, as_tuple=False).squeeze(1)
+                g_mat[idx] += delta[idx].unsqueeze(1) * h_mat[j].unsqueeze(0)
+        total_flips += sweep_flips
+        if sweep_flips == 0:
+            break
+
+    if total_flips == 0:
+        return raw_ggml, unpack_ggml_tensor(raw_ggml, (m, n), qt, device=str(dev)), 0
+
+    # Pack ONLY the updated discrete codes back into the exact native `ggml` byte buffer!
+    q_np = q_t.detach().cpu().numpy()
+    if qt in ("Q4_K", "Q4_K_M"):
+        q4 = q_np.astype(np.uint8).reshape(n_sb, 4, 2, 32)
+        buf[:, 16:144] = ((q4[:, :, 0, :] & 0x0F) | ((q4[:, :, 1, :] & 0x0F) << 4)).reshape(n_sb, 128)
+    elif qt == "Q2_K":
+        q2 = q_np.astype(np.uint8).reshape(n_sb, 2, 8, 16)
+        qs_64 = np.zeros((n_sb, 2, 32), dtype=np.uint8)
+        for sh in range(4):
+            qs_64[:, :, 0:16] |= (q2[:, :, 2 * sh, :] & 0x03) << (2 * sh)
+            qs_64[:, :, 16:32] |= (q2[:, :, 2 * sh + 1, :] & 0x03) << (2 * sh)
+        buf[:, 16:80] = qs_64.reshape(n_sb, 64)
+    elif qt == "IQ4_XS":
+        q4 = q_np.astype(np.uint8).reshape(n_sb, 8, 2, 16)
+        buf[:, 8:136] = ((q4[:, :, 0, :] & 0x0F) | ((q4[:, :, 1, :] & 0x0F) << 4)).reshape(n_sb, 128)
+    elif qt == "Q8_0":
+        buf[:, 2:] = np.clip(q_np, -127, 127).astype(np.int8).view(np.uint8).reshape(n_blk, 32)
+
+    raw_out = buf.tobytes()
+    return raw_out, unpack_ggml_tensor(raw_out, (m, n), qt, device=str(dev)), total_flips
+
+
 def quantize_obc_ggml(
     weight: Any,
     qtype: str,
     *,
     hessian: Optional[Any] = None,
     calib_x: Optional[Any] = None,
+    y_target: Optional[Any] = None,
     damp_ratio: float = 0.01,
+    dcd_sweeps: int = 2,
     distill_steps: int = 40,
     distill_lr: float = 0.05,
     device: Optional[str] = None,
 ) -> tuple[bytes, Any, dict[str, float]]:
-    """Quantize a 2D weight `(m, n)` directly into native `ggml` bytes via Sub-Block Cholesky OBC + Zero-Overhead Scale Distillation!
+    """Quantize a 2D weight `(m, n)` directly into native `ggml` bytes via:
+      1. Sub-Block Cholesky Inverse-Hessian OBC (`GPTQ/OBC`, step=32 for Q4_K/IQ4_XS/Q8_0, step=16 for Q2_K)
+      2. Exact Vectorized Discrete Coordinate Descent (`dcd_sweeps > 0`, 0 STE bias!)
+      3. Scale-Invariant Zero-Overhead Superblock Scale Self-Distillation (`distill_steps > 0`, ONLY FP16 `d`/`dmin`!)
 
-    - When `calib_x` `(T, n)` or full `hessian` `(n, n)` is given, runs damped Cholesky sub-block-wise
-      Optimal Brain Quantization (`GPTQ/OBC`, step=32 for Q4_K/IQ4_XS/Q8_0, step=16 for Q2_K),
-      propagating quantization error across ALL remaining columns (both inside and across 256-wide super-blocks!).
-    - Then runs Scale-Invariant Zero-Overhead Superblock Scale Self-Distillation (`distill_steps > 0`),
-      optimizing ONLY the FP16 `d` & `dmin` super-block headers inside standard `ggml` binary bytes!
+    Optional `y_target` (`(T, m)`) enables Coupled BRECQ Block Reconstruction (absorbing upstream error)!
     """
     import torch
 
@@ -384,11 +572,14 @@ def quantize_obc_ggml(
         elif ht.ndim == 1 and ht.shape[0] == n:
             h_mat = torch.diag(ht.clamp(min=1e-6))
 
-    # Measure greedy baseline MSE before OBC/distillation
+    y_ref: Optional[torch.Tensor] = None
+    if x_cal is not None:
+        y_ref = y_target.detach().to(device=dev, dtype=torch.float32).reshape(-1, m) if y_target is not None else (x_cal @ w_orig.T)
+
+    # Measure greedy baseline MSE before OBC/DCD/distillation
     raw_greedy = pack_fn(w_orig)
     w_greedy = unpack_fn(raw_greedy, (m, n), device=str(dev))
-    if x_cal is not None:
-        y_ref = x_cal @ w_orig.T
+    if x_cal is not None and y_ref is not None:
         mse_greedy = float(((y_ref - x_cal @ w_greedy.T) ** 2).mean().item())
     else:
         mse_greedy = float(((w_orig - w_greedy) ** 2).mean().item())
@@ -396,6 +587,7 @@ def quantize_obc_ggml(
     # Step 1: Sub-Block Cholesky Inverse-Hessian OBC Error Propagation directly into `ggml` sub-blocks!
     w_work = w_orig.clone()
     h_inv_upper: Optional[torch.Tensor] = None
+    h_reg: Optional[torch.Tensor] = None
     if h_mat is not None:
         diag_mean = float(torch.diag(h_mat).mean().item())
         damp = max(damp_ratio * diag_mean, 1e-5)
@@ -432,7 +624,7 @@ def quantize_obc_ggml(
     w_obc_w = unpack_fn(raw_obc_w, (m, n), device=str(dev))
 
     def _eval_mse(w_cand: torch.Tensor) -> float:
-        if x_cal is not None:
+        if x_cal is not None and y_ref is not None:
             return float(((y_ref - x_cal @ w_cand.T) ** 2).mean().item())
         return float(((w_orig - w_cand) ** 2).mean().item())
 
@@ -442,7 +634,23 @@ def quantize_obc_ggml(
         if cm < best_mse:
             best_raw, best_w, best_mse = cand_raw, cand_w, cm
 
-    # Step 2: Scale-Invariant Zero-Overhead Superblock Scale Self-Distillation (ONLY FP16 `d` / `dmin`!)
+    # Step 2: Exact Vectorized Discrete Coordinate Descent (DCD) inside native `ggml` discrete grid!
+    dcd_flips = 0
+    if dcd_sweeps > 0 and h_reg is not None:
+        raw_dcd, w_dcd, n_flips = dcd_refine_ggml_blocks(
+            best_raw,
+            w_orig,
+            h_reg,
+            qtype=qt,
+            sweeps=dcd_sweeps,
+            device=str(dev),
+        )
+        mse_dcd = _eval_mse(w_dcd)
+        if mse_dcd <= best_mse:
+            best_raw, best_w, best_mse = raw_dcd, w_dcd, mse_dcd
+            dcd_flips = n_flips
+
+    # Step 3: Scale-Invariant Zero-Overhead Superblock Scale Self-Distillation (ONLY FP16 `d` / `dmin`!)
     raw_final = best_raw
     w_final = best_w
     if distill_steps > 0 and x_cal is not None:
@@ -451,15 +659,16 @@ def quantize_obc_ggml(
             w_orig,
             x_cal,
             qtype=qt,
+            y_target=y_ref,
             steps=distill_steps,
             lr=distill_lr,
             device=str(dev),
         )
-        mse_dist = float(((y_ref - x_cal @ w_dist.T) ** 2).mean().item())
+        mse_dist = _eval_mse(w_dist)
         if mse_dist <= best_mse:
-            raw_final, w_final = raw_dist, w_dist
+            raw_final, w_final, best_mse = raw_dist, w_dist, mse_dist
 
-    if x_cal is not None:
+    if x_cal is not None and y_ref is not None:
         mse_final = float(((y_ref - x_cal @ w_final.T) ** 2).mean().item())
         sig_p = float((y_ref**2).mean().item())
     else:
@@ -482,6 +691,7 @@ def quantize_obc_ggml(
         "sqnr_greedy_db": round(sqnr_greedy, 2),
         "sqnr_ultron_gguf_db": round(sqnr_final, 2),
         "sqnr_gain_db": round(sqnr_final - sqnr_greedy, 2),
+        "dcd_flips": int(dcd_flips),
         "bytes": len(raw_final),
     }
     return raw_final, w_final, metrics
@@ -497,6 +707,7 @@ def distill_ggml_scales_zero_overhead(
     calib_x: Any,
     *,
     qtype: str,
+    y_target: Optional[Any] = None,
     steps: int = 40,
     lr: float = 0.03,
     device: str = "cpu",
@@ -512,7 +723,11 @@ def distill_ggml_scales_zero_overhead(
     dev = torch.device(device)
     m, n = int(w_teacher.shape[0]), int(w_teacher.shape[1])
     x = calib_x.detach().to(device=dev, dtype=torch.float32).reshape(-1, n)
-    y_ref = x @ w_teacher.detach().to(device=dev, dtype=torch.float32).T
+    y_ref = (
+        y_target.detach().to(device=dev, dtype=torch.float32).reshape(-1, m)
+        if y_target is not None
+        else (x @ w_teacher.detach().to(device=dev, dtype=torch.float32).T)
+    )
 
     if qt in ("Q4_K", "Q4_K_M"):
         n_sb = len(raw_ggml) // 144

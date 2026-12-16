@@ -180,6 +180,12 @@ Open `notebooks/serve_ultronforge_colab.ipynb` in Google Colab (GPU runtime), pa
                     f"- **KL-Knapsack Mixed-Precision Plan:** `{ks_r.get('effective_bpw')} bpw` "
                     f"(base `{ks_r.get('dominant_base_quant')}`, `{ks_r.get('distortion_reduction_vs_uniform')}x` lower distortion than uniform quant)"
                 )
+            br_r = actual_artifact.get("brecq_refiner") or {}
+            if br_r.get("patched_tensors", 0) > 0:
+                bullets.append(
+                    f"- **Coupled BRECQ + Exact DCD + Scale Self-Distillation Refiner:** `{br_r['patched_tensors']}` tensors patched in-place "
+                    f"(`{br_r.get('total_dcd_flips', 0)}` DCD bit-flips, `{br_r.get('mean_mse_reduction_ratio')}x` lower MSE / `+{br_r.get('mean_sqnr_gain_db')} dB`, **0 extra bytes**)"
+                )
             if bullets:
                 v2_notes = "\n### ULTRON-GGUF v2 Optimization Telemetry\n\n" + "\n".join(bullets) + "\n"
         usage_block = f"""{v2_notes}## Download & Usage (100% Native Ollama / LM Studio / `llama.cpp`)

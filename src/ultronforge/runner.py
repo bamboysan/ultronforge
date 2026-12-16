@@ -580,9 +580,11 @@ def run_compression_pipeline(
             out_stage_meta = state.get_stage_meta(gguf_out_stage)
             rotation_report: Optional[dict[str, Any]] = None
             knapsack_summary: Optional[dict[str, Any]] = None
+            brecq_report: Optional[dict[str, Any]] = None
             if state.is_stage_done(gguf_out_stage) and verify_gguf_file(out_gguf, expected_size=out_stage_meta.get("size_bytes")):
                 rotation_report = out_stage_meta.get("rotation_report")
                 knapsack_summary = out_stage_meta.get("knapsack_plan")
+                brecq_report = out_stage_meta.get("brecq_refiner")
                 print(
                     f"[GGUF Resume] Reusing ALREADY VERIFIED final output -> {out_gguf.name} "
                     f"({out_gguf.stat().st_size/(1024**3):.2f} GB, jumping straight to Publish!)",
@@ -788,6 +790,34 @@ def run_compression_pipeline(
                     if not verify_gguf_file(tmp_out, min_bytes=1024):
                         raise IOError(f"Quantized GGUF failed verification: {tmp_out}")
                     os.replace(str(tmp_out), str(out_gguf))
+
+                    # --- HYPERION-GGUF Fase 2: Coupled BRECQ + Cholesky OBC + Exact DCD + Zero-Overhead Scale Self-Distillation In-Place Refiner ---
+                    if qcfg.enable_obc_scale_distill:
+                        try:
+                            from ultronforge.compress.gguf_brecq import refine_gguf_inplace_from_checkpoint
+
+                            print(
+                                f"[HYPERION-GGUF Fase 2] Refining {out_gguf.name} in-place "
+                                f"(Coupled BRECQ + Sub-Block Cholesky OBC + Exact DCD sweeps={qcfg.dcd_sweeps} + Zero-Overhead Scale Distill)...",
+                                flush=True,
+                            )
+                            brecq_report = refine_gguf_inplace_from_checkpoint(
+                                out_gguf,
+                                gguf_src_dir,
+                                dcd_sweeps=int(qcfg.dcd_sweeps),
+                                device=device,
+                            )
+                            print(
+                                f"[HYPERION-GGUF Fase 2] In-Place Patch Complete -> "
+                                f"{brecq_report['patched_tensors']} tensors refined "
+                                f"({brecq_report['total_dcd_flips']} DCD flips, "
+                                f"{brecq_report['mean_mse_reduction_ratio']}x lower MSE / +{brecq_report['mean_sqnr_gain_db']} dB, "
+                                "0 extra bytes, 0% Ollama overhead)!",
+                                flush=True,
+                            )
+                        except Exception as _ref_err:
+                            print(f"[HYPERION-GGUF Fase 2] In-place refiner bypassed cleanly ({_ref_err}); keeping verified GGUF.", flush=True)
+
                     state.mark_stage_done(
                         gguf_out_stage,
                         str(out_gguf),
@@ -795,6 +825,7 @@ def run_compression_pipeline(
                             "size_bytes": out_gguf.stat().st_size,
                             "rotation_report": rotation_report,
                             "knapsack_plan": knapsack_summary,
+                            "brecq_refiner": brecq_report,
                         },
                     )
 
@@ -822,6 +853,7 @@ def run_compression_pipeline(
                 "compression_ratio": ratio,
                 "rotation_report": rotation_report,
                 "knapsack_plan": knapsack_summary,
+                "brecq_refiner": brecq_report,
             }
 
     # Write clean 1-Output HF Model Card & Manifest with ACTUAL measured size

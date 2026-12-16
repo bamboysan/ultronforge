@@ -1404,9 +1404,67 @@ def run_gguf_v2_benchmark(
         _eval_quant_state(bf16_state, total_lin_elems * 2, "BF16 (Reference)"),
     ]
 
-    # Compare Stock Greedy vs ULTRON-GGUF v2 (Rotated + OBC + Zero-Overhead Scale Distill) at IDENTICAL byte sizes!
+    from ultronforge.compress.gguf_brecq import (
+        quantize_coupled_attention_ggml,
+        quantize_coupled_swiglu_ggml,
+    )
+
+    def _quantize_state_coupled_brecq(qtype_by_key: dict[str, str]) -> tuple[dict[str, Any], int, int]:
+        out_st = dict(rot_state)
+        tot_b = 0
+        tot_flips = 0
+        bsz_c, seq_c = int(tokens_cal.shape[0]), int(tokens_cal.shape[1])
+        for li in range(num_layers):
+            p = f"model.layers.{li}"
+            kq, kk, kv, ko = (
+                f"{p}.self_attn.q_proj.weight",
+                f"{p}.self_attn.k_proj.weight",
+                f"{p}.self_attn.v_proj.weight",
+                f"{p}.self_attn.o_proj.weight",
+            )
+            x_a3 = rot_calib_x[kq].reshape(bsz_c, seq_c, hidden)
+            raw_a, rec_a, rep_a = quantize_coupled_attention_ggml(
+                rot_state[kq],
+                rot_state[kk],
+                rot_state[kv],
+                rot_state[ko],
+                x_a3,
+                num_heads=4,
+                num_kv_heads=4,
+                qt_q=qtype_by_key[kq],
+                qt_k=qtype_by_key[kk],
+                qt_v=qtype_by_key[kv],
+                qt_o=qtype_by_key[ko],
+                dcd_sweeps=2,
+                distill_steps=35,
+                device=str(dev),
+            )
+            for key_f, key_s in ((kq, "q"), (kk, "k"), (kv, "v"), (ko, "o")):
+                out_st[key_f] = rec_a[key_s]
+                tot_b += len(raw_a[key_s])
+            tot_flips += int(rep_a.get("dcd_flips", 0))
+
+            kg, ku, kd = f"{p}.mlp.gate_proj.weight", f"{p}.mlp.up_proj.weight", f"{p}.mlp.down_proj.weight"
+            raw_m, rec_m, rep_m = quantize_coupled_swiglu_ggml(
+                rot_state[kg],
+                rot_state[ku],
+                rot_state[kd],
+                rot_calib_x[kg],
+                qt_gate=qtype_by_key[kg],
+                qt_up=qtype_by_key[ku],
+                qt_down=qtype_by_key[kd],
+                dcd_sweeps=2,
+                distill_steps=35,
+                device=str(dev),
+            )
+            for key_f, key_s in ((kg, "gate"), (ku, "up"), (kd, "down")):
+                out_st[key_f] = rec_m[key_s]
+                tot_b += len(raw_m[key_s])
+            tot_flips += int(rep_m.get("dcd_flips", 0))
+        return out_st, tot_b, tot_flips
+
+    # Compare Stock Greedy vs ULTRON-GGUF v2 (AGD + Coupled BRECQ + OBC + Exact DCD + Scale Distill) at IDENTICAL bytes!
     for qtype in ("Q2_K", "IQ4_XS", "Q4_K"):
-        # 1. Stock Greedy llama.cpp (no rotation, greedy block packing)
         stock_st = dict(bf16_state)
         stock_bytes = 0
         for k in linear_keys:
@@ -1415,23 +1473,10 @@ def run_gguf_v2_benchmark(
             stock_st[k] = unpack_ggml_tensor(raw, tuple(bf16_state[k].shape), qtype, device=str(dev))
         rows.append(_eval_quant_state(stock_st, stock_bytes, f"Stock {qtype} (Greedy)"))
 
-        # 2. ULTRON-GGUF v2 (Rotated + Cholesky OBC + Zero-Overhead Scale Distillation -> IDENTICAL BYTES!)
-        v2_st = dict(rot_state)
-        v2_bytes = 0
-        for k in linear_keys:
-            x_c = rot_calib_x[k]
-            raw, w_rec, _ = quantize_obc_ggml(
-                rot_state[k],
-                qtype,
-                calib_x=x_c,
-                distill_steps=35,
-                device=str(dev),
-            )
-            v2_bytes += len(raw)
-            v2_st[k] = w_rec
-        rows.append(_eval_quant_state(v2_st, v2_bytes, f"ULTRON-GGUF v2 ({qtype})"))
+        v2_st, v2_bytes, v2_flips = _quantize_state_coupled_brecq({k: qtype for k in linear_keys})
+        rows.append(_eval_quant_state(v2_st, v2_bytes, f"ULTRON-GGUF v2 ({qtype})", extra={"dcd_flips": v2_flips}))
 
-    # 3. ULTRON-GGUF v2 Dynamic KL-Knapsack at ~3.05 bpw (mixes Q2_K / IQ4_XS / Q4_K / Q8_0 automatically!)
+    # 3. ULTRON-GGUF v2 Dynamic KL-Knapsack at ~3.25 bpw (mixes Q2_K / IQ4_XS / Q4_K / Q8_0 automatically!)
     ks_items: list[TensorSensitivityItem] = []
     for k in linear_keys:
         w = rot_state[k].float()
@@ -1459,26 +1504,13 @@ def run_gguf_v2_benchmark(
         target_bpw=3.25,
         allowed_types=("Q2_K", "IQ4_XS", "Q4_K", "Q8_0"),
     )
-    dyn_st = dict(rot_state)
-    dyn_bytes = 0
-    for k in linear_keys:
-        qt = ks_plan.assignments[k]
-        x_c = rot_calib_x[k]
-        raw, w_rec, _ = quantize_obc_ggml(
-            rot_state[k],
-            qt,
-            calib_x=x_c,
-            distill_steps=35,
-            device=str(dev),
-        )
-        dyn_bytes += len(raw)
-        dyn_st[k] = w_rec
+    dyn_st, dyn_bytes, dyn_flips = _quantize_state_coupled_brecq(ks_plan.assignments)
     rows.append(
         _eval_quant_state(
             dyn_st,
             dyn_bytes,
             "ULTRON-GGUF v2 (Dynamic Knapsack)",
-            extra={"tier_histogram": ks_plan.tier_histogram},
+            extra={"tier_histogram": ks_plan.tier_histogram, "dcd_flips": dyn_flips},
         )
     )
 

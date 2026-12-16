@@ -197,7 +197,13 @@ class QuantizationConfig(BaseModel):
     )
     enable_obc_scale_distill: bool = Field(
         True,
-        description="Enable Direct-GGML Cholesky Inverse-Hessian OBC & Zero-Overhead Superblock Scale Self-Distillation.",
+        description="Enable post-quantize Coupled BRECQ + Direct-GGML Cholesky OBC + Exact DCD + Zero-Overhead Scale Self-Distillation in-place GGUF v3 refiner.",
+    )
+    dcd_sweeps: int = Field(
+        2,
+        ge=0,
+        le=6,
+        description="Number of vectorized Exact Discrete Coordinate Descent sweeps inside native ggml blocks.",
     )
 
     @model_validator(mode="after")

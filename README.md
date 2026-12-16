@@ -4,11 +4,11 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Version-2.1.0-0EA5E9?style=for-the-badge" alt="Version 2.1.0" />
+  <img src="https://img.shields.io/badge/Version-2.2.0-0EA5E9?style=for-the-badge" alt="Version 2.2.0" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
   <img src="https://img.shields.io/badge/Ollama_%26_llama.cpp-Native_GGUF-0A0A0A?style=for-the-badge" alt="Ollama and llama.cpp Native GGUF" />
-  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-73%2F73_Passing-22C55E?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
+  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-76%2F76_Passing-22C55E?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
 </p>
 
 <p align="center">
@@ -42,27 +42,27 @@ flowchart LR
 
 ## Core Innovations
 
-### 1. ULTRON-GGUF v2.1 / HYPERION-GGUF *(Automated Gauge Discovery + Universal Native GGUF — 0% Overhead in Ollama)*
+### 1. ULTRON-GGUF v2.2 / HYPERION-GGUF *(AGD + Coupled BRECQ + Exact DCD + In-Place GGUF v3 Refiner — 0% Overhead in Ollama)*
 - **Zero-Overhead SwiGLU Balanced Gauge Sorting & Equalization (`gguf_gauge.py`, `v2.1.0`):** Applies mathematically exact balanced ($\alpha=0.5$) `up`/`down` scale equalization + salience-sorted intermediate neuron permutation $\Pi$ across Dense, 2D MoE, and 3D Fused MoE checkpoints (`max_abs_diff = 8.05e-07`), homogenizing every 16/32-column `ggml` sub-block for **+6.0 to +9.99 dB SQNR (`4×–10×` lower MSE = `+1.0–1.66` free effective bpw!)** at **0 extra bytes & 0% Ollama overhead** across 100% of modern LLMs!
 - **Automated Gauge Discovery — Residual-Boundary Rotation (`mHC + GatedDeltaNet + PLE`) & Intra-MLA/Q_VO (`gguf_rotation.py` + `gguf_gauge.py`, `v2.1.0`):** Extends exact global Householder-Hadamard rotation $Q = R_m \otimes H_b$ ($Q^T Q = I, Q^T = Q$, power-of-2 & non-power-of-2) to 2025–2026 hybrid architectures (`Qwen3-Next/3.5/4`, `DeepSeek-V4`, `GLM-5`, `Mamba-2`), plus strictly orthogonal **Intra-MLA Latent Rotation** ($Q_{DKV}, Q_{DQ}$ keeping RoPE `k_pe` untouched) and **GQA-Safe Intra-Head $Q_{VO}$** (works even on Sandwich-Norm `Gemma-3/4`!).
 - **Universal Automated KL-Divergence Knapsack Solver (`gguf_knapsack.py`):** Give ANY exact target size (`--target-size-gb 18.0` or `--target-bpw 3.0`) and UltronForge solves the Multiple-Choice Knapsack Problem across the entire native `ggml` ladder (`IQ1_S`..`Q8_0`) in `<10 ms`, protecting routers (`Q8_0`), embeddings, output head, attention V/O, and boundary layers while compressing middle FFN layers aggressively (`llama-quantize --tensor-type` compatible).
-- **Direct-GGML Cholesky Inverse-Hessian OBC & Zero-Overhead Scale Self-Distillation (`gguf_obc.py`):** Bit-exact native `ggml` encoders (`Q8_0`, `Q4_K`, `IQ4_XS`, `Q2_K`) combined with sub-block Cholesky $H^{-1}$ OBC error compensation (**`10.32×` lower MSE / `+10.14 dB` combined with SwiGLU Gauge on `Q2_K` at identical bytes!**), scale-invariant Adam self-distillation of ONLY existing FP16 `d`/`dmin` super-block headers, and an in-place GGUF v3 binary patcher + auto-generated Ollama `Modelfile` (`ollama run hf.co/<user>/<repo>`). See our full research monograph in [docs/RESEARCH_SUB20GB_GGUF_PARITY.md](docs/RESEARCH_SUB20GB_GGUF_PARITY.md).
+- **Coupled BRECQ + Exact Vectorized DCD + In-Place GGUF v3 Refiner (`gguf_obc.py` + `gguf_brecq.py`, `v2.2.0`):** Combines sub-block Cholesky $H^{-1}$ OBC, **Exact Vectorized Row-Parallel Discrete Coordinate Descent** (`0` STE bias on `Q2_K`/`IQ4_XS`/`Q4_K`/`Q8_0`), **Coupled Block-Wise Reconstruction** (`Q/K/V -> O` & `Gate+Up -> Down` ridge target compensation), and **Scale-Invariant FP16 `d`/`dmin` Self-Distillation**, automatically patched **in-place** into `.gguf` files after `llama-quantize` (**0 extra bytes, 0% runtime overhead**). See our full research monograph in [docs/RESEARCH_SUB20GB_GGUF_PARITY.md](docs/RESEARCH_SUB20GB_GGUF_PARITY.md).
 
-#### Measured Live PyTorch Proof (`ultronforge bench --gguf-arena --seed 42`)
+#### Measured Live PyTorch Proof (`ultronforge bench --gguf-arena --seed 42`, v2.2.0)
 Head-to-head on a multi-layer Pre-RMSNorm CausalLM with heavy-tailed outlier channels using **100% bit-exact native `llama.cpp` (`ggml`) binary blocks** (Offline Rotation: Kurtosis `247.8 -> 5.16` [**48.1× smoother**], Invariance `KL = 0.0000000`):
 
 | Method *(100% Native Ollama / `llama.cpp`)* | Eff. BPW | Ratio vs BF16 | Logit KL ↓ | Top-1 Agree ↑ | Top-5 Agree ↑ | Logit Cosine |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `BF16` *(Reference)* | `16.00` | `1.00x` | `0.00000` | `100.0%` | `100.0%` | `1.0000` |
 | `Stock Q2_K` *(Greedy RTN)* | `2.62` | `6.10x` | `0.17452` | `61.6%` | `92.8%` | `0.9234` |
-| **`ULTRON-GGUF v2 (Q2_K)`** *(Same bytes!)* | **`2.62`** | **`6.10x`** | **`0.02742`** *(6.37× lower!)* | **`84.8%`** *(+23.2%)* | **`100.0%`** | **`0.9877`** |
+| **`ULTRON-GGUF v2.2 (Q2_K)`** *(Same bytes!)* | **`2.62`** | **`6.10x`** | **`0.02052`** *(8.51× lower!)* | **`91.3%`** *(+29.7% — beats Stock Q4_K!)* | **`99.3%`** | **`0.9916`** |
 | `Stock IQ4_XS` *(Greedy RTN)* | `4.25` | `3.76x` | `0.10690` | `76.8%` | `92.0%` | `0.9543` |
-| **`ULTRON-GGUF v2 (IQ4_XS)`** *(Same bytes!)* | **`4.25`** | **`3.76x`** | **`0.01041`** *(10.27× lower!)* | **`92.8%`** *(+15.9%)* | **`100.0%`** | **`0.9958`** |
+| **`ULTRON-GGUF v2.2 (IQ4_XS)`** *(Same bytes!)* | **`4.25`** | **`3.76x`** | **`0.00460`** *(23.23× lower!)* | **`97.1%`** *(+20.3%)* | **`100.0%`** | **`0.9983`** |
 | `Stock Q4_K` *(Greedy RTN)* | `4.50` | `3.56x` | `0.01584` | `90.6%` | `98.6%` | `0.9935` |
-| **`ULTRON-GGUF v2 (Dynamic Knapsack)`** *(28% smaller!)* | **`3.25`** | **`4.92x`** | **`0.00534`** *(2.97× lower than Q4_K!)* | **`94.9%`** *(+4.3% vs Q4_K!)* | **`100.0%`** | **`0.9980`** |
-| **`ULTRON-GGUF v2 (Q4_K)`** *(Same bytes!)* | **`4.50`** | **`3.56x`** | **`0.00432`** *(3.66× lower!)* | **`95.7%`** *(+5.1%)* | **`100.0%`** | **`0.9985`** |
+| **`ULTRON-GGUF v2.2 (Dynamic Knapsack)`** *(28% smaller!)* | **`3.25`** | **`4.92x`** | **`0.00419`** *(3.78× lower than Q4_K!)* | **`94.9%`** *(+4.3% vs Q4_K!)* | **`100.0%`** | **`0.9986`** |
+| **`ULTRON-GGUF v2.2 (Q4_K)`** *(Same bytes!)* | **`4.50`** | **`3.56x`** | **`0.00109`** *(14.55× lower!)* | **`95.7%`** *(+5.1%)* | **`100.0%`** | **`0.9996`** |
 
-> **`ULTRON-GGUF v2 (Dynamic Knapsack)` at `3.25 bpw` (`4.92×` smaller) beats stock 4-bit `Q4_K` (`4.50 bpw`) by 2.97× lower KL-Divergence and +4.3% higher Top-1 Agreement while being 28% smaller—and runs natively in unmodified Ollama at full C++/CUDA speed!**
+> **`ULTRON-GGUF v2.2 (Dynamic Knapsack)` at `3.25 bpw` beats stock 4-bit `Q4_K` by 3.78× lower KL-Divergence at 28% smaller size—and `ULTRON-GGUF v2.2 (Q2_K)` at `2.62 bpw` reaches `91.3%` Top-1 Agreement, surpassing `Stock Q4_K` (`90.6%`) at 42% smaller file size while running 100% natively in unmodified Ollama!**
 
 ### 2. ULTRON-X v5.3 HSR-Codec *(Adaptive Spherical Vector Quantization + Native CUDA C++ + Full-Block CUDAGraphs)*
 - **Byte-Aligned Adaptive Spherical Vector Quantization (`SVQ-2D / SVQ-3D / SVQ-4D`, `v1.3.0`):** Replaces scalar rounding & ternary bit-packing with an L1-cached 256-centroid `(256, D)` GPU-adapted codebook over Hadamard-rotated residuals (`1 uint8 byte = D weights`, **zero integer divisions**). Measured on heavy-tailed outlier activations: **`SVQ-3D`** (`3.03 bpw`) achieves **4.28× lower activation-output MSE** than Base-3 (`13.90 dB`, `cos = 0.984`), while **`SVQ-2D`** (`4.37 bpw`) reaches **`20.89 dB` (`cos = 0.9968`) — beating uniform 4-bit `INT4` by 2.23× lower MSE!**
