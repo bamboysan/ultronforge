@@ -27,6 +27,7 @@ from ultronforge.compress.gguf_obc import (
     GGML_TYPE_IQ4_XS,
     GGML_TYPE_Q2_K,
     GGML_TYPE_Q4_K,
+    GGML_TYPE_Q6_K,
     GGML_TYPE_Q8_0,
     inspect_gguf_tensors,
     pack_ggml_tensor,
@@ -38,6 +39,7 @@ from ultronforge.core.storage import verify_gguf_file
 
 SUPPORTED_REFINER_ID_TO_NAME: dict[int, str] = {
     GGML_TYPE_Q8_0: "Q8_0",
+    GGML_TYPE_Q6_K: "Q6_K",
     GGML_TYPE_Q2_K: "Q2_K",
     GGML_TYPE_Q4_K: "Q4_K",
     GGML_TYPE_IQ4_XS: "IQ4_XS",
@@ -45,6 +47,7 @@ SUPPORTED_REFINER_ID_TO_NAME: dict[int, str] = {
 
 _BLOCK_SIZE_BY_NAME: dict[str, int] = {
     "Q8_0": 32,
+    "Q6_K": 256,
     "Q2_K": 256,
     "Q4_K": 256,
     "IQ4_XS": 256,
@@ -387,7 +390,7 @@ def refine_gguf_inplace_from_checkpoint(
     def _read_existing_gguf_tensor(gname: str, qt: str, shape_2d: tuple[int, int]) -> torch.Tensor:
         ent = entries[gname]
         blk_sz = _BLOCK_SIZE_BY_NAME[qt]
-        bpb = {"Q8_0": 34, "Q2_K": 84, "IQ4_XS": 136, "Q4_K": 144}[qt]
+        bpb = {"Q8_0": 34, "Q6_K": 210, "Q2_K": 84, "IQ4_XS": 136, "Q4_K": 144}[qt]
         n_bytes = (shape_2d[0] * shape_2d[1] // blk_sz) * bpb
         if n_bytes > spans[gname]:
             raise ValueError(f"Span mismatch for {gname}")

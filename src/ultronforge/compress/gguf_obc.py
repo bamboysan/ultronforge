@@ -26,18 +26,129 @@ GGML_TYPE_F32 = 0
 GGML_TYPE_F16 = 1
 GGML_TYPE_Q8_0 = 8
 GGML_TYPE_Q2_K = 10
+GGML_TYPE_Q3_K = 11
 GGML_TYPE_Q4_K = 12
+GGML_TYPE_Q5_K = 13
+GGML_TYPE_Q6_K = 14
+GGML_TYPE_IQ2_XXS = 16
+GGML_TYPE_IQ2_XS = 17
+GGML_TYPE_IQ3_XXS = 18
+GGML_TYPE_IQ1_S = 19
+GGML_TYPE_IQ4_NL = 20
+GGML_TYPE_IQ3_S = 21
+GGML_TYPE_IQ2_S = 22
 GGML_TYPE_IQ4_XS = 23
+GGML_TYPE_BF16 = 30
 
 GGML_NAME_TO_ID: dict[str, int] = {
     "F32": GGML_TYPE_F32,
     "F16": GGML_TYPE_F16,
+    "BF16": GGML_TYPE_BF16,
     "Q8_0": GGML_TYPE_Q8_0,
     "Q2_K": GGML_TYPE_Q2_K,
+    "Q3_K": GGML_TYPE_Q3_K,
     "Q4_K": GGML_TYPE_Q4_K,
     "Q4_K_M": GGML_TYPE_Q4_K,
+    "Q5_K": GGML_TYPE_Q5_K,
+    "Q6_K": GGML_TYPE_Q6_K,
+    "IQ2_XXS": GGML_TYPE_IQ2_XXS,
+    "IQ2_XS": GGML_TYPE_IQ2_XS,
+    "IQ3_XXS": GGML_TYPE_IQ3_XXS,
+    "IQ1_S": GGML_TYPE_IQ1_S,
+    "IQ4_NL": GGML_TYPE_IQ4_NL,
+    "IQ3_S": GGML_TYPE_IQ3_S,
+    "IQ2_S": GGML_TYPE_IQ2_S,
     "IQ4_XS": GGML_TYPE_IQ4_XS,
 }
+
+# Verified `llama.cpp` block geometry & raw IEEE-754 FP16 super-block scale header offsets:
+# ggml_type -> (block_elements_QK, block_bytes, fp16_scale_byte_offsets)
+# Every listed type is strictly 1-homogeneous in its FP16 scale header(s): scaling all listed FP16
+# headers by scalar `g` multiplies the entire dequantized tensor by exact `g` with ZERO DC bias!
+GGML_SCALE_HEADER_SPECS: dict[int, tuple[int, int, tuple[int, ...]]] = {
+    GGML_TYPE_Q8_0: (32, 34, (0,)),
+    GGML_TYPE_Q2_K: (256, 84, (80, 82)),
+    GGML_TYPE_Q3_K: (256, 110, (108,)),
+    GGML_TYPE_Q4_K: (256, 144, (0, 2)),
+    GGML_TYPE_Q5_K: (256, 176, (0, 2)),
+    GGML_TYPE_Q6_K: (256, 210, (208,)),
+    GGML_TYPE_IQ2_XXS: (256, 66, (0,)),
+    GGML_TYPE_IQ2_XS: (256, 74, (0,)),
+    GGML_TYPE_IQ3_XXS: (256, 98, (0,)),
+    GGML_TYPE_IQ1_S: (256, 50, (0,)),
+    GGML_TYPE_IQ4_NL: (32, 18, (0,)),
+    GGML_TYPE_IQ3_S: (256, 110, (0,)),
+    GGML_TYPE_IQ2_S: (256, 82, (0,)),
+    GGML_TYPE_IQ4_XS: (256, 136, (0,)),
+}
+
+GGML_ID_TO_NAME: dict[int, str] = {
+    GGML_TYPE_F32: "F32",
+    GGML_TYPE_F16: "F16",
+    GGML_TYPE_BF16: "BF16",
+    GGML_TYPE_Q8_0: "Q8_0",
+    GGML_TYPE_Q2_K: "Q2_K",
+    GGML_TYPE_Q3_K: "Q3_K",
+    GGML_TYPE_Q4_K: "Q4_K",
+    GGML_TYPE_Q5_K: "Q5_K",
+    GGML_TYPE_Q6_K: "Q6_K",
+    GGML_TYPE_IQ2_XXS: "IQ2_XXS",
+    GGML_TYPE_IQ2_XS: "IQ2_XS",
+    GGML_TYPE_IQ3_XXS: "IQ3_XXS",
+    GGML_TYPE_IQ1_S: "IQ1_S",
+    GGML_TYPE_IQ4_NL: "IQ4_NL",
+    GGML_TYPE_IQ3_S: "IQ3_S",
+    GGML_TYPE_IQ2_S: "IQ2_S",
+    GGML_TYPE_IQ4_XS: "IQ4_XS",
+}
+
+
+def ggml_tensor_byte_size(dims: tuple[int, ...], ggml_type: int) -> int:
+    """Exact deterministic binary payload size in bytes for any supported `ggml_type` & tensor dims."""
+    numel = 1
+    for d in dims:
+        numel *= int(d)
+    if ggml_type == GGML_TYPE_F32:
+        return numel * 4
+    if ggml_type in (GGML_TYPE_F16, GGML_TYPE_BF16):
+        return numel * 2
+    if ggml_type in GGML_SCALE_HEADER_SPECS:
+        qk, bpb, _ = GGML_SCALE_HEADER_SPECS[ggml_type]
+        if numel % qk != 0:
+            raise ValueError(f"Tensor numel={numel} not divisible by block size {qk} for ggml_type={ggml_type}")
+        return (numel // qk) * bpb
+    raise ValueError(f"Unsupported ggml_type={ggml_type} for deterministic byte size calculation")
+
+
+def scale_ggml_superblock_headers_inplace(raw_bytes: bytes, ggml_type: int, gain: float) -> bytes:
+    """Universal Zero-DC-Bias 1-homogeneous binary scale patcher across ALL native `ggml` types!
+
+    Multiplies ONLY the existing FP16 super-block scale header(s) (`d`, and `dmin` when present)
+    by scalar `gain` without touching a single discrete nibble or lattice index (0 extra bytes,
+    0% runtime overhead in unmodified Ollama / `llama.cpp`!). Also handles `F32`/`F16` tensors.
+    """
+    g = float(gain)
+    if abs(g - 1.0) <= 1e-7:
+        return raw_bytes
+    if ggml_type == GGML_TYPE_F32:
+        arr = np.frombuffer(raw_bytes, dtype=np.float32).copy()
+        arr *= np.float32(g)
+        return arr.tobytes()
+    if ggml_type == GGML_TYPE_F16:
+        arr = np.frombuffer(raw_bytes, dtype=np.float16).astype(np.float32) * g
+        return arr.astype(np.float16).tobytes()
+    if ggml_type not in GGML_SCALE_HEADER_SPECS:
+        raise ValueError(f"Universal scale header patcher does not support ggml_type={ggml_type}")
+    _, bpb, offsets = GGML_SCALE_HEADER_SPECS[ggml_type]
+    if len(raw_bytes) % bpb != 0:
+        raise ValueError(f"Byte length {len(raw_bytes)} not divisible by block size {bpb} for ggml_type={ggml_type}")
+    n_sb = len(raw_bytes) // bpb
+    buf = np.frombuffer(raw_bytes, dtype=np.uint8).reshape(n_sb, bpb).copy()
+    for off in offsets:
+        vals = buf[:, off : off + 2].copy().view(np.float16).astype(np.float32)
+        vals *= g
+        buf[:, off : off + 2] = vals.astype(np.float16).view(np.uint8).reshape(n_sb, 2)
+    return buf.tobytes()
 
 # Exact non-linear IQ4_NL / IQ4_XS 16-entry lookup table from llama.cpp/ggml/src/ggml-quants.c
 KVALUES_IQ4NL = np.array(
@@ -283,8 +394,107 @@ def unpack_q2_k_blocks(raw: bytes, shape: tuple[int, ...], *, device: str = "cpu
     return torch.from_numpy(out.reshape(shape)).to(device)
 
 
+def pack_f32_blocks(w: Any) -> bytes:
+    """Pack float tensor directly into exact little-endian `GGML_TYPE_F32` bytes."""
+    return np.ascontiguousarray(w.detach().float().cpu().numpy(), dtype="<f4").tobytes()
+
+
+def unpack_f32_blocks(raw: bytes, shape: tuple[int, ...], *, device: str = "cpu") -> Any:
+    """Unpack `GGML_TYPE_F32` bytes into a PyTorch tensor."""
+    import torch
+
+    arr = np.frombuffer(raw, dtype="<f4").copy().reshape(shape)
+    return torch.from_numpy(arr).to(device)
+
+
+def pack_f16_blocks(w: Any) -> bytes:
+    """Pack float tensor directly into exact little-endian `GGML_TYPE_F16` bytes."""
+    return np.ascontiguousarray(w.detach().float().cpu().numpy(), dtype="<f2").tobytes()
+
+
+def unpack_f16_blocks(raw: bytes, shape: tuple[int, ...], *, device: str = "cpu") -> Any:
+    """Unpack `GGML_TYPE_F16` bytes into a PyTorch float32 tensor."""
+    import torch
+
+    arr = np.frombuffer(raw, dtype="<f2").astype(np.float32).reshape(shape)
+    return torch.from_numpy(arr).to(device)
+
+
+def pack_q6_k_blocks(w: Any) -> bytes:
+    """Pack tensor (numel divisible by 256) into exact `GGML_TYPE_Q6_K` binary bytes (210B / 256 weights = 6.5625 bpw)."""
+    import torch
+
+    arr = w.detach().float().cpu().reshape(-1, 16, 16)  # (n_sb, 16 sub-blocks of 16)
+    n_sb = arr.shape[0]
+    sub_amax = arr.abs().amax(dim=2).clamp(min=1e-12)
+    sub_sc = sub_amax / 31.5  # signed 6-bit range [-32, 31]
+
+    d_fp16 = (sub_sc.amax(dim=1) / 127.0).clamp(min=1e-12).to(torch.float16)
+    d_f32 = d_fp16.float().clamp(min=1e-12)
+
+    sc_i8 = torch.clamp(torch.round(sub_sc / d_f32.unsqueeze(1)), -127, 127).to(torch.int32)
+    sc_i8 = torch.where((sc_i8 == 0) & (sub_amax > 1e-8), torch.ones_like(sc_i8), sc_i8).to(torch.int8)
+
+    eff_sc = (d_f32.unsqueeze(1) * sc_i8.float()).clamp(min=1e-12)
+    q6 = torch.clamp(torch.round(arr / eff_sc.unsqueeze(2)), -32, 31).to(torch.int32) + 32  # [0..63]
+    u6 = q6.numpy().astype(np.uint8).reshape(n_sb, 2, 8, 16)
+
+    ql = np.zeros((n_sb, 2, 64), dtype=np.uint8)
+    qh = np.zeros((n_sb, 2, 32), dtype=np.uint8)
+    for c in range(2):
+        q1 = u6[:, c, 0:2, :].reshape(n_sb, 32)
+        q2 = u6[:, c, 2:4, :].reshape(n_sb, 32)
+        q3 = u6[:, c, 4:6, :].reshape(n_sb, 32)
+        q4 = u6[:, c, 6:8, :].reshape(n_sb, 32)
+        ql[:, c, 0:32] = (q1 & 0x0F) | ((q3 & 0x0F) << 4)
+        ql[:, c, 32:64] = (q2 & 0x0F) | ((q4 & 0x0F) << 4)
+        qh[:, c, 0:32] = (
+            ((q1 >> 4) & 0x03)
+            | (((q2 >> 4) & 0x03) << 2)
+            | (((q3 >> 4) & 0x03) << 4)
+            | (((q4 >> 4) & 0x03) << 6)
+        )
+
+    sc_bytes = sc_i8.numpy().view(np.uint8).reshape(n_sb, 16)
+    d_bytes = d_fp16.numpy().view(np.uint8).reshape(n_sb, 2)
+    return np.concatenate([ql.reshape(n_sb, 128), qh.reshape(n_sb, 64), sc_bytes, d_bytes], axis=1).tobytes()
+
+
+def unpack_q6_k_blocks(raw: bytes, shape: tuple[int, ...], *, device: str = "cpu") -> Any:
+    """Bit-exact `GGML_TYPE_Q6_K` dequantizer matching `dequantize_row_q6_K` in `llama.cpp`."""
+    import torch
+
+    n_sb = len(raw) // 210
+    buf = np.frombuffer(raw, dtype=np.uint8).reshape(n_sb, 210)
+    ql = buf[:, 0:128].reshape(n_sb, 2, 64)
+    qh = buf[:, 128:192].reshape(n_sb, 2, 32)
+    sc = buf[:, 192:208].view(np.int8).astype(np.float32).reshape(n_sb, 2, 8)
+    d = buf[:, 208:210].copy().view(np.float16).astype(np.float32)  # (n_sb, 1)
+
+    out = np.empty((n_sb, 2, 128), dtype=np.float32)
+    for c in range(2):
+        q1 = ((ql[:, c, 0:32] & 0x0F) | (((qh[:, c, 0:32] >> 0) & 0x03) << 4)).astype(np.float32) - 32.0
+        q2 = ((ql[:, c, 32:64] & 0x0F) | (((qh[:, c, 0:32] >> 2) & 0x03) << 4)).astype(np.float32) - 32.0
+        q3 = ((ql[:, c, 0:32] >> 4) | (((qh[:, c, 0:32] >> 4) & 0x03) << 4)).astype(np.float32) - 32.0
+        q4 = ((ql[:, c, 32:64] >> 4) | (((qh[:, c, 0:32] >> 6) & 0x03) << 4)).astype(np.float32) - 32.0
+
+        s0 = np.repeat(sc[:, c, 0:2], 16, axis=1)
+        s2 = np.repeat(sc[:, c, 2:4], 16, axis=1)
+        s4 = np.repeat(sc[:, c, 4:6], 16, axis=1)
+        s6 = np.repeat(sc[:, c, 6:8], 16, axis=1)
+
+        out[:, c, 0:32] = d * s0 * q1
+        out[:, c, 32:64] = d * s2 * q2
+        out[:, c, 64:96] = d * s4 * q3
+        out[:, c, 96:128] = d * s6 * q4
+    return torch.from_numpy(out.reshape(shape)).to(device)
+
+
 _PACKERS = {
+    "F32": (pack_f32_blocks, unpack_f32_blocks, 1, 4),
+    "F16": (pack_f16_blocks, unpack_f16_blocks, 1, 2),
     "Q8_0": (pack_q8_0_blocks, unpack_q8_0_blocks, 32, 34),
+    "Q6_K": (pack_q6_k_blocks, unpack_q6_k_blocks, 256, 210),
     "Q4_K": (pack_q4_k_blocks, unpack_q4_k_blocks, 256, 144),
     "Q4_K_M": (pack_q4_k_blocks, unpack_q4_k_blocks, 256, 144),
     "IQ4_XS": (pack_iq4_xs_blocks, unpack_iq4_xs_blocks, 256, 136),
@@ -318,6 +528,10 @@ def _obc_subblock_quant(w_sub: Any, qt: str) -> Any:
         amax = w_sub.abs().amax(dim=1, keepdim=True).clamp(min=1e-12)
         sc = amax / 127.0
         return torch.clamp(torch.round(w_sub / sc), -127, 127) * sc
+    if qt == "Q6_K":
+        amax = w_sub.abs().amax(dim=1, keepdim=True).clamp(min=1e-12)
+        sc = amax / 31.5
+        return torch.clamp(torch.round(w_sub / sc), -32, 31) * sc
     if qt in ("Q4_K", "Q4_K_M"):
         smin = w_sub.amin(dim=1, keepdim=True).clamp(max=0.0)
         smax = w_sub.amax(dim=1, keepdim=True)
@@ -438,6 +652,26 @@ def dcd_refine_ggml_blocks(
         off_arr = None
         lut_t = torch.tensor(KVALUES_IQ4NL, device=dev, dtype=torch.float32)
         q_min, q_max = 0, 15
+    elif qt == "Q6_K":
+        n_sb = len(raw_ggml) // 210
+        buf = np.frombuffer(raw_ggml, dtype=np.uint8).reshape(n_sb, 210).copy()
+        ql = buf[:, 0:128].reshape(n_sb, 2, 64)
+        qh = buf[:, 128:192].reshape(n_sb, 2, 32)
+        sc = buf[:, 192:208].view(np.int8).astype(np.float32).reshape(n_sb, 2, 8)
+        d = buf[:, 208:210].copy().view(np.float16).astype(np.float32)
+        q_arr = np.empty((n_sb, 2, 128), dtype=np.int32)
+        st_arr = np.empty((n_sb, 2, 128), dtype=np.float32)
+        for c in range(2):
+            q_arr[:, c, 0:32] = ((ql[:, c, 0:32] & 0x0F) | (((qh[:, c, 0:32] >> 0) & 0x03) << 4)).astype(np.int32) - 32
+            q_arr[:, c, 32:64] = ((ql[:, c, 32:64] & 0x0F) | (((qh[:, c, 0:32] >> 2) & 0x03) << 4)).astype(np.int32) - 32
+            q_arr[:, c, 64:96] = ((ql[:, c, 0:32] >> 4) | (((qh[:, c, 0:32] >> 4) & 0x03) << 4)).astype(np.int32) - 32
+            q_arr[:, c, 96:128] = ((ql[:, c, 32:64] >> 4) | (((qh[:, c, 0:32] >> 6) & 0x03) << 4)).astype(np.int32) - 32
+            st_arr[:, c, 0:32] = d * np.repeat(sc[:, c, 0:2], 16, axis=1)
+            st_arr[:, c, 32:64] = d * np.repeat(sc[:, c, 2:4], 16, axis=1)
+            st_arr[:, c, 64:96] = d * np.repeat(sc[:, c, 4:6], 16, axis=1)
+            st_arr[:, c, 96:128] = d * np.repeat(sc[:, c, 6:8], 16, axis=1)
+        off_arr = np.zeros((n_sb, 2, 128), dtype=np.float32)
+        q_min, q_max = -32, 31
     elif qt == "Q8_0":
         n_blk = len(raw_ggml) // 34
         buf = np.frombuffer(raw_ggml, dtype=np.uint8).reshape(n_blk, 34).copy()
@@ -519,6 +753,25 @@ def dcd_refine_ggml_blocks(
     elif qt == "IQ4_XS":
         q4 = q_np.astype(np.uint8).reshape(n_sb, 8, 2, 16)
         buf[:, 8:136] = ((q4[:, :, 0, :] & 0x0F) | ((q4[:, :, 1, :] & 0x0F) << 4)).reshape(n_sb, 128)
+    elif qt == "Q6_K":
+        u6 = np.clip(q_np + 32, 0, 63).astype(np.uint8).reshape(n_sb, 2, 128)
+        ql_out = np.zeros((n_sb, 2, 64), dtype=np.uint8)
+        qh_out = np.zeros((n_sb, 2, 32), dtype=np.uint8)
+        for c in range(2):
+            q1 = u6[:, c, 0:32]
+            q2 = u6[:, c, 32:64]
+            q3 = u6[:, c, 64:96]
+            q4 = u6[:, c, 96:128]
+            ql_out[:, c, 0:32] = (q1 & 0x0F) | ((q3 & 0x0F) << 4)
+            ql_out[:, c, 32:64] = (q2 & 0x0F) | ((q4 & 0x0F) << 4)
+            qh_out[:, c, 0:32] = (
+                ((q1 >> 4) & 0x03)
+                | (((q2 >> 4) & 0x03) << 2)
+                | (((q3 >> 4) & 0x03) << 4)
+                | (((q4 >> 4) & 0x03) << 6)
+            )
+        buf[:, 0:128] = ql_out.reshape(n_sb, 128)
+        buf[:, 128:192] = qh_out.reshape(n_sb, 64)
     elif qt == "Q8_0":
         buf[:, 2:] = np.clip(q_np, -127, 127).astype(np.int8).view(np.uint8).reshape(n_blk, 32)
 
@@ -599,7 +852,7 @@ def quantize_obc_ggml(
         except Exception:
             h_inv_upper = None
 
-    obc_step = 16 if qt == "Q2_K" else 32
+    obc_step = 16 if qt in ("Q2_K", "Q6_K") else 32
     q_cols = torch.empty((m, n), dtype=torch.float32, device=dev)
     for s in range(0, n, obc_step):
         e = s + obc_step
@@ -848,6 +1101,39 @@ def distill_ggml_scales_zero_overhead(
         buf[:, 0:2] = (d0 * ad).detach().cpu().to(torch.float16).numpy().view(np.uint8).reshape(n_sb, 2)
         raw_out = buf.tobytes()
         return raw_out, unpack_iq4_xs_blocks(raw_out, (m, n), device=str(dev))
+
+    if qt == "Q6_K":
+        n_sb = len(raw_ggml) // 210
+        buf = np.frombuffer(raw_ggml, dtype=np.uint8).reshape(n_sb, 210).copy()
+        ql = buf[:, 0:128].reshape(n_sb, 2, 64)
+        qh = buf[:, 128:192].reshape(n_sb, 2, 32)
+        sc = buf[:, 192:208].view(np.int8).astype(np.float32).reshape(n_sb, 2, 8)
+        d_init = buf[:, 208:210].copy().view(np.float16).astype(np.float32).reshape(n_sb)
+        unit_w = np.empty((n_sb, 2, 128), dtype=np.float32)
+        for c in range(2):
+            q1 = ((ql[:, c, 0:32] & 0x0F) | (((qh[:, c, 0:32] >> 0) & 0x03) << 4)).astype(np.float32) - 32.0
+            q2 = ((ql[:, c, 32:64] & 0x0F) | (((qh[:, c, 0:32] >> 2) & 0x03) << 4)).astype(np.float32) - 32.0
+            q3 = ((ql[:, c, 0:32] >> 4) | (((qh[:, c, 0:32] >> 4) & 0x03) << 4)).astype(np.float32) - 32.0
+            q4 = ((ql[:, c, 32:64] >> 4) | (((qh[:, c, 0:32] >> 6) & 0x03) << 4)).astype(np.float32) - 32.0
+            unit_w[:, c, 0:32] = np.repeat(sc[:, c, 0:2], 16, axis=1) * q1
+            unit_w[:, c, 32:64] = np.repeat(sc[:, c, 2:4], 16, axis=1) * q2
+            unit_w[:, c, 64:96] = np.repeat(sc[:, c, 4:6], 16, axis=1) * q3
+            unit_w[:, c, 96:128] = np.repeat(sc[:, c, 6:8], 16, axis=1) * q4
+        unit_t = torch.from_numpy(unit_w.reshape(n_sb, 256)).to(dev)
+        d0 = torch.tensor(d_init, device=dev, dtype=torch.float32)
+        ad = torch.ones((n_sb,), device=dev, dtype=torch.float32, requires_grad=True)
+        opt = torch.optim.Adam([ad], lr=lr)
+        for _ in range(steps):
+            opt.zero_grad(set_to_none=True)
+            w_hat = ((d0 * ad).unsqueeze(1) * unit_t).reshape(m, n)
+            loss = ((y_ref - x @ w_hat.T) ** 2).mean()
+            loss.backward()
+            opt.step()
+            with torch.no_grad():
+                ad.clamp_(min=0.0, max=4.0)
+        buf[:, 208:210] = (d0 * ad).detach().cpu().to(torch.float16).numpy().view(np.uint8).reshape(n_sb, 2)
+        raw_out = buf.tobytes()
+        return raw_out, unpack_q6_k_blocks(raw_out, (m, n), device=str(dev))
 
     # Q8_0 (single scale d per 32-weight block)
     n_blk = len(raw_ggml) // 34

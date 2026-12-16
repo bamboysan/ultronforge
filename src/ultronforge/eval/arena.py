@@ -1275,27 +1275,32 @@ def run_gguf_v2_benchmark(
     seed: int = 42,
     device: Optional[str] = None,
     output_dir: Optional[str | Path] = None,
+    enable_jsd: bool = True,
 ) -> dict[str, Any]:
-    """Head-to-head real PyTorch CausalLM benchmark proving ULTRON-GGUF v2 vs Stock `llama.cpp` quantization.
+    """Head-to-head real PyTorch CausalLM benchmark proving HYPERION-GGUF v3.0 vs Stock `llama.cpp` quantization.
 
     Tests bit-exact native `ggml` binary formats (`Q2_K`, `IQ4_XS`, `Q4_K`, plus Dynamic KL-Knapsack)
     on a multi-layer Pre-RMSNorm Transformer with realistic heavy-tailed outlier channels—comparing
-    Stock Greedy `ggml` vs **ULTRON-GGUF v2** (Offline-Fusable Global Orthogonal Rotation + Cholesky
-    Inverse-Hessian OBC + Zero-Overhead Superblock Scale Self-Distillation) at IDENTICAL file bytes
-    and 0% runtime overhead in unmodified Ollama / LM Studio / `llama.cpp`!
+    Stock Greedy `ggml` vs **ULTRON-GGUF v2** (Fase 1 AGD + Fase 2 Coupled BRECQ + OBC + Exact DCD +
+    Scale Distill) vs **HYPERION-GGUF v3.0** (+ Fase 4 On-Policy `HYPERION-JSD-CG` Zero-DC TensorGain +
+    FP32 RMSNorm Distillation) at IDENTICAL file bytes and 0% runtime overhead in unmodified Ollama!
     """
     import torch
     from ultronforge.compress.gguf_gauge import (
         apply_intra_attention_rotation_state_dict,
         apply_swiglu_gauge_state_dict,
     )
+    from ultronforge.compress.gguf_jsd import distill_gguf_continuous_jsd
     from ultronforge.compress.gguf_knapsack import TensorSensitivityItem, hf_key_to_gguf_name, solve_knapsack_mixed_precision
     from ultronforge.compress.gguf_obc import (
+        GGML_NAME_TO_ID,
         pack_ggml_tensor,
         quantize_obc_ggml,
+        scale_ggml_superblock_headers_inplace,
         unpack_ggml_tensor,
     )
     from ultronforge.compress.gguf_rotation import fuse_orthogonal_rotation_state_dict
+    from ultronforge.eval.anti_lobotomy import score_logit_fidelity_gate
 
     t0 = time.perf_counter()
     dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
@@ -1388,12 +1393,14 @@ def run_gguf_v2_benchmark(
         with torch.no_grad():
             logits_c = _forward_prermsnorm_lm(q_state, tokens_eval, num_layers=num_layers)
         m = _compute_causal_metrics(logits_ref, logits_c, tokens_eval)
+        g1 = score_logit_fidelity_gate(m)
         eff_bpw = (payload_bytes * 8.0) / max(float(total_lin_elems), 1.0)
         row = {
             "method": label,
             "effective_bpw": round(eff_bpw, 3),
             "ratio_vs_bf16": round(16.0 / max(eff_bpw, 0.05), 2),
             "linear_bytes": int(payload_bytes),
+            "anti_lobotomy_tier": g1["tier"],
             **m,
         }
         if extra:
@@ -1409,8 +1416,9 @@ def run_gguf_v2_benchmark(
         quantize_coupled_swiglu_ggml,
     )
 
-    def _quantize_state_coupled_brecq(qtype_by_key: dict[str, str]) -> tuple[dict[str, Any], int, int]:
+    def _quantize_state_coupled_brecq(qtype_by_key: dict[str, str]) -> tuple[dict[str, Any], dict[str, bytes], int, int]:
         out_st = dict(rot_state)
+        raw_by_key: dict[str, bytes] = {}
         tot_b = 0
         tot_flips = 0
         bsz_c, seq_c = int(tokens_cal.shape[0]), int(tokens_cal.shape[1])
@@ -1441,6 +1449,7 @@ def run_gguf_v2_benchmark(
             )
             for key_f, key_s in ((kq, "q"), (kk, "k"), (kv, "v"), (ko, "o")):
                 out_st[key_f] = rec_a[key_s]
+                raw_by_key[key_f] = raw_a[key_s]
                 tot_b += len(raw_a[key_s])
             tot_flips += int(rep_a.get("dcd_flips", 0))
 
@@ -1459,11 +1468,39 @@ def run_gguf_v2_benchmark(
             )
             for key_f, key_s in ((kg, "gate"), (ku, "up"), (kd, "down")):
                 out_st[key_f] = rec_m[key_s]
+                raw_by_key[key_f] = raw_m[key_s]
                 tot_b += len(raw_m[key_s])
             tot_flips += int(rep_m.get("dcd_flips", 0))
-        return out_st, tot_b, tot_flips
+        return out_st, raw_by_key, tot_b, tot_flips
 
-    # Compare Stock Greedy vs ULTRON-GGUF v2 (AGD + Coupled BRECQ + OBC + Exact DCD + Scale Distill) at IDENTICAL bytes!
+    def _apply_fase4_jsd_pack(
+        base_st: dict[str, Any],
+        raw_by_key: dict[str, bytes],
+        qtype_by_key: dict[str, str],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        gains, norms, jrep = distill_gguf_continuous_jsd(
+            rot_state,
+            base_st,
+            raw_cfg,
+            linear_keys=linear_keys,
+            steps=35,
+            lr=4e-3,
+            num_train_seqs=10,
+            num_val_seqs=4,
+            seq_len=24,
+            seed=seed + 77,
+            device=str(dev),
+        )
+        fin_st = dict(base_st)
+        for k, gv in gains.items():
+            qt = qtype_by_key[k]
+            patched = scale_ggml_superblock_headers_inplace(raw_by_key[k], GGML_NAME_TO_ID[qt], gv)
+            fin_st[k] = unpack_ggml_tensor(patched, tuple(rot_state[k].shape), qt, device=str(dev))
+        for nk, nv in norms.items():
+            fin_st[nk] = nv.to(device=dev, dtype=torch.float32)
+        return fin_st, jrep
+
+    # Compare Stock Greedy vs ULTRON-GGUF v2 (Fase 1+2) vs HYPERION-GGUF v3.0 (+Fase 4 On-Policy JSD) at IDENTICAL bytes!
     for qtype in ("Q2_K", "IQ4_XS", "Q4_K"):
         stock_st = dict(bf16_state)
         stock_bytes = 0
@@ -1473,10 +1510,21 @@ def run_gguf_v2_benchmark(
             stock_st[k] = unpack_ggml_tensor(raw, tuple(bf16_state[k].shape), qtype, device=str(dev))
         rows.append(_eval_quant_state(stock_st, stock_bytes, f"Stock {qtype} (Greedy)"))
 
-        v2_st, v2_bytes, v2_flips = _quantize_state_coupled_brecq({k: qtype for k in linear_keys})
+        qmap = {k: qtype for k in linear_keys}
+        v2_st, v2_raw, v2_bytes, v2_flips = _quantize_state_coupled_brecq(qmap)
         rows.append(_eval_quant_state(v2_st, v2_bytes, f"ULTRON-GGUF v2 ({qtype})", extra={"dcd_flips": v2_flips}))
+        if enable_jsd and qtype == "Q2_K":
+            v3_st, jrep = _apply_fase4_jsd_pack(v2_st, v2_raw, qmap)
+            rows.append(
+                _eval_quant_state(
+                    v3_st,
+                    v2_bytes,
+                    f"HYPERION-GGUF v3.0 ({qtype}+JSD)",
+                    extra={"jsd_best_step": jrep["best_step"], "jsd_val_kl_ratio": jrep["val_kl_reduction_ratio"]},
+                )
+            )
 
-    # 3. ULTRON-GGUF v2 Dynamic KL-Knapsack at ~3.25 bpw (mixes Q2_K / IQ4_XS / Q4_K / Q8_0 automatically!)
+    # 3. ULTRON-GGUF v2 / HYPERION-GGUF v3.0 Dynamic KL-Knapsack at ~3.25 bpw (mixes Q2_K / IQ4_XS / Q4_K / Q8_0!)
     ks_items: list[TensorSensitivityItem] = []
     for k in linear_keys:
         w = rot_state[k].float()
@@ -1504,7 +1552,7 @@ def run_gguf_v2_benchmark(
         target_bpw=3.25,
         allowed_types=("Q2_K", "IQ4_XS", "Q4_K", "Q8_0"),
     )
-    dyn_st, dyn_bytes, dyn_flips = _quantize_state_coupled_brecq(ks_plan.assignments)
+    dyn_st, dyn_raw, dyn_bytes, dyn_flips = _quantize_state_coupled_brecq(ks_plan.assignments)
     rows.append(
         _eval_quant_state(
             dyn_st,
@@ -1513,6 +1561,20 @@ def run_gguf_v2_benchmark(
             extra={"tier_histogram": ks_plan.tier_histogram, "dcd_flips": dyn_flips},
         )
     )
+    if enable_jsd:
+        dyn_v3_st, dyn_jrep = _apply_fase4_jsd_pack(dyn_st, dyn_raw, ks_plan.assignments)
+        rows.append(
+            _eval_quant_state(
+                dyn_v3_st,
+                dyn_bytes,
+                "HYPERION-GGUF v3.0 (Dynamic+JSD)",
+                extra={
+                    "tier_histogram": ks_plan.tier_histogram,
+                    "jsd_best_step": dyn_jrep["best_step"],
+                    "jsd_val_kl_ratio": dyn_jrep["val_kl_reduction_ratio"],
+                },
+            )
+        )
 
     report = {
         "ultronforge_version": __version__,

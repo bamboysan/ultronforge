@@ -241,18 +241,66 @@ def bench(
     gguf_arena: bool = typer.Option(
         False,
         "--gguf-arena",
-        help="Run the ULTRON-GGUF v2 Head-to-Head Arena (Rotated + KL-Knapsack + OBC + Scale-Distill vs Stock GGUF).",
+        help="Run the HYPERION-GGUF v3.0 Head-to-Head Arena (AGD + Coupled BRECQ + OBC + DCD + On-Policy JSD vs Stock GGUF).",
+    ),
+    anti_lobotomy: bool = typer.Option(
+        False,
+        "--anti-lobotomy",
+        help="Run the 4-Layer Anti-Lobotomy Protocol (Logit KL/JSD + Math/Logic + Strict JSON/Coding + Long-Context Needle).",
+    ),
+    gguf_file: Optional[Path] = typer.Option(
+        None,
+        "--gguf-file",
+        help="Optional compiled .gguf v3 file for Gate 1 Anti-Lobotomy Logit Fidelity verification.",
+    ),
+    source_dir: Optional[Path] = typer.Option(
+        None,
+        "--source-dir",
+        help="Optional BF16 source safetensors directory matching --gguf-file.",
+    ),
+    api_url: Optional[str] = typer.Option(
+        None,
+        "--api-url",
+        help="Optional live OpenAI/Ollama base URL (e.g. http://127.0.0.1:11434/v1) for Gates 2-4.",
     ),
     seed: int = typer.Option(42, "--seed", help="Random seed for reproducible arena execution."),
     output: Path = typer.Option(Path("runs/bench_arena"), "-o", "--output", help="Output directory for JSON/MD/SVG benchmark artifacts."),
     max_new_tokens: int = typer.Option(96, "--max-new-tokens", help="Max generated tokens per GSM8K/reasoning item in live mode."),
     trust_remote_code: bool = typer.Option(False, "--trust-remote-code", help="Explicit opt-in for custom repo Python code."),
 ) -> None:
-    """Run UltronForge Public Benchmark Arena (ULTRON-X 3-Arch, ULTRON-GGUF v2, OR Live Model/API Benchmark)."""
+    """Run UltronForge Public Benchmark Arena (ULTRON-X 3-Arch, HYPERION-GGUF v3.0, Anti-Lobotomy, OR Live Model/API)."""
     from ultronforge.eval.arena import benchmark_live_model, run_gguf_v2_benchmark, run_three_architecture_arena
 
+    if anti_lobotomy:
+        from ultronforge.eval.anti_lobotomy import build_openai_generate_fn, run_anti_lobotomy_protocol
+
+        gen_fn = build_openai_generate_fn(api_url, model=model or "ultronforge") if api_url else None
+        if gen_fn is None and (gguf_file is None or source_dir is None):
+            console.print("[red]Provide --api-url <url> and/or both --gguf-file <path> and --source-dir <dir>.[/red]")
+            raise typer.Exit(code=1)
+        console.print("[bold cyan]Running HYPERION-GGUF 4-Layer Anti-Lobotomy Evaluation Protocol...[/bold cyan]")
+        rep_al = run_anti_lobotomy_protocol(
+            generate_fn=gen_fn,
+            gguf_path=gguf_file,
+            source_dir=source_dir,
+            output_dir=output,
+        )
+        tbl_al = Table(title=f"Anti-Lobotomy Verdict: {rep_al['verdict']} (Overall {rep_al['overall_score']}/100)")
+        tbl_al.add_column("Gate", style="cyan")
+        tbl_al.add_column("Score", justify="right", style="bold")
+        tbl_al.add_column("Status", justify="center")
+        for gname, gdata in rep_al["gates"].items():
+            tbl_al.add_row(
+                gname,
+                f"{gdata['score']:.2f}",
+                "[bold green]PASS[/bold green]" if gdata.get("passed") else "[bold red]FAIL[/bold red]",
+            )
+        console.print(tbl_al)
+        console.print(f"Saved report -> [cyan]{output / 'anti_lobotomy_report.json'}[/cyan]")
+        return
+
     if gguf_arena:
-        console.print(f"[bold cyan]Running ULTRON-GGUF v2 Head-to-Head Arena (seed={seed})...[/bold cyan]")
+        console.print(f"[bold cyan]Running HYPERION-GGUF v3.0 Head-to-Head Arena (seed={seed})...[/bold cyan]")
         rep = run_gguf_v2_benchmark(seed=seed, output_dir=output)
         rot_r = rep["rotation_report"]
         console.print(
@@ -260,21 +308,23 @@ def bench(
             f"{rot_r['mean_kurtosis_after']} ({rot_r['outlier_kurtosis_reduction']}x smoother) | "
             f"Exact Invariance KL={rep['rotation_invariance_kl']:.7f}"
         )
-        tbl = Table(title="ULTRON-GGUF v2 vs Stock llama.cpp (100% Native Ollama Binary Blocks, 0% Runtime Overhead)")
+        tbl = Table(title="HYPERION-GGUF v3.0 vs Stock llama.cpp (100% Native Ollama Binary Blocks, 0% Runtime Overhead)")
         tbl.add_column("Method", style="cyan", no_wrap=True)
         tbl.add_column("Eff. BPW", justify="right")
         tbl.add_column("Ratio", justify="right", style="magenta")
         tbl.add_column("PPL", justify="right")
         tbl.add_column("Logit KL ↓", justify="right", style="yellow")
         tbl.add_column("Top-1 ↑", justify="right", style="bold green")
+        tbl.add_column("Gate 1", justify="center")
         for r in rep["results"]:
             tbl.add_row(
-                f"[bold]{r['method']}[/bold]" if "ULTRON-GGUF" in r["method"] else r["method"],
+                f"[bold]{r['method']}[/bold]" if ("ULTRON-GGUF" in r["method"] or "HYPERION" in r["method"]) else r["method"],
                 f"{r['effective_bpw']:.2f}",
                 f"{r['ratio_vs_bf16']:.2f}x",
                 f"{r['ppl']:.3f}",
                 f"{r['kl_div']:.5f}",
                 f"{r['top1_agree_pct']:.1f}%",
+                str(r.get("anti_lobotomy_tier", "-")),
             )
         console.print(tbl)
         console.print(f"[bold green]Complete in {rep['elapsed_seconds']}s[/bold green] -> [cyan]{output / 'gguf_v2_arena_report.json'}[/cyan]")

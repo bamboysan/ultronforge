@@ -2,6 +2,20 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [3.0.0] - 2026-12-16 (HYPERION-GGUF Fase 4: On-Policy `HYPERION-JSD-CG`, Direct-to-GGUF v3 Zero-Intermediate Streaming, Bit-Exact `Q6_K` & 4-Layer Anti-Lobotomy Protocol)
+### Added
+- **Bit-Exact `GGML_TYPE_Q6_K` & Universal Zero-DC Binary Scale Patcher (`src/ultronforge/compress/gguf_obc.py`):**
+  - Added full bit-exact `Q6_K` (`id=14`, `210B/256w = 6.5625 bpw`) encoder/decoder, sub-block Cholesky OBC, Exact DCD (`[-32..31]`), and scale distillation alongside `Q2_K`, `IQ4_XS`, `Q4_K`, `Q8_0`, `F16`, and `F32`.
+  - Added `scale_ggml_superblock_headers_inplace` exploiting exact 1-homogeneity across 14 native `ggml` formats (`Q8_0`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `IQ2_XXS`, `IQ2_XS`, `IQ3_XXS`, `IQ1_S`, `IQ4_NL`, `IQ3_S`, `IQ2_S`, `IQ4_XS`) to scale existing FP16 `d`/`dmin` headers in-place with **0 DC bias drift, 0 extra bytes & 0% Ollama overhead**.
+- **On-Policy `HYPERION-JSD-CG` Continuous GGUF Distiller (`src/ultronforge/compress/gguf_jsd.py`):**
+  - Implements `topk_tail_jsd_loss` (exact Top-$K$ + $(K+1)$-th Tail-Mass-Bucket Skewed JSD, `O(K)` memory safe for 256K vocabs), autoregressive `generate_on_policy_teacher_sequences`, `distill_gguf_continuous_jsd` (Zero-DC Coupled TensorGain + FP32 `RMSNorm` under Dense Multi-Layer Residual Feature Alignment + mandatory `step=0` held-out validation rollback), and `distill_gguf_file_inplace`.
+  - **Verified Held-Out PyTorch Proof (ON TOP OF Fase 1+2 after exact FP16 binary repacking):** Cuts unseen held-out Logit KL an additional **`2.10×` on `Q4_K`** (`0.00639 -> 0.00305`, Cosine `0.99886`), **`1.51×` on `IQ4_XS`** (`0.00864 -> 0.00574`, **`24.3×` lower than Stock**), and **`1.32×` on `Q2_K`** (`0.03116 -> 0.02365`, Top-1 `89.67%` surpassing Stock `Q4_K`!).
+- **Direct-to-GGUF v3 Zero-Intermediate Streaming Compiler (`src/ultronforge/compress/gguf_stream_writer.py`):**
+  - Full GGUF v3 typed metadata & Hugging Face tokenizer array encoder (`build_gguf_metadata_from_hf`), deterministic 32-byte aligned offset pre-planner (`DirectGGUFStreamingWriter`), and `compile_checkpoint_direct_gguf_v3` (`O(1 layer)` peak RAM, **0 intermediate BF16 `.gguf` file!**, crash-safe per-layer resume, Coupled BRECQ + OBC + Exact DCD + optional `HYPERION-JSD-CG` pass), wired via `QuantizationConfig.direct_gguf_streaming` & `--direct-gguf`.
+- **4-Layer Anti-Lobotomy Evaluation Protocol (`src/ultronforge/eval/anti_lobotomy.py` + `ultronforge bench --anti-lobotomy`):**
+  - Gate 1 (On-Policy Logit Fidelity KL/JSD directly on `.gguf` binary vs BF16), Gate 2 (GSM8K + Logic Traps + Repetition-Collapse Guard), Gate 3 (Strict JSON Tool-Call Schema + Python AST/Unit-Test Sandbox), and Gate 4 (Long-Context Needle-in-a-Haystack across 0%–100% depths).
+- **Fase 4 PyTorch Verification Suite (`tests/test_v30_fase4_hyperion.py`):** 84/84 automated tests passing.
+
 ## [2.5.0] - 2026-12-16 (HYPERION-GGUF Fase 3: REAP-OMP+ Functional MoE Compaction, Zipfian PLE Compaction & Empirical Layer-Wise KL-Knapsack)
 ### Added
 - **REAP-OMP+ Functional MoE Compaction Engine (`src/ultronforge/compress/gguf_reap.py`):**

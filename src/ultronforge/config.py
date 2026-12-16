@@ -215,6 +215,20 @@ class QuantizationConfig(BaseModel):
         le=4.0,
         description="Minimum MoE BPW before Joint Rate-Distortion REAP-OMP+ compaction activates (0% pruning above this floor!).",
     )
+    enable_on_policy_jsd: bool = Field(
+        True,
+        description="Run Fase 4 HYPERION-JSD-CG (On-Policy Zero-DC Coupled TensorGain + FP32 RMSNorm JSD Distillation) in-place on compiled GGUF (0 extra bytes, 0% runtime overhead!).",
+    )
+    jsd_steps: int = Field(
+        40,
+        ge=0,
+        le=500,
+        description="Optimization steps for Fase 4 HYPERION-JSD-CG on-policy continuous GGUF distillation.",
+    )
+    direct_gguf_streaming: bool = Field(
+        False,
+        description="Compile Hugging Face safetensors DIRECTLY into final GGUF v3 layer-by-layer (ZERO intermediate BF16/Q8_0 GGUF file, crash-safe per-layer resume!).",
+    )
 
     @model_validator(mode="after")
     def enforce_single_output_target(self) -> "QuantizationConfig":

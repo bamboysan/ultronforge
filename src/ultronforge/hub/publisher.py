@@ -192,8 +192,20 @@ Open `notebooks/serve_ultronforge_colab.ipynb` in Google Colab (GPU runtime), pa
                     f"- **REAP-OMP+ Functional MoE Compaction:** `{rp_r.get('original_experts')}E -> {rp_r.get('kept_experts')}E` "
                     f"(`{rp_r.get('mean_mse_reduction_vs_standard_reap')}x` lower MSE vs Standard REAP, **100% native Ollama `expert_count`**)"
                 )
+            jsd_r = actual_artifact.get("jsd_distillation") or {}
+            if jsd_r.get("applied"):
+                bullets.append(
+                    f"- **On-Policy `HYPERION-JSD-CG` Continuous Distillation:** `{jsd_r.get('patched_tensors', 0)}` tensors patched in-place "
+                    f"(Val KL `{jsd_r.get('val_kl_before')} -> {jsd_r.get('val_kl_after')}` [`{jsd_r.get('val_kl_reduction_ratio')}x` lower], **0 extra bytes, 0% Ollama overhead**)"
+                )
+            dg_r = actual_artifact.get("direct_gguf") or {}
+            if dg_r.get("zero_intermediate"):
+                bullets.append(
+                    f"- **Direct-to-GGUF v3 Zero-Intermediate Streaming:** Compiled `{dg_r.get('num_tensors')}` tensors layer-by-layer "
+                    f"(`{dg_r.get('effective_bpw')} bpw`, **0 intermediate BF16 GGUF disk overhead**)"
+                )
             if bullets:
-                v2_notes = "\n### ULTRON-GGUF v2 Optimization Telemetry\n\n" + "\n".join(bullets) + "\n"
+                v2_notes = "\n### HYPERION-GGUF v3.0 Optimization Telemetry\n\n" + "\n".join(bullets) + "\n"
         usage_block = f"""{v2_notes}## Download & Usage (100% Native Ollama / LM Studio / `llama.cpp`)
 
 ### 1. Run Immediately in Ollama (1 Command, Zero Modding!)

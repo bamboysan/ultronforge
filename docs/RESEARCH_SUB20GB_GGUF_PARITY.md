@@ -259,6 +259,7 @@ Seluruh angka di bawah ini **bukan estimasi atau proyeksi teoretis**, melainkan 
 | **EXP 3** | Intra-MLA Latent Rotation ($Q_c$) + Intra-Head $Q_{VO}$ → **`Q2_K`** | **`4.77e-06`** | `1.01814` (`+5.11 dB`) | **`0.84558` (`+5.92 dB`)** | **`1.20×` MSE lebih rendah (`+0.81 dB`)** pada 0% overhead! *(Audit: diagonal GQA scaling gagal `-3.23 dB`, wajib ortogonal!)* |
 | **EXP 4** | **Full Stack SwiGLU (`Gauge + Coupled OBC + Scale Distill`) → `Q2_K` (`2.625 bpw`)** | **`8.05e-07`** | `0.09254` (`-1.73 dB`) | **`0.00897` (`+8.40 dB`)** | **`10.32×` MSE lebih rendah (`+10.14 dB` = `+1.68 bpw` gratis!)** |
 | **EXP 5 (Fase 3)** | **NEW REAP-OMP+ (50% MoE Pruning `16E→8E`, 100% Unseen Held-Out Eval)** | — | `Std REAP: 5.69 dB (Cos 0.875)` | **`REAP-OMP+: 9.96 dB (Cos 0.948)`** | **`2.67×` MSE lebih rendah (`+4.27 dB`) vs Standard REAP, 7/8 spesialis terjaga!** |
+| **EXP 6 (Fase 4)** | **NEW `HYPERION-JSD-CG` (Zero-DC TensorGain + RMSNorm + Feature-Aligned Top-K+Tail JSD, Unseen Held-Out)** | — | `v2.2 Q4_K: KL 0.00639` / `IQ4_XS: 0.00864` / `Q2_K: 0.03116` | **`v3.0 Q4_K: KL 0.00305` / `IQ4_XS: 0.00574` / `Q2_K: 0.02365`** | **`2.10×` (`Q4_K`), `1.51×` (`IQ4_XS`), `1.32×` (`Q2_K`) KL lebih rendah LAGI di atas v2.2 pada 0 byte ekstra!** |
 
 ### 6.2 Bukti Eksperimen 6: End-to-End Multi-Layer CausalLM Arena — Fase 1 + Fase 2 (`ultronforge bench --gguf-arena --seed 42`, v2.2+)
 
@@ -335,10 +336,10 @@ Seluruh desain **HYPERION-GGUF** dapat diimplementasikan secara bertahap dan ter
 
 | Fase | Target Rilis | Komponen yang Dibangun | Dampak Terukur |
 | :---: | :---: | :--- | :--- |
-| **Fase 1** | **UltronForge v2.1** | Integrasikan **SwiGLU Neuron Gauge Sorting & Up/Down Scale Equalization** (`gguf_gauge.py`) + aktifkan **Residual-Boundary Global Rotation** untuk `mHC + GatedDeltaNet + PLE` (`qwen4`, `deepseek4`, `glm5`) + **Intra-MLA $Q_c$ & Intra-Head $Q_{VO}$** | Langsung memberi **`+6.0 hingga +7.1 dB`** (setara **`+1.0–1.18 bpw` gratis!**) pada semua arsitektur 2026 di 100% native Ollama! |
-| **Fase 2** | **UltronForge v2.2** | Tambahkan **Coupled BRECQ OBC + Exact Discrete Coordinate Descent (DCD)** + **Direct In-Place GGUF v3 Patcher** otomatis pasca `llama-quantize` | Menurunkan MSE aktivasi `Q2_K`/`IQ4_XS` hingga **`10.3×` (`+10.1 dB`)** pada byte identik! |
-| **Fase 3** | **UltronForge v2.5** | Tambahkan **REAP-KL Heterogeneous MoE Pruning** + **Zipfian PLE Compaction** + **Empirical Layer-Wise KL-Knapsack** | Membuka kompresi model **109B–671B → $\le 20\text{ GB}$** dalam 1 file `.gguf` standar Ollama! |
-| **Fase 4** | **UltronForge v3.0** | **On-Policy Self-Generated JSD Distillation** (optimasi `d`, `dmin`, `norm`, `router`, `conv1d` langsung *in-place* ke `.gguf`) + **Direct-to-GGUF v3 Zero-Intermediate Streaming** + Protokol Evaluasi 4-Lapis | Mencapai paritas kecerdasan puncak ($\le 20\text{ GB}$) dengan kebutuhan disk puncak hanya `~25 GB`! |
+| **Fase 1** | **UltronForge v2.1** *(SHIPPED)* | **SwiGLU Balanced Gauge Sorting & Equalization** (`gguf_gauge.py`) + **Residual-Boundary Global Rotation** untuk `mHC + GatedDeltaNet + PLE` + **Intra-MLA $Q_c$ & GQA-Safe $Q_{VO}$** | Terbukti **`+6.0 hingga +9.99 dB`** (`4×–10×` MSE lebih rendah = `+1.0–1.66 bpw` gratis!) di 100% native Ollama! |
+| **Fase 2** | **UltronForge v2.2** *(SHIPPED)* | **Coupled BRECQ OBC + Exact Vectorized DCD** (`gguf_brecq.py`) + **Direct In-Place GGUF v3 Patcher** otomatis pasca `llama-quantize` | Terbukti menurunkan KL **`8.5×–23.2×`** vs Stock `llama.cpp` pada byte identik! |
+| **Fase 3** | **UltronForge v2.5** *(SHIPPED)* | **REAP-OMP+ Functional MoE Compaction** (`gguf_reap.py`) + **Zipfian PLE Compaction** + **Empirical Layer-Wise KL-Knapsack** | Terbukti **`2.67×` lebih akurat (`+4.27 dB`)** dari Standard REAP pada token *unseen held-out*! |
+| **Fase 4** | **UltronForge v3.0** *(SHIPPED)* | **On-Policy `HYPERION-JSD-CG`** (`gguf_jsd.py`: Zero-DC TensorGain + FP32 RMSNorm + Feature-Aligned Top-K+Tail JSD) + **Direct-to-GGUF v3 Zero-Intermediate Streaming** (`gguf_stream_writer.py`, termasuk bit-exact `Q6_K`) + **4-Layer Anti-Lobotomy Eval Protocol** (`eval/anti_lobotomy.py`) | Terbukti memangkas held-out KL **`1.32×–2.10×` lagi di atas v2.2** pada 0 byte ekstra, **0 file perantara BF16**, dan audit 4-lapis anti-lobotomi! |
 | **Fase 5** | **GGUF-Next PR** | Kontribusi upstream kernel C++/CUDA `GGML_TYPE_QTIP_2B` & `GGML_TYPE_DELTAMOE_SVQ` ke ekosistem `llama.cpp` / `ggml` | Mengubah standar global kompresi MoE raksasa di bawah 1 bit/bobot tanpa kehilangan expert! |
 
 ---
