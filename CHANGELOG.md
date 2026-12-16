@@ -2,6 +2,19 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [4.2.3] - 2026-12-16 (Critical Fix: Gated-Attention Q_VO Invariance Guard, Critical-Layer Knapsack Floor Protection, Im-Free Ladder Fix & Thinking-Budget Eval)
+### Fixed
+- **CRITICAL — Gated-Attention `Q_VO` Rotation Guard (`src/ultronforge/compress/gguf_gauge.py` & `runner.py`):**
+  - Blocked intra-head `Q_VO` orthogonal rotation on Gated-Attention architectures (e.g. `Qwen3.5`, `Qwen4`, `Kimi-K3`, or ANY layer where `q_proj.shape[0] != num_attention_heads * head_dim` or an element-wise output gate `sigmoid(gate)` sits between `V` and `o_proj`), because element-wise gating does not commute with orthogonal rotation `Q`.
+  - Bumped `ultron_agd_gauge.version` to `"2.2"` and added automatic `Upgrade Guard v4.2.3` in `runner.py` so stale pre-v4.2.3 Gated-Attention AGD checkpoints & GGUFs automatically rebuild cleanly while keeping `source_checkpoint` cached (0 GB re-download).
+- **Critical Backbone Protection & Im-Free Ladder Fix (`src/ultronforge/compress/gguf_knapsack.py` & `runner.py`):**
+  - Fixed `imatrix-free` fallback ladder names in `runner.py` (`Q3_K`, `Q4_K`, `Q5_K` matching `GGML_QUANT_LADDER`) and re-saves `ultron_gguf_knapsack_plan.json` after fallback re-solve.
+  - Protected `router`, `lm_head`, `embed`, `attn_vo` (including hybrid `ssm_out`), `attn_qk`, and `shared_expert` from collapsing to `Q2_K` under strict size budgets.
+  - Added safer `-b 256 -ub 256` & 5 GB VRAM margin for `llama-imatrix` on `>50 GB` hybrid intermediates.
+- **Thinking-Model Budget & Artifact-Fingerprinted Eval Cache (`src/ultronforge/eval/frontier_suite.py` & `hf_evaluator.py`):**
+  - Sends `reasoning_budget_tokens` (`65%` of `max_tokens`, with automatic fallback for third-party APIs) so `llama-server` cleanly closes `</think>` with >=35% token headroom for the final graded answer.
+  - Fingerprints benchmarked artifacts (`size + head/tail sha256`) so re-compressed GGUFs automatically clear stale `eval_details.jsonl`.
+
 ## [4.2.2] - 2026-12-16 (Hotfix: Recursive Auxiliary Checkpoint Subdir Sync (`tokenizer-compat/`), Transformers v5 `.vocab` Tokenizer Shim & Split-MoE / PLE Knapsack Regex Hardening)
 ### Fixed
 - **Recursive Auxiliary Subdirectory Sync (`copy_checkpoint_metadata` in `src/ultronforge/core/storage.py`, `gguf_rotation.py`, `gguf_gauge.py`, `gguf_reap.py`, `runner.py`):**

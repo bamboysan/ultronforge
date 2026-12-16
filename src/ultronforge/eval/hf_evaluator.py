@@ -14,6 +14,7 @@ Given ANY Hugging Face Repo URL/ID or local directory/GGUF file:
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
@@ -40,6 +41,46 @@ from ultronforge.serve.server import (
     normalize_hf_target,
     wait_for_server_health,
 )
+
+
+def _compute_artifact_fingerprint(gguf_file: Optional[Path], local_dir: Path) -> str:
+    """Compute a <2 ms binary fingerprint (size + head/tail 64 KiB sha256) so new GGUF uploads reset stale eval caches."""
+    target = gguf_file if (gguf_file is not None and gguf_file.is_file()) else None
+    if target is None:
+        sfs = sorted(local_dir.glob("*.safetensors")) if local_dir.is_dir() else []
+        target = sfs[0] if sfs else None
+    if target is None or not target.is_file():
+        return "unknown"
+    sz = target.stat().st_size
+    h = hashlib.sha256()
+    h.update(str(sz).encode("ascii"))
+    try:
+        with target.open("rb") as fh:
+            h.update(fh.read(65536))
+            if sz > 65536:
+                fh.seek(max(0, sz - 65536))
+                h.update(fh.read(65536))
+    except OSError:
+        pass
+    return f"{sz}_{h.hexdigest()[:12]}"
+
+
+def _sync_eval_resume_fingerprint(out_dir: Path, fingerprint: str) -> None:
+    """Reset stale `eval_details.jsonl` automatically when a re-compressed/updated artifact is benchmarked."""
+    fp_file = out_dir / "eval_artifact_fingerprint.txt"
+    jsonl_p = out_dir / "eval_details.jsonl"
+    prev = fp_file.read_text(encoding="utf-8").strip() if fp_file.exists() else ""
+    if prev != fingerprint and jsonl_p.exists():
+        print(
+            f"[Eval-HF] Detected new/updated model artifact ({prev[:16] or 'legacy'} -> {fingerprint[:16]}) -> "
+            "clearing stale eval_details.jsonl for a clean fresh benchmark!",
+            flush=True,
+        )
+        try:
+            jsonl_p.unlink()
+        except OSError:
+            pass
+    fp_file.write_text(fingerprint, encoding="utf-8")
 
 
 def _compute_artifact_size_gb(path: Path, gguf_file: Optional[Path]) -> float:
@@ -198,6 +239,7 @@ def evaluate_hf_repo(
         gguf_file = find_gguf_file(local_dir)
         is_gguf = gguf_file is not None
         artifact_size_gb = _compute_artifact_size_gb(local_dir, gguf_file)
+        _sync_eval_resume_fingerprint(out_dir, _compute_artifact_fingerprint(gguf_file, local_dir))
 
         if gguf_file is not None:
             print(f"[Eval-HF] Detected GGUF artifact: {gguf_file.name} ({artifact_size_gb:.2f} GB)", flush=True)

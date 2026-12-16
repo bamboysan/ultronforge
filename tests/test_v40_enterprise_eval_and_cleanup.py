@@ -606,3 +606,152 @@ def test_v422_knapsack_flags_pin_ple_even_when_matching_base_and_split_gate_up_r
     assert pat.search("blk.0.ffn_gate_exps.weight")
     assert pat.search("blk.0.ffn_up_exps.weight")
     assert pat.search("blk.0.ffn_gate_up_exps.weight")
+
+
+def test_v423_agd_blocks_vo_rotation_on_gated_q_attention_and_proves_invariance() -> None:
+    import torch
+    import torch.nn.functional as F
+    from ultronforge.compress.gguf_gauge import apply_intra_attention_rotation_state_dict
+
+    gen = torch.Generator().manual_seed(77)
+    d, nh, nkv, hd = 64, 4, 2, 16
+    x = torch.randn((2, 6, d), generator=gen)
+
+    # Case 1: Gated-Q Attention (like Qwen3.5 / Qwen4: q_proj packs [Query | Gate] -> shape (2*nh*hd, d))
+    # Even with an UNKNOWN generic model_type, shape mismatch `q_proj.shape[0] != nh * hd` MUST block Q_VO rotation!
+    sd_gated = {
+        "model.layers.0.self_attn.q_proj.weight": torch.randn((2 * nh * hd, d), generator=gen) * 0.1,
+        "model.layers.0.self_attn.k_proj.weight": torch.randn((nkv * hd, d), generator=gen) * 0.1,
+        "model.layers.0.self_attn.v_proj.weight": torch.randn((nkv * hd, d), generator=gen) * 0.1,
+        "model.layers.0.self_attn.o_proj.weight": torch.randn((d, nh * hd), generator=gen) * 0.1,
+    }
+    cfg_generic = {"model_type": "future_gated_arch", "num_attention_heads": nh, "num_key_value_heads": nkv, "head_dim": hd}
+
+    def _run_gated_attn(sd: dict[str, torch.Tensor]) -> torch.Tensor:
+        qg = F.linear(x, sd["model.layers.0.self_attn.q_proj.weight"]).view(2, 6, nh, 2 * hd)
+        q, gate = qg[..., :hd].transpose(1, 2), qg[..., hd:].reshape(2, 6, nh * hd)
+        k = F.linear(x, sd["model.layers.0.self_attn.k_proj.weight"]).view(2, 6, nkv, hd).transpose(1, 2).repeat_interleave(nh // nkv, dim=1)
+        v = F.linear(x, sd["model.layers.0.self_attn.v_proj.weight"]).view(2, 6, nkv, hd).transpose(1, 2).repeat_interleave(nh // nkv, dim=1)
+        attn = (F.softmax((q @ k.transpose(-2, -1)) / (hd ** 0.5), dim=-1) @ v).transpose(1, 2).reshape(2, 6, nh * hd)
+        gated = attn * torch.sigmoid(gate)
+        return F.linear(gated, sd["model.layers.0.self_attn.o_proj.weight"])
+
+    y_before = _run_gated_attn(sd_gated)
+    sd_after, rep_gated = apply_intra_attention_rotation_state_dict(sd_gated, cfg_generic, device="cpu")
+    assert rep_gated["vo_layers_rotated"] == 0, "MUST NOT rotate Q_VO on packed gated-Q attention!"
+    assert (y_before - _run_gated_attn(sd_after)).abs().max().item() == 0.0
+
+    # Case 2: Standard ungated GQA (q_proj shape (nh*hd, d)) MUST still rotate Q_VO with exact <1e-5 invariance!
+    sd_std = {
+        "model.layers.0.self_attn.q_proj.weight": torch.randn((nh * hd, d), generator=gen) * 0.1,
+        "model.layers.0.self_attn.k_proj.weight": torch.randn((nkv * hd, d), generator=gen) * 0.1,
+        "model.layers.0.self_attn.v_proj.weight": torch.randn((nkv * hd, d), generator=gen) * 0.1,
+        "model.layers.0.self_attn.o_proj.weight": torch.randn((d, nh * hd), generator=gen) * 0.1,
+    }
+    def _run_std_attn(sd: dict[str, torch.Tensor]) -> torch.Tensor:
+        q = F.linear(x, sd["model.layers.0.self_attn.q_proj.weight"]).view(2, 6, nh, hd).transpose(1, 2)
+        k = F.linear(x, sd["model.layers.0.self_attn.k_proj.weight"]).view(2, 6, nkv, hd).transpose(1, 2).repeat_interleave(nh // nkv, dim=1)
+        v = F.linear(x, sd["model.layers.0.self_attn.v_proj.weight"]).view(2, 6, nkv, hd).transpose(1, 2).repeat_interleave(nh // nkv, dim=1)
+        attn = (F.softmax((q @ k.transpose(-2, -1)) / (hd ** 0.5), dim=-1) @ v).transpose(1, 2).reshape(2, 6, nh * hd)
+        return F.linear(attn, sd["model.layers.0.self_attn.o_proj.weight"])
+
+    y_std_before = _run_std_attn(sd_std)
+    sd_std_after, rep_std = apply_intra_attention_rotation_state_dict(sd_std, cfg_generic, device="cpu")
+    assert rep_std["vo_layers_rotated"] == 1
+    assert (y_std_before - _run_std_attn(sd_std_after)).abs().max().item() < 1e-5
+
+
+def test_v423_knapsack_protects_embed_output_attn_on_imatrix_free_ladder() -> None:
+    from ultronforge.compress.gguf_knapsack import GGML_RANK_MAP, TensorSensitivityItem, solve_knapsack_mixed_precision
+
+    items = [
+        TensorSensitivityItem("model.embed_tokens.weight", "token_embd.weight", 248320 * 2048, (248320, 2048), 5000.0, 3.2, "Q4_K", role="embed"),
+        TensorSensitivityItem("lm_head.weight", "output.weight", 248320 * 2048, (248320, 2048), 7000.0, 3.2, "Q4_K", role="lm_head"),
+        TensorSensitivityItem("model.layers.1.ple.ngram_embedding.shard_0", "per_layer_token_embd.weight", 20_480_000_000, (160_000_000, 128), 3000.0, 3.0, "IQ4_NL", role="ngram"),
+        TensorSensitivityItem("model.layers.3.self_attn.q_proj.weight", "blk.3.attn_q.weight", 8192 * 2048, (8192, 2048), 1800.0, 4.0, "IQ4_XS", role="attn_qk"),
+        TensorSensitivityItem("model.layers.3.self_attn.v_proj.weight", "blk.3.attn_v.weight", 512 * 2048, (512, 2048), 1600.0, 4.0, "IQ4_XS", role="attn_vo"),
+        TensorSensitivityItem("model.layers.0.linear_attn.out_proj.weight", "blk.0.ssm_out.weight", 2048 * 4096, (2048, 4096), 2100.0, 4.0, "IQ4_XS", role="attn_vo"),
+        TensorSensitivityItem("model.layers.0.mlp.shared_expert.down_proj.weight", "blk.0.ffn_down_shexp.weight", 2048 * 512, (2048, 512), 1200.0, 3.5, "IQ4_XS", role="shared_expert"),
+        TensorSensitivityItem("model.layers.0.mlp.experts.gate_up_proj", "blk.0.ffn_gate_up_exps.weight", 256 * 1024 * 2048 * 40, (256, 1024, 2048), 2500.0, 3.5, "Q2_K", role="ffn_gate_up"),
+    ]
+    # Tight 18 GB target on imatrix-free ladder MUST keep embed, output, attn_v, ssm_out protected (NEVER Q2_K!)
+    plan = solve_knapsack_mixed_precision(
+        items,
+        target_gb=18.0,
+        allowed_types=("Q2_K", "Q3_K", "IQ4_XS", "IQ4_NL", "Q4_K", "Q5_K", "Q6_K", "Q8_0"),
+    )
+    assert GGML_RANK_MAP[plan.gguf_assignments["token_embd.weight"]] >= GGML_RANK_MAP["Q4_K"]
+    assert GGML_RANK_MAP[plan.gguf_assignments["output.weight"]] >= GGML_RANK_MAP["Q4_K"]
+    assert GGML_RANK_MAP[plan.gguf_assignments["blk.3.attn_v.weight"]] >= GGML_RANK_MAP["IQ4_XS"]
+    assert GGML_RANK_MAP[plan.gguf_assignments["blk.0.ssm_out.weight"]] >= GGML_RANK_MAP["IQ4_XS"]
+    assert GGML_RANK_MAP[plan.gguf_assignments["blk.3.attn_q.weight"]] >= GGML_RANK_MAP["Q3_K"]
+    assert plan.gguf_assignments["per_layer_token_embd.weight"] == "IQ4_NL"
+
+
+def test_v423_eval_fingerprint_resets_stale_jsonl_and_sends_reasoning_budget(tmp_path: Path) -> None:
+    import http.server
+    import threading
+    from ultronforge.eval.frontier_suite import EvalItem, build_openai_telemetry_client
+    from ultronforge.eval.hf_evaluator import _compute_artifact_fingerprint, _sync_eval_resume_fingerprint
+
+    gguf_a = tmp_path / "model.gguf"
+    gguf_a.write_bytes(b"GGUF" + b"A" * 4096)
+    out_dir = tmp_path / "eval_out"
+    out_dir.mkdir()
+    jsonl_p = out_dir / "eval_details.jsonl"
+    jsonl_p.write_text('{"suite":"mmlu_pro","item_id":"mmlu_pro_0","passed":false}\n', encoding="utf-8")
+
+    # Legacy eval_details.jsonl without fingerprint -> cleared automatically!
+    fp_a = _compute_artifact_fingerprint(gguf_a, tmp_path)
+    _sync_eval_resume_fingerprint(out_dir, fp_a)
+    assert not jsonl_p.exists()
+
+    # Same artifact resume -> preserved!
+    jsonl_p.write_text('{"suite":"mmlu_pro","item_id":"mmlu_pro_0","passed":true}\n', encoding="utf-8")
+    _sync_eval_resume_fingerprint(out_dir, fp_a)
+    assert jsonl_p.exists()
+
+    # Updated GGUF bytes -> cleared automatically!
+    gguf_a.write_bytes(b"GGUF" + b"B" * 4096)
+    fp_b = _compute_artifact_fingerprint(gguf_a, tmp_path)
+    assert fp_b != fp_a
+    _sync_eval_resume_fingerprint(out_dir, fp_b)
+    assert not jsonl_p.exists()
+
+    # Verify build_openai_telemetry_client sends reasoning_budget_tokens & falls back cleanly on HTTP 400
+    seen_payloads: list[dict[str, Any]] = []
+
+    class _MockOpenAI(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            seen_payloads.append(body)
+            if "reasoning_budget_tokens" in body and len(seen_payloads) == 1:
+                self.send_response(400)
+                self.end_headers()
+                self.wfile.write(b'{"error":"unknown field"}')
+                return
+            resp = json.dumps({"choices": [{"message": {"content": "Answer: B"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 4}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _MockOpenAI)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        call = build_openai_telemetry_client(f"http://127.0.0.1:{port}/v1")
+        tel = call(EvalItem(suite="mmlu_pro", item_id="t0", prompt="Q?", max_tokens=1536))
+        assert tel.text == "Answer: B"
+        assert "reasoning_budget_tokens" in seen_payloads[0]
+        assert seen_payloads[0]["reasoning_budget_tokens"] == int(1536 * 0.65)
+        assert "reasoning_budget_tokens" not in seen_payloads[1]
+    finally:
+        srv.shutdown()
+        srv.server_close()

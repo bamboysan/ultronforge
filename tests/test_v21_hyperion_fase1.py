@@ -342,4 +342,4 @@ def test_fase1_unified_agd_cross_shard_streaming_checkpoint(tmp_path: Path) -> N
     toks = torch.tensor([[1, 4, 15, 29, 41, 7], [2, 9, 18, 33, 50, 3]], dtype=torch.long)
     assert (_fwd_1l(st, toks) - _fwd_1l(loaded, toks)).abs().max().item() < 1e-4
     cfg_out = json.loads((dst_dir / "config.json").read_text(encoding="utf-8"))
-    assert cfg_out["ultron_agd_gauge"]["version"] == "2.1"
+    assert cfg_out["ultron_agd_gauge"]["version"] == "2.2"

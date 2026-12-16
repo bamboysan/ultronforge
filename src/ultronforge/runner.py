@@ -831,7 +831,32 @@ def run_compression_pipeline(
             reap_report: Optional[dict[str, Any]] = None
             jsd_report: Optional[dict[str, Any]] = None
             direct_gguf_report: Optional[dict[str, Any]] = None
-            if state.is_stage_done(gguf_out_stage) and verify_gguf_file(out_gguf, expected_size=out_stage_meta.get("size_bytes")):
+            _is_gated_attn_arch = any(
+                fam in str(profile.model_type).lower()
+                for fam in ("qwen3_5", "qwen3_next", "qwen4", "kimi_k3")
+            )
+            _prev_rot = out_stage_meta.get("rotation_report") if isinstance(out_stage_meta, dict) else None
+            _prev_vo_cnt = int(((_prev_rot or {}).get("intra_attention_rotation") or {}).get("vo_layers_rotated") or 0)
+            _stale_pre_v423_vo = (
+                _is_gated_attn_arch
+                and _prev_vo_cnt > 0
+                and str(out_stage_meta.get("agd_version", "")) != "2.2"
+            )
+            if _stale_pre_v423_vo:
+                print(
+                    "[Upgrade Guard v4.2.3] Previous GGUF had pre-v4.2.3 Q_VO rotation on Gated-Attention layers -> "
+                    "invalidating stale AGD/intermediate/GGUF to rebuild cleanly (source_checkpoint stays cached at 0 GB re-download!).",
+                    flush=True,
+                )
+                for _st_name in (gguf_out_stage, "gguf_inter_done", "gguf_imatrix_done", "gguf_agd_done"):
+                    state.unmark_stage_done(_st_name)
+                if out_gguf.exists():
+                    try:
+                        out_gguf.unlink()
+                    except OSError:
+                        pass
+
+            if (not _stale_pre_v423_vo) and state.is_stage_done(gguf_out_stage) and verify_gguf_file(out_gguf, expected_size=out_stage_meta.get("size_bytes")):
                 rotation_report = out_stage_meta.get("rotation_report")
                 knapsack_summary = out_stage_meta.get("knapsack_plan")
                 brecq_report = out_stage_meta.get("brecq_refiner")
@@ -909,8 +934,12 @@ def run_compression_pipeline(
                         return None
                     try:
                         c_obj = json.loads(cfg_p.read_text(encoding="utf-8"))
-                        if isinstance(c_obj.get("ultron_agd_gauge"), dict):
-                            return c_obj["ultron_agd_gauge"]
+                        agd_obj = c_obj.get("ultron_agd_gauge")
+                        if isinstance(agd_obj, dict):
+                            vo_n = int((agd_obj.get("intra_attention_rotation") or {}).get("vo_layers_rotated") or 0)
+                            if _is_gated_attn_arch and vo_n > 0 and str(agd_obj.get("version", "")) != "2.2":
+                                return None
+                            return agd_obj
                     except Exception:
                         pass
                     return None
@@ -1164,6 +1193,7 @@ def run_compression_pipeline(
                         gguf_out_stage,
                         str(out_gguf),
                         meta={
+                            "agd_version": "2.2",
                             "size_bytes": out_gguf.stat().st_size,
                             "rotation_report": rotation_report,
                             "knapsack_plan": knapsack_summary or direct_gguf_report.get("knapsack_plan"),
@@ -1232,13 +1262,14 @@ def run_compression_pipeline(
                             inter_gb = inter_gguf.stat().st_size / (1024**3)
                             ple_ot_arg = '-ot "per_layer_token_embd=CPU"' if has_ple_embd else ""
                             gpu_pool_gb = inter_gb * (0.62 if has_ple_embd else 1.0)
-                            if device == "cuda" and vram_gb > 4.0:
-                                safe_ratio = min(1.0, max(0.0, (vram_gb - 3.0) / max(gpu_pool_gb * 1.15, 1.0)))
+                            if device == "cuda" and vram_gb > 5.0:
+                                safe_ratio = min(1.0, max(0.0, (vram_gb - 5.0) / max(gpu_pool_gb * 1.25, 1.0)))
                                 ngl = 99 if safe_ratio >= 0.98 else max(0, int(profile.num_layers * safe_ratio))
                             else:
                                 ngl = 0
                             imat_chunks = 12 if inter_gb > 50.0 else 24
                             imat_chunks_cpu = 8 if inter_gb > 50.0 else 16
+                            batch_arg = "-b 256 -ub 256" if inter_gb > 50.0 else ""
                             print(
                                 f"[GGUF] Computing Balanced Multi-Domain imatrix (inter={inter_gb:.1f} GB, chunks={imat_chunks}, VRAM={vram_gb:.1f} GB -> -ngl {ngl}"
                                 + (" + PLE CPU offload" if has_ple_embd else "")
@@ -1246,13 +1277,13 @@ def run_compression_pipeline(
                                 flush=True,
                             )
                             rc = _run_live_cmd(
-                                f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 --chunks {imat_chunks} -ngl {ngl} {ple_ot_arg}'.strip(),
+                                f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 {batch_arg} --chunks {imat_chunks} -ngl {ngl} {ple_ot_arg}'.strip(),
                                 check=False,
                             )
                             if rc != 0 and ngl > 0:
                                 print("[GGUF] GPU imatrix hit memory/op limit; retrying safely with -ngl 0 (CPU)...", flush=True)
                                 rc = _run_live_cmd(
-                                    f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 --chunks {imat_chunks_cpu} -ngl 0',
+                                    f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 {batch_arg} --chunks {imat_chunks_cpu} -ngl 0',
                                     check=False,
                                 )
                             if rc == 0 and tmp_imat.exists() and tmp_imat.stat().st_size > 0:
@@ -1283,9 +1314,19 @@ def run_compression_pipeline(
                                 ks_items,
                                 target_gb=qcfg.target_size_gb,
                                 target_bpw=ks_bpw_fb,
-                                allowed_types=("Q2_K", "Q3_K_S", "Q3_K_M", "IQ4_XS", "IQ4_NL", "Q4_K_S", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"),
+                                allowed_types=("Q2_K", "Q3_K", "IQ4_XS", "IQ4_NL", "Q4_K", "Q5_K", "Q6_K", "Q8_0"),
                             )
                             knapsack_summary = knapsack_plan.to_dict()
+                            atomic_write_json(
+                                staging_dir / "ultron_gguf_knapsack_plan.json",
+                                {"summary": knapsack_summary, "llama_quantize_flags": knapsack_plan.to_llama_quantize_flags()},
+                            )
+                            print(
+                                f"[ULTRON-GGUF v2] Im-Free KL-Knapsack Re-Solved -> predicted={knapsack_plan.predicted_gb:.2f} GB "
+                                f"({knapsack_plan.effective_bpw:.2f} bpw, base={knapsack_plan.dominant_base_quant}, "
+                                f"protected Embed/Output/Attn/SharedExp at >= IQ4_XS/Q4_K)!",
+                                flush=True,
+                            )
 
                     from ultronforge.compress.gguf_knapsack import to_llama_quantize_preset
 
@@ -1391,6 +1432,7 @@ def run_compression_pipeline(
                         gguf_out_stage,
                         str(out_gguf),
                         meta={
+                            "agd_version": "2.2",
                             "size_bytes": out_gguf.stat().st_size,
                             "rotation_report": rotation_report,
                             "knapsack_plan": knapsack_summary,

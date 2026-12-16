@@ -1243,13 +1243,16 @@ def build_openai_telemetry_client(
         if item.system_prompt:
             msgs.append({"role": "system", "content": item.system_prompt})
         msgs.append({"role": "user", "content": item.prompt})
-        payload = {
+        # Reserve >=35% of `max_tokens` for the final answer on thinking models (Qwen3/4, DeepSeek-R1, Kimi)
+        # via `llama-server`'s native `reasoning_budget_tokens` so `<think>` never truncates the final answer!
+        payload: dict[str, Any] = {
             "model": model,
             "messages": msgs,
             "temperature": 0.0,
             "top_p": 1.0,
             "max_tokens": item.max_tokens,
             "stream": False,
+            "reasoning_budget_tokens": max(256, int(item.max_tokens * 0.65)),
         }
         t0 = time.perf_counter()
         last_err: Optional[str] = None
@@ -1258,6 +1261,9 @@ def build_openai_telemetry_client(
                 timeout_cfg = httpx.Timeout(connect=25.0, read=timeout_sec, write=30.0, pool=30.0)
                 with httpx.Client(timeout=timeout_cfg) as client:
                     resp = client.post(url, headers=headers, json=payload)
+                    if resp.status_code in (400, 422) and "reasoning_budget_tokens" in payload:
+                        payload = {k: v for k, v in payload.items() if k != "reasoning_budget_tokens"}
+                        resp = client.post(url, headers=headers, json=payload)
                     resp.raise_for_status()
                     body = resp.json()
                 elapsed = max(time.perf_counter() - t0, 1e-4)

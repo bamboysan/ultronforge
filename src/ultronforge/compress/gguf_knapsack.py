@@ -129,6 +129,8 @@ def hf_key_to_gguf_name(key: str) -> str:
         return f"blk.{l_idx}.attn_output.weight"
     if ".self_attn.qkv_proj.weight" in low:
         return f"blk.{l_idx}.attn_qkv.weight"
+    if ".linear_attn.out_proj.weight" in low or ".ssm_out.weight" in low:
+        return f"blk.{l_idx}.ssm_out.weight"
     if low.endswith((".mlp.gate.weight", ".block_sparse_moe.gate.weight", ".ffn_gate_inp.weight")):
         return f"blk.{l_idx}.ffn_gate_inp.weight"
     if "shared_expert" in low:
@@ -252,7 +254,7 @@ def _infer_tensor_role_and_prior(
         row_dim = int(shape[-1]) if shape else 0
         min_ple_q = "IQ2_XXS" if (row_dim > 0 and row_dim % 256 == 0) else ("IQ4_NL" if (row_dim > 0 and row_dim % 32 == 0) else "F16")
         return "ngram", l_idx, 0.65, min_ple_q, (min_ple_q != "F16")
-    if any(s in low for s in ("attn_v", "v_proj", "attn_output", "o_proj", "wo.weight")):
+    if any(s in low for s in ("attn_v", "v_proj", "attn_output", "o_proj", "wo.weight", "linear_attn.out_proj", "ssm_out")):
         return "attn_vo", l_idx, 4.8 * bnd_mult, "IQ4_XS", True
     if any(s in low for s in ("attn_q", "q_proj", "attn_k", "k_proj", "qkv_proj", "wq.weight", "wk.weight", "linear_attn")):
         return "attn_qk", l_idx, 3.6 * bnd_mult, "IQ4_XS", True
@@ -554,8 +556,9 @@ def solve_knapsack_mixed_precision(
     )
 
     # 2. If safe floor exceeds strict target budget, relax lowest marginal distortion-per-byte tensors first!
-    #    (Exact mathematical dual of Step 3: giant insensitive middle MoE tensors absorb budget pressure FIRST,
-    #    keeping small high-criticality Attention, Shared Expert, Embed & Output layers protected!)
+    #    Pass 2a: Relax ONLY bulk FFN/MoE/N-gram layers while keeping critical backbone layers
+    #    (`router`, `lm_head`, `embed`, `attn_vo`, `attn_qk`, `shared_expert`) permanently protected at >= IQ4_XS/Q4_K!
+    _PROTECTED_CRITICAL_ROLES = frozenset({"router", "lm_head", "embed", "attn_vo", "attn_qk", "shared_expert"})
     if cur_bytes > target_bytes:
         def _relax_penalty_per_byte(idx: int) -> float:
             it = solved_items[idx]
@@ -567,7 +570,7 @@ def solve_knapsack_mixed_precision(
 
         relax_heap: list[tuple[float, int]] = []
         for idx in range(len(solved_items)):
-            if cur_pos[idx] > 0 and solved_items[idx].role != "router":
+            if cur_pos[idx] > 0 and solved_items[idx].role not in _PROTECTED_CRITICAL_ROLES:
                 heapq.heappush(relax_heap, (_relax_penalty_per_byte(idx), idx))
 
         while relax_heap and cur_bytes > target_bytes:
@@ -580,6 +583,29 @@ def solve_knapsack_mixed_precision(
             cur_bytes -= (old_b - new_b)
             if cur_pos[idx] > 0:
                 heapq.heappush(relax_heap, (_relax_penalty_per_byte(idx), idx))
+
+        # Pass 2b (Dense emergency only): if STILL >10% over target after relaxing all bulk FFNs,
+        # gently step down non-VO attention (`attn_qk`, `shared_expert`) ONLY down to >= Q3_K (never Q2_K/IQ1!).
+        q3_min_rank = GGML_RANK_MAP.get("Q3_K", 10)
+        if cur_bytes > int(target_bytes * 1.10):
+            soft_heap: list[tuple[float, int]] = []
+            for idx in range(len(solved_items)):
+                if (
+                    cur_pos[idx] > 0
+                    and solved_items[idx].role in ("attn_qk", "shared_expert")
+                    and GGML_RANK_MAP.get(_qtype_at(idx, cur_pos[idx] - 1), 0) >= q3_min_rank
+                ):
+                    heapq.heappush(soft_heap, (_relax_penalty_per_byte(idx), idx))
+            while soft_heap and cur_bytes > target_bytes:
+                _, idx = heapq.heappop(soft_heap)
+                if cur_pos[idx] <= 0 or GGML_RANK_MAP.get(_qtype_at(idx, cur_pos[idx] - 1), 0) < q3_min_rank:
+                    continue
+                old_b = solved_items[idx].bytes_for(_qtype_at(idx, cur_pos[idx]))
+                cur_pos[idx] -= 1
+                new_b = solved_items[idx].bytes_for(_qtype_at(idx, cur_pos[idx]))
+                cur_bytes -= (old_b - new_b)
+                if cur_pos[idx] > 0 and GGML_RANK_MAP.get(_qtype_at(idx, cur_pos[idx] - 1), 0) >= q3_min_rank:
+                    heapq.heappush(soft_heap, (_relax_penalty_per_byte(idx), idx))
 
     # 3. Marginal-utility max-heap greedy MCKP: upgrade tensor with highest distortion reduction per extra byte!
     #    Push (-gain_per_byte, item_i, target_pos_in_valid_rungs)

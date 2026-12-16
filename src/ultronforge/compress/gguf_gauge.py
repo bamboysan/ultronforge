@@ -355,8 +355,21 @@ def apply_intra_attention_rotation_state_dict(
         mla_q_rot += 1
 
     # 3. GQA-Safe Intra-Head Value-Output Orthogonal Rotation (`v_proj` <-> `o_proj`)
-    if d_h_cfg >= 16 and n_q_cfg > 0 and n_kv_cfg > 0 and (n_q_cfg % n_kv_cfg == 0):
-        for v_suf, o_suf in ((".v_proj.weight", ".o_proj.weight"), (".wv.weight", ".wo.weight")):
+    # CRITICAL INVARIANCE GUARD: Skip ANY Gated-Attention architecture (e.g. Qwen3.5 / Qwen4 / Kimi-K3)
+    # where an element-wise output gate `cur = cur * sigmoid(gate)` sits between `V` and `o_proj`,
+    # because `Q^T (sigmoid(g) * (Q a)) != sigmoid(g) * a` (non-commutative!).
+    _model_type_l = str(text_cfg.get("model_type", raw_cfg.get("model_type", ""))).lower()
+    _cfg_has_attn_gate = any(
+        bool(cfg_node.get(gk))
+        for cfg_node in (raw_cfg, text_cfg)
+        for gk in ("attn_output_gate", "attention_output_gate", "use_q_gate", "gated_attention", "q_gate")
+    ) or any(fam in _model_type_l for fam in ("qwen3_5", "qwen3_next", "qwen4", "kimi_k3"))
+
+    if (not _cfg_has_attn_gate) and d_h_cfg >= 16 and n_q_cfg > 0 and n_kv_cfg > 0 and (n_q_cfg % n_kv_cfg == 0):
+        for v_suf, o_suf, q_suf in (
+            (".v_proj.weight", ".o_proj.weight", ".q_proj.weight"),
+            (".wv.weight", ".wo.weight", ".wq.weight"),
+        ):
             for k in sorted(keys):
                 if not k.endswith(v_suf):
                     continue
@@ -364,8 +377,23 @@ def apply_intra_attention_rotation_state_dict(
                 ok = pref + o_suf
                 if ok not in keys:
                     continue
-                # Safety guard: skip if layer has post-V norm or per-channel V gate
-                if any((pref + bad) in keys for bad in (".v_norm.weight", ".v_layernorm.weight", ".v_gate.weight")):
+                # Safety guard 1: skip if layer has post-V norm or explicit output/value gate
+                if any(
+                    (pref + bad) in keys
+                    for bad in (
+                        ".v_norm.weight",
+                        ".v_layernorm.weight",
+                        ".v_gate.weight",
+                        ".q_gate.weight",
+                        ".o_gate.weight",
+                        ".attn_gate.weight",
+                        ".g_proj.weight",
+                    )
+                ):
+                    continue
+                # Safety guard 2: skip if `q_proj` packs `[Query | Gate]` (shape[0] != n_q * head_dim, e.g. Qwen3.5/Qwen4!)
+                qk = pref + q_suf
+                if qk in keys and out[qk].ndim == 2 and int(out[qk].shape[0]) != n_q_cfg * d_h_cfg:
                     continue
                 wv, wo = out[k], out[ok]
                 if wv.ndim != 2 or wo.ndim != 2:
@@ -640,7 +668,7 @@ def apply_agd_checkpoint_streaming(
 
     cfg_out = json.loads(json.dumps(raw_cfg))
     cfg_out["ultron_agd_gauge"] = {
-        "version": "2.1",
+        "version": "2.2",
         "global_rotation_applied": bool(rot_report.get("applied")),
         "intra_attention_rotation": agg_intra,
         "swiglu_gauge": swi_report,
