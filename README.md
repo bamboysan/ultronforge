@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Version-4.0.0-0EA5E9?style=for-the-badge" alt="Version 4.0.0" />
+  <img src="https://img.shields.io/badge/Version-4.1.0-0EA5E9?style=for-the-badge" alt="Version 4.1.0" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
   <img src="https://img.shields.io/badge/Ollama_%26_llama.cpp-Native_GGUF-0A0A0A?style=for-the-badge" alt="Ollama and llama.cpp Native GGUF" />

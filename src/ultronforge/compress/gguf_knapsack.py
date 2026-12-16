@@ -51,6 +51,40 @@ GGML_RANK_MAP: dict[str, int] = {t: idx for idx, (t, _, _) in enumerate(GGML_QUA
 _LAYER_RE = re.compile(r"(?:layers|blk)\.(\d+)\.")
 
 
+# Map internal ladder type -> valid `llama-quantize` positional file preset name
+GGML_TO_LLAMA_PRESET: dict[str, str] = {
+    "Q3_K": "Q3_K_M",
+    "Q4_K": "Q4_K_M",
+    "Q5_K": "Q5_K_M",
+}
+
+# Map internal ladder type -> valid `llama-quantize --tensor-type` ggml_type enum name
+GGML_TO_TENSOR_TYPE_ENUM: dict[str, str] = {
+    "Q3_K_S": "Q3_K",
+    "Q3_K_M": "Q3_K",
+    "Q3_K_L": "Q3_K",
+    "Q4_K_S": "Q4_K",
+    "Q4_K_M": "Q4_K",
+    "Q5_K_S": "Q5_K",
+    "Q5_K_M": "Q5_K",
+    "IQ2_M": "IQ2_S",
+    "IQ3_XS": "IQ3_XXS",
+    "IQ3_M": "IQ3_S",
+}
+
+
+def to_llama_quantize_preset(qtype: str) -> str:
+    """Convert any internal ggml ladder type into a valid `llama-quantize` positional preset argument."""
+    qt = qtype.upper().strip()
+    return GGML_TO_LLAMA_PRESET.get(qt, qt)
+
+
+def to_llama_tensor_type_enum(qtype: str) -> str:
+    """Convert any internal ladder type into a valid `llama-quantize --tensor-type` ggml_type enum name."""
+    qt = qtype.upper().strip()
+    return GGML_TO_TENSOR_TYPE_ENUM.get(qt, qt)
+
+
 def hf_key_to_gguf_name(key: str) -> str:
     """Map standard Hugging Face tensor names to canonical `llama.cpp` GGUF tensor names."""
     low = key.lower()
@@ -58,7 +92,10 @@ def hf_key_to_gguf_name(key: str) -> str:
         return "token_embd.weight"
     if low == "lm_head.weight" or low.endswith(".lm_head.weight") or low == "output.weight":
         return "output.weight"
-    if low.endswith("model.norm.weight") or low == "norm.weight" or low == "output_norm.weight":
+    if (
+        low.endswith(("model.norm.weight", "language_model.norm.weight"))
+        or low in ("norm.weight", "output_norm.weight")
+    ):
         return "output_norm.weight"
 
     m = _LAYER_RE.search(low)
@@ -234,21 +271,25 @@ class KnapsackMixedPrecisionPlan:
     def to_llama_quantize_flags(self, *, max_overrides: int = 256) -> list[str]:
         """Generate exact `llama-quantize` `--output-tensor-type`, `--token-embedding-type` & `--tensor-type` flags."""
         flags: list[str] = []
-        base_q = self.dominant_base_quant
+        base_q = to_llama_tensor_type_enum(self.dominant_base_quant)
 
         out_q = self.gguf_assignments.get("output.weight")
         if out_q and out_q != "F16":
-            flags.append(f"--output-tensor-type {out_q}")
+            flags.append(f"--output-tensor-type {to_llama_tensor_type_enum(out_q)}")
         emb_q = self.gguf_assignments.get("token_embd.weight")
         if emb_q and emb_q != "F16":
-            flags.append(f"--token-embedding-type {emb_q}")
+            flags.append(f"--token-embedding-type {to_llama_tensor_type_enum(emb_q)}")
 
-        # Emit per-tensor overrides only for tensors differing from `dominant_base_quant`
+        # Emit per-tensor overrides ONLY for canonical GGUF tensor names (`blk.*`) differing from `base_q`
         overrides: list[tuple[str, str]] = []
         for gname, qtype in sorted(self.gguf_assignments.items()):
-            if gname in ("output.weight", "token_embd.weight") or qtype in (base_q, "F16"):
+            q_enum = to_llama_tensor_type_enum(qtype)
+            if gname in ("output.weight", "token_embd.weight", "output_norm.weight") or q_enum in (base_q, "F16"):
                 continue
-            overrides.append((gname, qtype))
+            if not gname.startswith("blk."):
+                # Skip unmapped raw HF names (e.g. architecture-specific sidecars) so llama-quantize regexes stay clean
+                continue
+            overrides.append((gname, q_enum))
 
         if len(overrides) <= max_overrides:
             for gname, qtype in overrides:

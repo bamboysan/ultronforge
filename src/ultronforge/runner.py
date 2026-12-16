@@ -569,12 +569,15 @@ def run_compression_pipeline(
                 quant_bin = llama_dir / "build" / "bin" / "Release" / f"llama-quantize{exe_suf}"
                 imat_bin = llama_dir / "build" / "bin" / "Release" / f"llama-imatrix{exe_suf}"
             if not qcfg.direct_gguf_streaming and not quant_bin.exists():
-                print("[GGUF] Cloning and building llama.cpp (live output)...", flush=True)
+                print("[GGUF] Cloning and building llama.cpp (quantize + imatrix + server + perplexity)...", flush=True)
                 if not llama_dir.exists():
                     _run_live_cmd(f'git clone --depth 1 https://github.com/ggerganov/llama.cpp "{llama_dir}"')
                 cuda_flag = "-DGGML_CUDA=ON" if device == "cuda" else "-DGGML_CUDA=OFF"
                 _run_live_cmd(f'cmake -S "{llama_dir}" -B "{llama_dir}/build" {cuda_flag} -DLLAMA_CURL=OFF')
-                _run_live_cmd(f'cmake --build "{llama_dir}/build" --config Release -j 4 --target llama-quantize llama-imatrix')
+                _run_live_cmd(
+                    f'cmake --build "{llama_dir}/build" --config Release -j 4 '
+                    "--target llama-quantize llama-imatrix llama-server llama-perplexity"
+                )
 
             out_gguf = staging_dir / f"{recipe.name}-{target_fmt}.gguf"
             gguf_out_stage = f"gguf_out_{target_fmt.lower()}"
@@ -604,6 +607,7 @@ def run_compression_pipeline(
 
                 # --- HYPERION-GGUF Fase 3: Joint Rate-Distortion REAP-OMP+ MoE & Zipfian PLE Compaction ---
                 gguf_src_dir = source_dir
+                ks_pre = None
                 reap_dir = active_root / "reap_compacted_checkpoint"
                 if (
                     qcfg.enable_reap_moe_compaction
@@ -745,7 +749,7 @@ def run_compression_pipeline(
                     )
 
                     print("[ULTRON-GGUF v2] Profiling tensor sensitivity & solving KL-Knapsack mixed-precision budget...", flush=True)
-                    ks_items = profile_checkpoint_for_knapsack(gguf_src_dir)
+                    ks_items = ks_pre if (ks_pre is not None and gguf_src_dir == source_dir) else profile_checkpoint_for_knapsack(gguf_src_dir)
                     ks_bpw = qcfg.target_bpw if qcfg.target_bpw is not None else (None if qcfg.target_size_gb is not None else 2.85)
                     knapsack_plan = solve_knapsack_mixed_precision(
                         ks_items,
@@ -932,9 +936,13 @@ def run_compression_pipeline(
                             )
                             knapsack_summary = knapsack_plan.to_dict()
 
-                    llama_quant_target = knapsack_plan.dominant_base_quant if knapsack_plan is not None else target_fmt
+                    from ultronforge.compress.gguf_knapsack import to_llama_quantize_preset
+
+                    llama_quant_target = to_llama_quantize_preset(
+                        knapsack_plan.dominant_base_quant if knapsack_plan is not None else target_fmt
+                    )
                     if (not imatrix_arg) and llama_quant_target in imatrix_required_quants:
-                        llama_quant_target = "Q2_K" if "2" in llama_quant_target or "1" in llama_quant_target else "Q3_K_S"
+                        llama_quant_target = "Q2_K" if ("2" in llama_quant_target or "1" in llama_quant_target) else "Q3_K_S"
 
                     mix_flags = ""
                     if knapsack_plan is not None:

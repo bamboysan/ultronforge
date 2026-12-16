@@ -192,13 +192,17 @@ def evaluate_hf_repo(
 
         if gguf_file is not None:
             print(f"[Eval-HF] Detected GGUF artifact: {gguf_file.name} ({artifact_size_gb:.2f} GB)", flush=True)
+            # In llama-server, `-c` is TOTAL KV-cache shared across `--parallel` slots!
+            # Ensure every concurrent slot gets at least 4,096 tokens (prevents HTTP 400 on LongCtx/MATH-500!)
+            par_slots = max(1, int(concurrency))
+            total_server_ctx = max(int(ctx_size), 4096 * par_slots)
             with ManagedLlamaServer(
                 gguf_file,
                 host="127.0.0.1",
                 port=port,
-                ctx_size=ctx_size,
+                ctx_size=total_server_ctx,
                 n_gpu_layers=99,
-                parallel=max(1, concurrency),
+                parallel=par_slots,
                 flash_attn=True,
                 jinja=True,
                 metrics=True,

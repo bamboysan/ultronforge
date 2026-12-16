@@ -2,6 +2,15 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [4.1.0] - 2026-12-16 (Production Perfection Audit: `llama-quantize` Preset/Enum Exact Mapping, Thinking-Model Token Budgets, Q8 KV-Cache & Full Binary Prebuild)
+### Fixed & Upgraded
+- **Exact `llama-quantize` Preset vs `ggml_type` Enum Separation (`src/ultronforge/compress/gguf_knapsack.py` & `runner.py`):**
+  - Added `to_llama_quantize_preset()` (`Q3_K -> Q3_K_M`, `Q4_K -> Q4_K_M`, `Q5_K -> Q5_K_M`) for the positional target argument and `to_llama_tensor_type_enum()` (`Q4_K_M -> Q4_K`, `IQ2_M -> IQ2_S`, `IQ3_XS -> IQ3_XXS`) for `--tensor-type` overrides, and filtered unmapped non-GGUF raw HF keys out of `--tensor-type` regexes.
+  - Added `language_model.norm.weight` recognition in `hf_key_to_gguf_name` for VLM/Qwen4 architectures.
+- **Full `llama.cpp` Toolchain Prebuild in 1 Pass (`runner.py`):** Builds `llama-quantize`, `llama-imatrix`, `llama-server`, and `llama-perplexity` together in Cell 3 (~15s extra) so Cell 4 (Benchmark + WikiText-2 PPL) and Cell 5 (Serve + Tunnel) start with zero compile wait.
+- **Thinking-Model Safe Token Budgets (`eval/frontier_suite.py`):** Raised `max_tokens` across all 9 suites (`512`–`2048`) and recorded `finish_reason` so reasoning models emitting `<think>...</think>` (Qwen4, Qwen3, DeepSeek-R1) are never truncated mid-thought before answering.
+- **Per-Slot Context Auto-Scaling + Q8 KV Cache (`serve/server.py` & `eval/hf_evaluator.py`):** Automatically sets `llama-server -c >= 4096 * parallel` with `-fa on -ctk q8_0 -ctv q8_0` (halving KV-cache VRAM while preventing HTTP 400 context errors on concurrent Long-Context Needle & MATH-500 requests).
+
 ## [4.0.2] - 2026-12-16 (Hotfix: 30x Faster Slice-Based Knapsack Profiling, imatrix-Free Fallback & Gated-Q BRECQ Safety)
 ### Fixed
 - **30× Faster Zero-Full-Read KL-Knapsack Profiling (`src/ultronforge/compress/gguf_knapsack.py`):** Switched `profile_checkpoint_for_knapsack` from full `f.get_tensor(k)` reads (114 GB over Drive FUSE!) to targeted `f.get_slice(k)` metadata + compact slice sampling (< 5 seconds instead of 20+ minutes).

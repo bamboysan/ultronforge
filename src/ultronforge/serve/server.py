@@ -805,11 +805,12 @@ def build_llama_server_command(
     n_gpu_layers: int = 99,
     parallel: int = 4,
     flash_attn: bool = True,
+    kv_cache_type: Optional[str] = "q8_0",
     jinja: bool = True,
     metrics: bool = True,
     api_key: Optional[str] = None,
 ) -> list[str]:
-    """Construct production `llama-server` CLI arguments (Flash Attention, Jinja chat templates, parallel slots, Prometheus metrics)."""
+    """Construct production `llama-server` CLI arguments (Flash Attention, Q8 KV cache, Jinja templates, parallel slots, metrics)."""
     cmd = [
         str(llama_srv),
         "-m",
@@ -827,6 +828,8 @@ def build_llama_server_command(
     ]
     if flash_attn:
         cmd.extend(["-fa", "on"])
+        if kv_cache_type:
+            cmd.extend(["-ctk", kv_cache_type, "-ctv", kv_cache_type])
     if jinja:
         cmd.append("--jinja")
     if metrics:
@@ -902,6 +905,7 @@ class ManagedLlamaServer:
         self.n_gpu_layers = int(n_gpu_layers)
         self.parallel = max(1, int(parallel))
         self.flash_attn = flash_attn
+        self.kv_cache_type = "q8_0" if flash_attn else None
         self.jinja = jinja
         self.metrics = metrics
         self.api_key = api_key
@@ -924,7 +928,7 @@ class ManagedLlamaServer:
     def base_url(self) -> str:
         return f"{self.root_url}/v1"
 
-    def _spawn(self, llama_srv: str, *, flash_attn: bool, jinja: bool) -> subprocess.Popen[str]:
+    def _spawn(self, llama_srv: str, *, flash_attn: bool, jinja: bool, kv_cache_type: Optional[str] = "q8_0") -> subprocess.Popen[str]:
         self.tail_logs = []
         self.command = build_llama_server_command(
             llama_srv,
@@ -935,6 +939,7 @@ class ManagedLlamaServer:
             n_gpu_layers=self.n_gpu_layers,
             parallel=self.parallel,
             flash_attn=flash_attn,
+            kv_cache_type=kv_cache_type,
             jinja=jinja,
             metrics=self.metrics,
             api_key=self.api_key,
@@ -964,7 +969,7 @@ class ManagedLlamaServer:
 
     def start(self) -> "ManagedLlamaServer":
         llama_srv = self._llama_srv_bin or ensure_llama_cpp_binaries(("llama-server",))["llama-server"]
-        self.proc = self._spawn(llama_srv, flash_attn=self.flash_attn, jinja=self.jinja)
+        self.proc = self._spawn(llama_srv, flash_attn=self.flash_attn, jinja=self.jinja, kv_cache_type=self.kv_cache_type)
         try:
             wait_for_server_health(
                 self.root_url,
@@ -975,8 +980,8 @@ class ManagedLlamaServer:
         except RuntimeError as first_err:
             joined = " ".join(self.tail_logs).lower()
             if (self.flash_attn or self.jinja) and ("invalid" in joined or "unknown" in joined or "error" in joined):
-                print("[Serve GGUF] Retrying llama-server with legacy-compatible flags (without -fa/--jinja)...", flush=True)
-                self.proc = self._spawn(llama_srv, flash_attn=False, jinja=False)
+                print("[Serve GGUF] Retrying llama-server with legacy-compatible flags (without -fa/-ctk/--jinja)...", flush=True)
+                self.proc = self._spawn(llama_srv, flash_attn=False, jinja=False, kv_cache_type=None)
                 wait_for_server_health(
                     self.root_url,
                     proc=self.proc,

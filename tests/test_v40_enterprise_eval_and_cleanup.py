@@ -240,7 +240,7 @@ def test_v40_nine_suite_runner_jsonl_crash_resume_and_hf_card_merge(tmp_path: Pa
 
 
 def test_v40_managed_llama_server_health_gate_and_gguf_finder(tmp_path: Path) -> None:
-    # 1. Production llama-server CLI command builder
+    # 1. Production llama-server CLI command builder (Flash Attn + Q8 KV cache + Jinja + parallel + metrics)
     cmd = build_llama_server_command(
         "llama-server",
         tmp_path / "model.gguf",
@@ -254,9 +254,48 @@ def test_v40_managed_llama_server_health_gate_and_gguf_finder(tmp_path: Path) ->
         api_key="tok123",
     )
     assert "-fa" in cmd and "on" in cmd
+    assert "-ctk" in cmd and "q8_0" in cmd and "-ctv" in cmd
     assert "--jinja" in cmd and "--metrics" in cmd
     assert "--parallel" in cmd and "4" in cmd
     assert "--api-key" in cmd and "tok123" in cmd
+
+    # 1b. Verify exact llama-quantize preset vs ggml_type enum separation (v4.1.0)
+    from ultronforge.compress.gguf_knapsack import (
+        KnapsackMixedPrecisionPlan,
+        hf_key_to_gguf_name,
+        to_llama_quantize_preset,
+        to_llama_tensor_type_enum,
+    )
+
+    assert to_llama_quantize_preset("Q4_K") == "Q4_K_M"
+    assert to_llama_quantize_preset("Q3_K") == "Q3_K_M"
+    assert to_llama_quantize_preset("Q5_K") == "Q5_K_M"
+    assert to_llama_quantize_preset("IQ4_XS") == "IQ4_XS"
+    assert to_llama_tensor_type_enum("Q4_K_M") == "Q4_K"
+    assert to_llama_tensor_type_enum("IQ2_M") == "IQ2_S"
+    assert to_llama_tensor_type_enum("IQ3_XS") == "IQ3_XXS"
+    assert hf_key_to_gguf_name("model.language_model.norm.weight") == "output_norm.weight"
+    plan_sample = KnapsackMixedPrecisionPlan(
+        target_bytes=1000,
+        predicted_bytes=950,
+        total_params=100,
+        effective_bpw=3.2,
+        dominant_base_quant="Q3_K",
+        total_distortion=1.0,
+        uniform_baseline_distortion=2.0,
+        distortion_reduction_ratio=2.0,
+        gguf_assignments={
+            "output.weight": "Q6_K",
+            "token_embd.weight": "Q6_K",
+            "blk.0.attn_v.weight": "Q4_K_M",
+            "blk.1.ffn_down_exps.weight": "IQ2_M",
+            "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight": "IQ2_XXS",
+        },
+    )
+    q_flags = " ".join(plan_sample.to_llama_quantize_flags())
+    assert "ngram_embedding" not in q_flags
+    assert "=Q4_K\"" in q_flags and "=IQ2_S\"" in q_flags
+    assert "=IQ2_M\"" not in q_flags and "=Q4_K_M\"" not in q_flags
 
     # 2. find_gguf_file skips mmproj sidecar and picks split-00001 or largest GGUF
     d1 = tmp_path / "repo_mmproj"
@@ -303,7 +342,7 @@ def test_v40_managed_llama_server_health_gate_and_gguf_finder(tmp_path: Path) ->
 
 def test_v40_colab_notebook_studio_ui_and_legacy_cleanup_audit() -> None:
     root = Path(__file__).resolve().parents[1]
-    assert __version__.startswith("4.0.")
+    assert __version__.startswith("4.")
 
     # 1. Legacy v0.1 prototype bloat is truly removed!
     for removed_rel in (

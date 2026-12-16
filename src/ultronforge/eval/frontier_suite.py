@@ -181,6 +181,7 @@ class CompletionTelemetry:
     decode_tok_s: float = 0.0
     prefill_tok_s: float = 0.0
     ttft_ms: float = 0.0
+    finish_reason: str = "stop"
     error: Optional[str] = None
 
 
@@ -722,7 +723,7 @@ def _build_needle_haystack_item(idx: int, depth_pct: int, num_distractors: int =
         ),
         reference=secret_code,
         metadata={"sub_kind": "needle", "depth_pct": depth_pct, "context_chars": len(doc)},
-        max_tokens=64,
+        max_tokens=512,
     )
 
 
@@ -950,7 +951,7 @@ def load_frontier_suite_items(
                         prompt=f"Question: {row['question']}\n\nOptions:\n{opt_txt}\n\nProvide your reasoning and finish with 'Answer: <letter>'.",
                         reference=ans,
                         metadata={"category": row.get("category", "general")},
-                        max_tokens=512,
+                        max_tokens=1536,
                     )
                 )
             return items
@@ -972,7 +973,7 @@ def load_frontier_suite_items(
                         prompt=f"Subject: {row.get('subject', 'general')}\nQuestion: {row['question']}\n\n{opt_txt}\n\nEnd with 'Answer: <A/B/C/D>'.",
                         reference=letters[ans_idx],
                         metadata={"subject": row.get("subject", "general")},
-                        max_tokens=256,
+                        max_tokens=1024,
                     )
                 )
             return items
@@ -989,7 +990,7 @@ def load_frontier_suite_items(
                         system_prompt="Solve the math word problem step by step and end with '#### <final number>'.",
                         prompt=f"{row['question']}\n\nShow brief steps and end with '#### <number>'.",
                         reference=row["answer"],
-                        max_tokens=512,
+                        max_tokens=1536,
                     )
                 )
             return items
@@ -1007,7 +1008,7 @@ def load_frontier_suite_items(
                         prompt=f"{row['problem']}\n\nPut your final simplified answer inside \\boxed{{...}}.",
                         reference=row["answer"],
                         metadata={"subject": row.get("subject", ""), "level": row.get("level", "")},
-                        max_tokens=1024,
+                        max_tokens=2048,
                     )
                 )
             return items
@@ -1057,7 +1058,7 @@ def load_frontier_suite_items(
                         system_prompt="You are a PhD scientist. Solve rigorously and finish with 'Answer: X'.",
                         prompt=prompt.strip(),
                         reference=correct_letter,
-                        max_tokens=1024,
+                        max_tokens=2048,
                     )
                 )
             return items
@@ -1086,7 +1087,7 @@ def load_frontier_suite_items(
                             "test_code": row["test"],
                             "entry_point": row["entry_point"],
                         },
-                        max_tokens=768,
+                        max_tokens=1536,
                     )
                 )
             return items
@@ -1132,7 +1133,7 @@ def load_frontier_suite_items(
                         prompt=f"Problem: {row.get('question_title', '')}\n\n{row.get('question_content', '')}\n\n{mode_hint}",
                         reference={"fn_name": fn_name, "test_cases": tcs[:8]},
                         metadata={"difficulty": row.get("difficulty", "")},
-                        max_tokens=1024,
+                        max_tokens=2048,
                     )
                 )
                 if len(items) >= limit:
@@ -1154,7 +1155,7 @@ def load_frontier_suite_items(
                             "instruction_id_list": list(row["instruction_id_list"]),
                             "kwargs": list(row["kwargs"]),
                         },
-                        max_tokens=768,
+                        max_tokens=1536,
                     )
                 )
             return items
@@ -1180,7 +1181,7 @@ def load_frontier_suite_items(
                         system_prompt="Respond ONLY with a strict JSON object and no extra prose.",
                         prompt=p_txt,
                         metadata={"sub_kind": "tool_call", "required_fields": req_f},
-                        max_tokens=128,
+                        max_tokens=512,
                     )
                 )
             # 3. Fill remainder with Big-Bench Hard (lukaemon/bbh)
@@ -1203,7 +1204,7 @@ def load_frontier_suite_items(
                                     prompt=f"{row['input']}\n\nConclude with 'Answer: <answer>'.",
                                     reference=row["target"],
                                     metadata={"sub_kind": "bbh", "task": bt},
-                                    max_tokens=512,
+                                    max_tokens=1536,
                                 )
                             )
                     except Exception:
@@ -1262,9 +1263,10 @@ def build_openai_telemetry_client(
                 elapsed = max(time.perf_counter() - t0, 1e-4)
                 choice = (body.get("choices") or [{}])[0]
                 msg = choice.get("message") or {}
+                finish_reason = str(choice.get("finish_reason") or "stop")
                 text = str(msg.get("content") or "")
-                # Support servers separating reasoning_content from content
-                if not text and msg.get("reasoning_content"):
+                # Support servers separating reasoning_content from content (llama-server --jinja)
+                if not text.strip() and msg.get("reasoning_content"):
                     text = str(msg["reasoning_content"])
                 usage = body.get("usage") or {}
                 p_toks = int(usage.get("prompt_tokens") or 0)
@@ -1287,6 +1289,7 @@ def build_openai_telemetry_client(
                     decode_tok_s=dec_tps,
                     prefill_tok_s=pre_tps,
                     ttft_ms=ttft_ms,
+                    finish_reason=finish_reason,
                 )
             except Exception as exc:
                 last_err = str(exc)
@@ -1434,6 +1437,7 @@ def run_frontier_benchmark_suite(
                 "prompt_tokens": tel.prompt_tokens,
                 "completion_tokens": tel.completion_tokens,
                 "elapsed_sec": round(tel.elapsed_sec, 3),
+                "finish_reason": tel.finish_reason,
                 "error": tel.error,
                 "response_preview": tel.text[:220],
             }
