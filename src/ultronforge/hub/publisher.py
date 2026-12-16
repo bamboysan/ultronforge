@@ -157,10 +157,24 @@ Open `notebooks/serve_ultronforge_colab.ipynb` in Google Colab (GPU runtime), pa
             ks_r = actual_artifact.get("knapsack_plan") or {}
             bullets = []
             if rot_r.get("applied"):
-                bullets.append(
-                    f"- **Offline-Fusable Orthogonal Rotation:** Applied (`{rot_r.get('rotated_tensors')}` tensors, "
-                    f"outlier kurtosis reduced `{rot_r.get('outlier_kurtosis_reduction')}x`, **0% runtime overhead**)"
-                )
+                g_sub = rot_r.get("global_rotation", rot_r)
+                if g_sub.get("applied"):
+                    bullets.append(
+                        f"- **Offline-Fusable Orthogonal Rotation:** Applied (`{g_sub.get('rotated_tensors')}` tensors, "
+                        f"outlier kurtosis reduced `{g_sub.get('outlier_kurtosis_reduction')}x`, **0% runtime overhead**)"
+                    )
+                ia_sub = rot_r.get("intra_attention_rotation") or {}
+                if ia_sub.get("applied"):
+                    bullets.append(
+                        f"- **Intra-MLA / GQA Q_VO Orthogonal Rotation:** `{ia_sub.get('vo_layers_rotated', 0)}` V–O layers + "
+                        f"`{ia_sub.get('mla_kv_rotated', 0)}` MLA latent layers (**0% runtime overhead**)"
+                    )
+                sw_sub = rot_r.get("swiglu_gauge") or {}
+                if sw_sub.get("applied"):
+                    bullets.append(
+                        f"- **SwiGLU Balanced Gauge Sorting & Equalization:** `{sw_sub.get('swiglu_2d_triplets', 0)}` 2D + "
+                        f"`{sw_sub.get('swiglu_3d_moe_banks', 0)}` 3D MoE banks (column spread `{sw_sub.get('spread_reduction_ratio')}x` tighter, **0 extra bytes**)"
+                    )
             if ks_r:
                 bullets.append(
                     f"- **KL-Knapsack Mixed-Precision Plan:** `{ks_r.get('effective_bpw')} bpw` "

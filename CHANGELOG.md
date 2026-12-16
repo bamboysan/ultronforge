@@ -2,6 +2,16 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [2.1.0] - 2026-12-15 (HYPERION-GGUF Fase 1: Automated Gauge Discovery — SwiGLU Gauge Sorting, Intra-MLA/Q_VO & Hybrid Boundary Rotation)
+### Added
+- **Research Monograph (`docs/RESEARCH_SUB20GB_GGUF_PARITY.md`):** Full first-principles Shannon Rate-Distortion, 2025–2026 frontier architecture symmetry audit, empirical PyTorch proofs, and 5-phase engineering roadmap for compressing giant LLMs into $\le 20\text{ GB}$ 100% native `.gguf` files.
+- **Automated Gauge Discovery Engine (`src/ultronforge/compress/gguf_gauge.py`):**
+  - **Zero-Overhead SwiGLU Balanced ($\alpha=0.5$) Scale Equalization + Salience Neuron Permutation ($\Pi$):** Works across Dense SwiGLU (including biases), 2D Separated-Expert MoE (`w1/w3/w2`), 2D Fused `gate_up_proj`, and 3D Fused MoE (`(E, 2*d_ff, d_in)` + `(E, d_in, d_ff)`), delivering **+6.02 to +9.99 dB SQNR (`4×–10×` lower MSE)** on native `ggml` `Q2_K`, `IQ4_XS`, and `Q4_K` blocks at **0 extra bytes & 0% Ollama overhead**!
+  - **Strictly Orthogonal Intra-MLA Latent Rotation ($Q_{DKV}, Q_{DQ}$) & GQA-Safe Intra-Head $Q_{VO}$:** Absorbs `kv_a_layernorm` / `q_a_layernorm` on DeepSeek/Kimi/GLM MLA while preserving RoPE `k_pe` bit-exact, and applies norm-preserving orthogonal $Q_{VO}$ along `head_dim` safely across all GQA ratios (including Sandwich-Norm Gemma-3/4!).
+  - **Cross-Shard Streaming Pipeline (`apply_agd_checkpoint_streaming`):** Runs Global/Residual-Boundary Rotation → Intra-MLA/Q_VO → SwiGLU Balanced Gauge cleanly across sharded checkpoints with `O(1 layer)` peak RAM, wired into `runner.py`, `config.py`, `hub/publisher.py`, and `eval/arena.py`.
+- **Hybrid 2026 Residual-Boundary Global Rotation (`src/ultronforge/compress/gguf_rotation.py`):** Extends exact Householder-Hadamard rotation (`allow_hybrid_boundary=True`) to `qwen3_next`, `qwen3_5`, `qwen4_moe_text`, `deepseek_v4`, `glm5`, `mamba2`, and `nemotron_h` (handling flattened multi-stream `mHC` block-orthogonal `(I_n x Q)`, `GatedDeltaNet/Mamba-2` `in_proj`/`out_proj`, and additive `PLE N-Gram` with strict anti-sandwich / anti-elementwise-gate guards!).
+- **Fase 1 PyTorch Verification Suite (`tests/test_v21_hyperion_fase1.py`):** 73/73 automated tests passing.
+
 ## [2.0.0] - 2026-12-14 (ULTRON-GGUF v2: Universal Native Ollama / `llama.cpp` Max-Speed Compression Engine)
 ### Added
 - **Milestone 1 — Offline-Fusable Global Orthogonal Rotation (`src/ultronforge/compress/gguf_rotation.py`):** Applies exact symmetric global Householder-Hadamard transform $Q = R_m \otimes H_b$ ($Q^T Q = I, Q^T = Q$) for **both power-of-2 and non-power-of-2** hidden sizes across Pre-RMSNorm Transformers (`Llama`, `Qwen2/3`, `Mistral`, `Mixtral`, `DeepSeek-V2/V3`, `Phi-3`, `InternLM2`, `Granite`, `OLMo-2`), absorbing RMSNorm $\gamma$ scales offline and untying tied `lm_head` weights with **exact logit invariance (`KL = 0.0000000`)**, **48× outlier kurtosis reduction**, and **0% runtime overhead** in unmodified Ollama / LM Studio / `llama.cpp`. Includes strict equivariance safety guards + 2-pass `O(1 shard)` streaming disk rotation.

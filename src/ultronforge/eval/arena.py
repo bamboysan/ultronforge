@@ -1285,6 +1285,10 @@ def run_gguf_v2_benchmark(
     and 0% runtime overhead in unmodified Ollama / LM Studio / `llama.cpp`!
     """
     import torch
+    from ultronforge.compress.gguf_gauge import (
+        apply_intra_attention_rotation_state_dict,
+        apply_swiglu_gauge_state_dict,
+    )
     from ultronforge.compress.gguf_knapsack import TensorSensitivityItem, hf_key_to_gguf_name, solve_knapsack_mixed_precision
     from ultronforge.compress.gguf_obc import (
         pack_ggml_tensor,
@@ -1303,6 +1307,8 @@ def run_gguf_v2_benchmark(
         "hidden_size": hidden,
         "intermediate_size": inter,
         "num_hidden_layers": num_layers,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 4,
         "vocab_size": vocab,
         "tie_word_embeddings": False,
     }
@@ -1356,12 +1362,14 @@ def run_gguf_v2_benchmark(
     with torch.no_grad():
         logits_ref = _forward_prermsnorm_lm(bf16_state, tokens_eval, num_layers=num_layers)
 
-    # Offline-Fusable Global Orthogonal Rotation (0% runtime overhead, exact logit invariance!)
+    # Full Fase 1 Automated Gauge Discovery (Global Orthogonal Rotation + Intra-Head Q_VO + SwiGLU Balanced Gauge Sorting — 0% overhead!)
     rot_state_cpu, _, rot_report = fuse_orthogonal_rotation_state_dict(
         {k: v.cpu() for k, v in bf16_state.items()},
         raw_cfg,
         device=str(dev),
     )
+    rot_state_cpu, intra_report = apply_intra_attention_rotation_state_dict(rot_state_cpu, raw_cfg, device=str(dev))
+    rot_state_cpu, swiglu_report = apply_swiglu_gauge_state_dict(rot_state_cpu, raw_cfg, device=str(dev))
     rot_state = {k: v.to(dev) for k, v in rot_state_cpu.items()}
     with torch.no_grad():
         logits_rot = _forward_prermsnorm_lm(rot_state, tokens_eval, num_layers=num_layers)
@@ -1480,6 +1488,8 @@ def run_gguf_v2_benchmark(
         "seed": seed,
         "device": str(dev),
         "rotation_report": rot_report,
+        "intra_attention_report": intra_report,
+        "swiglu_gauge_report": swiglu_report,
         "rotation_invariance_kl": rot_invariance["kl_div"],
         "knapsack_summary": ks_plan.to_dict(),
         "results": rows,

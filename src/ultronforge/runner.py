@@ -593,32 +593,54 @@ def run_compression_pipeline(
                     print(f"[Resume Guard] Final GGUF {out_gguf.name} incomplete/missing -> re-running cleanly...", flush=True)
                     state.unmark_stage_done(gguf_out_stage)
 
-                # --- ULTRON-GGUF v2 Stage 1: Offline-Fusable Global Orthogonal Rotation (0% runtime overhead!) ---
+                # --- HYPERION-GGUF Fase 1: Automated Gauge Discovery (AGD — 0% Ollama runtime overhead!) ---
                 gguf_src_dir = source_dir
-                rotated_dir = active_root / "rotated_checkpoint"
-                if qcfg.enable_fusable_rotation and target_fmt not in ("F16", "BF16") and recipe.compress.rotation_mode != "none":
-                    rot_meta = state.get_stage_meta("gguf_rotated_done")
-                    if state.is_stage_done("gguf_rotated_done") and (rotated_dir / "config.json").exists():
+                rotated_dir = active_root / "agd_gauge_checkpoint"
+                any_agd_req = (
+                    (qcfg.enable_fusable_rotation or qcfg.enable_intra_vo_mla_rotation or qcfg.enable_swiglu_gauge)
+                    and target_fmt not in ("F16", "BF16")
+                    and recipe.compress.rotation_mode != "none"
+                )
+                if any_agd_req:
+                    rot_meta = state.get_stage_meta("gguf_agd_done")
+                    if state.is_stage_done("gguf_agd_done") and (rotated_dir / "config.json").exists():
                         gguf_src_dir = rotated_dir
                         rotation_report = rot_meta.get("report")
-                        print(f"[ULTRON-GGUF v2] Reusing verified orthogonally-rotated checkpoint -> {rotated_dir}", flush=True)
+                        print(f"[HYPERION-GGUF AGD] Reusing verified zero-overhead gauge checkpoint -> {rotated_dir}", flush=True)
                     else:
-                        from ultronforge.compress.gguf_rotation import rotate_checkpoint_streaming
+                        from ultronforge.compress.gguf_gauge import apply_agd_checkpoint_streaming
 
-                        print(f"[ULTRON-GGUF v2] Checking Pre-RMSNorm equivariance for Offline-Fusable Global Orthogonal Rotation...", flush=True)
-                        rot_res = rotate_checkpoint_streaming(source_dir, rotated_dir, device=device)
-                        rotation_report = rot_res
-                        if rot_res.get("applied"):
+                        print(
+                            "[HYPERION-GGUF AGD] Running Automated Gauge Discovery "
+                            "(Global/Residual-Boundary Rotation + Intra-MLA/Q_VO + SwiGLU Balanced Gauge Sorting)...",
+                            flush=True,
+                        )
+                        agd_res = apply_agd_checkpoint_streaming(
+                            source_dir,
+                            rotated_dir,
+                            enable_global_rotation=bool(qcfg.enable_fusable_rotation),
+                            allow_hybrid_boundary_rotation=True,
+                            enable_intra_vo_mla_rotation=bool(qcfg.enable_intra_vo_mla_rotation),
+                            enable_swiglu_gauge=bool(qcfg.enable_swiglu_gauge),
+                            device=device,
+                        )
+                        rotation_report = agd_res
+                        if agd_res.get("applied"):
                             gguf_src_dir = rotated_dir
-                            state.mark_stage_done("gguf_rotated_done", str(rotated_dir), meta={"report": rot_res})
+                            state.mark_stage_done("gguf_agd_done", str(rotated_dir), meta={"report": agd_res})
+                            g_r = agd_res.get("global_rotation", {})
+                            ia_r = agd_res.get("intra_attention_rotation", {})
+                            sw_r = agd_res.get("swiglu_gauge", {})
                             print(
-                                f"[ULTRON-GGUF v2] Global Orthogonal Rotation APPLIED ({rot_res['rotated_tensors']} tensors, "
-                                f"kurtosis {rot_res['mean_kurtosis_before']} -> {rot_res['mean_kurtosis_after']}, "
-                                f"{rot_res['outlier_kurtosis_reduction']}x smoother, 0% Ollama overhead)!",
+                                f"[HYPERION-GGUF AGD] Applied (0% Ollama overhead!): "
+                                f"GlobalRot={g_r.get('applied')} ({g_r.get('outlier_kurtosis_reduction', 1.0)}x smoother) | "
+                                f"Intra-MLA/VO={ia_r.get('vo_layers_rotated', 0)} VO + {ia_r.get('mla_kv_rotated', 0)} MLA | "
+                                f"SwiGLU Gauge={sw_r.get('swiglu_2d_triplets', 0)} 2D + {sw_r.get('swiglu_3d_moe_banks', 0)} 3D MoE "
+                                f"(spread {sw_r.get('spread_reduction_ratio', 1.0)}x tighter)!",
                                 flush=True,
                             )
                         else:
-                            print(f"[ULTRON-GGUF v2] Rotation cleanly bypassed ({rot_res.get('reason')}); continuing with standard weights.", flush=True)
+                            print("[HYPERION-GGUF AGD] No gauge transforms applicable; continuing with standard weights.", flush=True)
 
                 # --- ULTRON-GGUF v2 Stage 2: Automated KL-Divergence Knapsack Mixed-Precision Allocation ---
                 knapsack_plan = None

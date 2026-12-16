@@ -44,6 +44,21 @@ EXACT_PRERMSNORM_MODEL_TYPES: frozenset[str] = frozenset(
     }
 )
 
+# 2025-2026 Hybrid Architectures where Residual-Boundary Global Rotation commutes with mHC,
+# GatedDeltaNet / Mamba-2 (internal conv1d between in_proj & out_proj), and additive PLE N-Gram!
+HYBRID_BOUNDARY_MODEL_TYPES: frozenset[str] = frozenset(
+    {
+        "qwen3_next",
+        "qwen3_5",
+        "qwen3_5_moe",
+        "qwen4_moe_text",
+        "deepseek_v4",
+        "glm5",
+        "mamba2",
+        "nemotron_h",
+    }
+)
+
 _LAYER_IDX_RE = re.compile(r"\.layers\.(\d+)\.")
 
 
@@ -131,8 +146,15 @@ class RotationCompatibility:
 def check_rotation_compatibility(
     raw_cfg: dict[str, Any],
     weight_keys: list[str] | set[str],
+    *,
+    allow_hybrid_boundary: bool = False,
 ) -> RotationCompatibility:
-    """Strictly verify whether a checkpoint supports 100% lossless offline-fusable residual rotation."""
+    """Strictly verify whether a checkpoint supports 100% lossless offline-fusable residual rotation.
+
+    When `allow_hybrid_boundary=True`, also permits 2025-2026 Residual-Boundary Rotation on verified
+    `mHC + GatedDeltaNet/Mamba-2 + additive PLE` architectures—while ALWAYS rejecting sandwich norms,
+    LayerNorm biases, and elementwise per-channel residual gates!
+    """
     text_cfg = raw_cfg.get("text_config", raw_cfg) if isinstance(raw_cfg.get("text_config"), dict) else raw_cfg
     mtype = str(text_cfg.get("model_type", raw_cfg.get("model_type", "unknown"))).lower()
     hidden = int(text_cfg.get("hidden_size", 0) or 0)
@@ -140,7 +162,8 @@ def check_rotation_compatibility(
 
     if hidden <= 0:
         return RotationCompatibility(False, mtype, hidden, "Missing or invalid `hidden_size` in config.json.")
-    if mtype not in EXACT_PRERMSNORM_MODEL_TYPES:
+    allowed_types = (EXACT_PRERMSNORM_MODEL_TYPES | HYBRID_BOUNDARY_MODEL_TYPES) if allow_hybrid_boundary else EXACT_PRERMSNORM_MODEL_TYPES
+    if mtype not in allowed_types:
         return RotationCompatibility(
             False,
             mtype,
@@ -148,19 +171,28 @@ def check_rotation_compatibility(
             f"Architecture `{mtype}` is not in the strictly verified Pre-RMSNorm rotation set; safely bypassing residual rotation.",
         )
 
-    # Reject any architecture with LayerNorm biases, hybrid DeltaNet/Mamba, HyperConnections, or sandwich norms
-    forbidden_substrings = (
+    # Always forbidden: sandwich norms & per-channel elementwise residual gates (break orthogonality!)
+    always_forbidden = (
+        "post_feedforward_layernorm",
+        "pre_feedforward_layernorm",
+        "layer_scale",
+        "ple_gate",
+        "residual_gate",
+    )
+    hybrid_only_substrings = (
         "hyper_connection",
         "linear_attn",
         "mamba",
         "ple_embedding",
         "ngram_embedding",
-        "post_feedforward_layernorm",
-        "pre_feedforward_layernorm",
     )
     for k in keys:
         low = k.lower()
-        if any(f in low for f in forbidden_substrings):
+        if any(f in low for f in always_forbidden):
+            return RotationCompatibility(
+                False, mtype, hidden, f"Detected non-equivariant sandwich/elementwise component `{k}`; safely bypassing residual rotation."
+            )
+        if (not allow_hybrid_boundary) and any(f in low for f in hybrid_only_substrings):
             return RotationCompatibility(
                 False, mtype, hidden, f"Detected non-equivariant hybrid/sandwich component `{k}`; safely bypassing residual rotation."
             )
@@ -180,29 +212,38 @@ def check_rotation_compatibility(
     tie_emb = bool(text_cfg.get("tie_word_embeddings", raw_cfg.get("tie_word_embeddings", False)))
     needs_untie = (not has_lm_head) or tie_emb
 
+    mode_desc = "Residual-Boundary Hybrid + Pre-RMSNorm" if (allow_hybrid_boundary and mtype in HYBRID_BOUNDARY_MODEL_TYPES) else "Verified Pre-RMSNorm Transformer"
     return RotationCompatibility(
         compatible=True,
         model_type=mtype,
         hidden_size=hidden,
-        reason="Verified Pre-RMSNorm Transformer: 100% algebraically exact offline-fusable orthogonal rotation enabled.",
+        reason=f"{mode_desc}: 100% algebraically exact offline-fusable orthogonal rotation enabled.",
         needs_untie_lm_head=needs_untie,
     )
 
 
-def _classify_residual_tensor(key: str, hidden_size: int, shape: tuple[int, ...]) -> tuple[str, Optional[int]]:
+def _classify_residual_tensor(
+    key: str,
+    hidden_size: int,
+    shape: tuple[int, ...],
+    *,
+    allow_hybrid_boundary: bool = False,
+) -> tuple[str, Optional[int]]:
     """Classify how a tensor interacts with the residual stream (norm absorption + orthogonal rotation Q).
 
     Returns `(role, layer_idx)`:
-      - `"embed"`: `embed_tokens.weight` (`[V, d]`) -> right-multiply by Q
+      - `"embed"`: `embed_tokens.weight` & additive `ple_embedding.ngram_embedding` (`[V, d]`) -> right-multiply by Q
       - `"lm_head"`: `lm_head.weight` (`[V, d]`) -> absorb final norm, then right-multiply by Q
       - `"final_norm"`: `model.norm.weight` (`[d]`) -> absorbed into `lm_head`, reset to 1
-      - `"attn_norm"`: `layers.L.input_layernorm.weight` (`[d]`) -> absorbed into attn inputs, reset to 1
+      - `"attn_norm"`: `layers.L.input_layernorm.weight` (`[d]`) -> absorbed into attn / linear_attn inputs, reset to 1
       - `"mlp_norm"`: `layers.L.post_attention_layernorm.weight` (`[d]`) -> absorbed into mlp inputs, reset to 1
-      - `"attn_in"`: `q/k/v/qkv/q_a/kv_a_proj.weight` (`[*, d]`) -> absorb `attn_norm`, then right-multiply by Q
-      - `"mlp_in"`: `gate/up/gate_up/router/experts.*.gate/up` (`[..., *, d]`) -> absorb `mlp_norm`, then right-multiply by Q
-      - `"res_out_w"`: `o_proj.weight`, `down_proj.weight`, `experts.down_proj` (`[..., d, *]`) -> left-multiply by Q^T (dim -2)
-      - `"res_out_b"`: `o_proj.bias`, `down_proj.bias` (`[d]`) -> multiply by Q^T
-      - `"passthrough"`: untouched (RoPE, Q/K norms, biases of input projs, etc.)
+      - `"mhc_norm"`: `layers.L.*hyper_connection*norm.weight` (`[d]` or `[n*d]`) -> absorbed into mHC dynamic proj, reset to 1
+      - `"mhc_in"`: `layers.L.*hyper_connection*.weight` (`[*, d]` or `[*, n*d]`) -> absorb `mhc_norm`, block-rotate `(I_n x Q)`
+      - `"attn_in"`: `q/k/v/qkv/q_a/kv_a_proj.weight` + hybrid `linear_attn.in_proj*` / `mamba.in_proj` (`[*, d]`) -> absorb `attn_norm`, right-multiply by Q
+      - `"mlp_in"`: `gate/up/gate_up/router/experts.*.gate/up` (`[..., *, d]`) -> absorb `mlp_norm`, right-multiply by Q
+      - `"res_out_w"`: `o_proj`, `down_proj`, `linear_attn.out_proj`, `mamba.out_proj` (`[..., d, *]`) -> left-multiply by Q^T (dim -2)
+      - `"res_out_b"`: `o_proj.bias`, `down_proj.bias`, `linear_attn.out_proj.bias` (`[d]`) -> multiply by Q^T
+      - `"passthrough"`: untouched (internal `conv1d`, `A_log`, `dt_bias`, RoPE, Q/K norms, input biases)
     """
     low = key.lower()
     m_l = _LAYER_IDX_RE.search(low)
@@ -210,6 +251,8 @@ def _classify_residual_tensor(key: str, hidden_size: int, shape: tuple[int, ...]
 
     if low.endswith("embed_tokens.weight") and len(shape) == 2 and shape[1] == hidden_size:
         return "embed", None
+    if allow_hybrid_boundary and ("ngram_embedding" in low or "ple_embedding" in low) and len(shape) == 2 and shape[1] == hidden_size:
+        return "embed", l_idx
     if (low == "lm_head.weight" or low.endswith(".lm_head.weight")) and len(shape) == 2 and shape[1] == hidden_size:
         return "lm_head", None
     if (low.endswith("model.norm.weight") or low == "norm.weight") and len(shape) == 1 and shape[0] == hidden_size:
@@ -221,20 +264,28 @@ def _classify_residual_tensor(key: str, hidden_size: int, shape: tuple[int, ...]
         if low.endswith("post_attention_layernorm.weight") and len(shape) == 1 and shape[0] == hidden_size:
             return "mlp_norm", l_idx
 
-        # Attention input projections reading from `input_layernorm(h)`
+        # Hybrid mHC Hyper-Connections (stream-axis mixing commutes with channel-axis Q!)
+        if allow_hybrid_boundary and ("hyper_connection" in low or ".mhc." in low):
+            if "norm" in low and low.endswith(".weight") and len(shape) == 1 and shape[0] % hidden_size == 0:
+                return "mhc_norm", l_idx
+            if low.endswith(".weight") and len(shape) == 2 and shape[1] % hidden_size == 0:
+                return "mhc_in", l_idx
+
+        # Attention & Hybrid Linear-Attention / Mamba input projections reading from `input_layernorm(h)`
         if len(shape) == 2 and shape[1] == hidden_size and low.endswith(".weight"):
-            if any(
-                s in low
-                for s in (
-                    ".q_proj.weight",
-                    ".k_proj.weight",
-                    ".v_proj.weight",
-                    ".qkv_proj.weight",
-                    ".q_a_proj.weight",
-                    ".kv_a_proj_with_mqa.weight",
-                )
-            ):
+            attn_in_pats = (
+                ".q_proj.weight",
+                ".k_proj.weight",
+                ".v_proj.weight",
+                ".qkv_proj.weight",
+                ".q_a_proj.weight",
+                ".kv_a_proj_with_mqa.weight",
+            )
+            if any(s in low for s in attn_in_pats):
                 return "attn_in", l_idx
+            if allow_hybrid_boundary and any(h in low for h in ("linear_attn.", "mamba.", "mixer.")):
+                if ".in_proj" in low and ".out_proj" not in low:
+                    return "attn_in", l_idx
 
         # MLP / MoE input projections & routers reading from `post_attention_layernorm(h)`
         if len(shape) in (2, 3) and shape[-1] == hidden_size:
@@ -258,22 +309,29 @@ def _classify_residual_tensor(key: str, hidden_size: int, shape: tuple[int, ...]
 
         # Residual output projections writing back into residual stream `h + out`
         if len(shape) in (2, 3) and shape[-2] == hidden_size:
-            if any(
-                low.endswith(s)
-                for s in (
-                    ".o_proj.weight",
-                    ".down_proj.weight",
-                    ".down_proj",
-                    ".w2.weight",
-                )
-            ):
+            out_sufs = (".o_proj.weight", ".down_proj.weight", ".down_proj", ".w2.weight")
+            if any(low.endswith(s) for s in out_sufs):
+                return "res_out_w", l_idx
+            if allow_hybrid_boundary and any(h in low for h in ("linear_attn.", "mamba.", "mixer.")) and low.endswith(".out_proj.weight"):
                 return "res_out_w", l_idx
 
         if len(shape) == 1 and shape[0] == hidden_size:
             if any(low.endswith(s) for s in (".o_proj.bias", ".down_proj.bias", ".w2.bias")):
                 return "res_out_b", l_idx
+            if allow_hybrid_boundary and any(h in low for h in ("linear_attn.", "mamba.", "mixer.")) and low.endswith(".out_proj.bias"):
+                return "res_out_b", l_idx
 
     return "passthrough", l_idx
+
+
+def _apply_block_orthogonal_last_dim_pt(w: Any, hidden_size: int) -> Any:
+    """Apply block-diagonal `(I_n x Q)` along the last dim when `w.shape[-1] == n * hidden_size` (e.g., flattened mHC)."""
+    in_dim = int(w.shape[-1])
+    if in_dim == hidden_size:
+        return apply_global_orthogonal_pt(w, axis=-1)
+    n_blocks = in_dim // hidden_size
+    wb = w.reshape(*w.shape[:-1], n_blocks, hidden_size)
+    return apply_global_orthogonal_pt(wb, axis=-1).reshape(w.shape)
 
 
 def fuse_orthogonal_rotation_state_dict(
@@ -281,14 +339,15 @@ def fuse_orthogonal_rotation_state_dict(
     raw_cfg: dict[str, Any],
     *,
     device: str = "cpu",
+    allow_hybrid_boundary: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """Apply exact offline-fusable RMSNorm absorption + Global Orthogonal Rotation to an in-memory state_dict.
+    """Apply exact offline-fusable RMSNorm absorption + Global/Residual-Boundary Orthogonal Rotation.
 
     Returns `(rotated_state_dict, updated_config, report)`.
     """
     import torch
 
-    compat = check_rotation_compatibility(raw_cfg, state_dict.keys())
+    compat = check_rotation_compatibility(raw_cfg, state_dict.keys(), allow_hybrid_boundary=allow_hybrid_boundary)
     new_cfg = json.loads(json.dumps(raw_cfg))
     if not compat.compatible:
         return dict(state_dict), new_cfg, {"applied": False, "reason": compat.reason, "model_type": compat.model_type}
@@ -299,19 +358,22 @@ def fuse_orthogonal_rotation_state_dict(
     # Pass 1: Collect all RMSNorm vectors (tiny 1D tensors -> negligible RAM!)
     attn_norms: dict[int, torch.Tensor] = {}
     mlp_norms: dict[int, torch.Tensor] = {}
+    mhc_norms: dict[int, torch.Tensor] = {}
     final_norm: Optional[torch.Tensor] = None
     embed_key: Optional[str] = None
     has_lm_head = False
 
     for k, t in state_dict.items():
-        role, l_idx = _classify_residual_tensor(k, d, tuple(t.shape))
+        role, l_idx = _classify_residual_tensor(k, d, tuple(t.shape), allow_hybrid_boundary=allow_hybrid_boundary)
         if role == "attn_norm" and l_idx is not None:
             attn_norms[l_idx] = t.to(device=dev, dtype=torch.float32)
         elif role == "mlp_norm" and l_idx is not None:
             mlp_norms[l_idx] = t.to(device=dev, dtype=torch.float32)
+        elif role == "mhc_norm" and l_idx is not None:
+            mhc_norms[l_idx] = t.to(device=dev, dtype=torch.float32)
         elif role == "final_norm":
             final_norm = t.to(device=dev, dtype=torch.float32)
-        elif role == "embed":
+        elif role == "embed" and k.endswith("embed_tokens.weight"):
             embed_key = k
         elif role == "lm_head":
             has_lm_head = True
@@ -332,11 +394,17 @@ def fuse_orthogonal_rotation_state_dict(
         return float((z**4).mean().item())
 
     for k, t in state_dict.items():
-        role, l_idx = _classify_residual_tensor(k, d, tuple(t.shape))
+        role, l_idx = _classify_residual_tensor(k, d, tuple(t.shape), allow_hybrid_boundary=allow_hybrid_boundary)
         orig_dt = t.dtype
-        if role in ("attn_norm", "mlp_norm", "final_norm"):
+        if role in ("attn_norm", "mlp_norm", "mhc_norm", "final_norm"):
             out_state[k] = torch.ones_like(t)
             absorbed_norms += 1
+        elif role == "mhc_in":
+            w = t.to(device=dev, dtype=torch.float32)
+            if l_idx is not None and l_idx in mhc_norms and mhc_norms[l_idx].shape[0] == w.shape[-1]:
+                w = w * mhc_norms[l_idx].unsqueeze(0)
+            out_state[k] = _apply_block_orthogonal_last_dim_pt(w, d).to(device="cpu", dtype=orig_dt).contiguous()
+            rotated_count += 1
         elif role == "embed":
             w = t.to(device=dev, dtype=torch.float32)
             out_state[k] = apply_global_orthogonal_pt(w, axis=-1).to(device="cpu", dtype=orig_dt).contiguous()
@@ -423,6 +491,7 @@ def rotate_checkpoint_streaming(
     output_dir: str | Path,
     *,
     device: Optional[str] = None,
+    allow_hybrid_boundary: bool = False,
 ) -> dict[str, Any]:
     """Stream-rotate a sharded Hugging Face `.safetensors` checkpoint onto disk with O(1 shard) peak RAM!
 
@@ -450,7 +519,7 @@ def rotate_checkpoint_streaming(
             with safe_open(str(src / sn), framework="pt", device="cpu") as f:
                 weight_keys.extend(f.keys())
 
-    compat = check_rotation_compatibility(raw_cfg, weight_keys)
+    compat = check_rotation_compatibility(raw_cfg, weight_keys, allow_hybrid_boundary=allow_hybrid_boundary)
     if not compat.compatible:
         return {"applied": False, "reason": compat.reason, "model_type": compat.model_type, "output_dir": str(src)}
 
@@ -462,6 +531,7 @@ def rotate_checkpoint_streaming(
     d = compat.hidden_size
     attn_norms: dict[int, torch.Tensor] = {}
     mlp_norms: dict[int, torch.Tensor] = {}
+    mhc_norms: dict[int, torch.Tensor] = {}
     final_norm: Optional[torch.Tensor] = None
     embed_key: Optional[str] = None
     embed_shard: Optional[str] = None
@@ -473,14 +543,16 @@ def rotate_checkpoint_streaming(
             for k in f.keys():
                 sl = f.get_slice(k)
                 sh = tuple(sl.get_shape())
-                role, l_idx = _classify_residual_tensor(k, d, sh)
+                role, l_idx = _classify_residual_tensor(k, d, sh, allow_hybrid_boundary=allow_hybrid_boundary)
                 if role == "attn_norm" and l_idx is not None:
                     attn_norms[l_idx] = f.get_tensor(k).to(device=dev, dtype=torch.float32)
                 elif role == "mlp_norm" and l_idx is not None:
                     mlp_norms[l_idx] = f.get_tensor(k).to(device=dev, dtype=torch.float32)
+                elif role == "mhc_norm" and l_idx is not None:
+                    mhc_norms[l_idx] = f.get_tensor(k).to(device=dev, dtype=torch.float32)
                 elif role == "final_norm":
                     final_norm = f.get_tensor(k).to(device=dev, dtype=torch.float32)
-                elif role == "embed":
+                elif role == "embed" and k.endswith("embed_tokens.weight"):
                     embed_key = k
                     embed_shard = sn
                 elif role == "lm_head":
@@ -509,17 +581,23 @@ def rotate_checkpoint_streaming(
         with safe_open(str(src / sn), framework="pt", device="cpu") as f:
             for k in f.keys():
                 t = f.get_tensor(k)
-                role, l_idx = _classify_residual_tensor(k, d, tuple(t.shape))
+                role, l_idx = _classify_residual_tensor(k, d, tuple(t.shape), allow_hybrid_boundary=allow_hybrid_boundary)
                 orig_dt = t.dtype
-                if role in ("attn_norm", "mlp_norm", "final_norm"):
+                if role in ("attn_norm", "mlp_norm", "mhc_norm", "final_norm"):
                     shard_out[k] = torch.ones_like(t)
                     absorbed_norms += 1
+                elif role == "mhc_in":
+                    w = t.to(device=dev, dtype=torch.float32)
+                    if l_idx is not None and l_idx in mhc_norms and mhc_norms[l_idx].shape[0] == w.shape[-1]:
+                        w = w * mhc_norms[l_idx].unsqueeze(0)
+                    shard_out[k] = _apply_block_orthogonal_last_dim_pt(w, d).to(device="cpu", dtype=orig_dt).contiguous()
+                    rotated_count += 1
                 elif role == "embed":
                     w = t.to(device=dev, dtype=torch.float32)
                     shard_out[k] = apply_global_orthogonal_pt(w, axis=-1).to(device="cpu", dtype=orig_dt).contiguous()
                     rotated_count += 1
-                    # Materialize untied lm_head in same shard if originally tied
-                    if not has_lm_head and compat.needs_untie_lm_head and sn == embed_shard:
+                    # Materialize untied lm_head in same shard if originally tied (only for primary embed_tokens!)
+                    if k == embed_key and not has_lm_head and compat.needs_untie_lm_head and sn == embed_shard:
                         w_lm = w * final_norm.unsqueeze(0) if final_norm is not None else w
                         shard_out["lm_head.weight"] = (
                             apply_global_orthogonal_pt(w_lm, axis=-1).to(device="cpu", dtype=orig_dt).contiguous()

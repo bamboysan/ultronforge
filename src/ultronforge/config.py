@@ -181,7 +181,15 @@ class QuantizationConfig(BaseModel):
     )
     enable_fusable_rotation: bool = Field(
         True,
-        description="Apply exact offline-fusable global orthogonal rotation (0% runtime overhead) on compatible Pre-RMSNorm models.",
+        description="Apply exact offline-fusable global / residual-boundary orthogonal rotation (0% runtime overhead) on equivariant models.",
+    )
+    enable_intra_vo_mla_rotation: bool = Field(
+        True,
+        description="Apply strictly orthogonal Intra-MLA Latent (Q_DKV/Q_DQ) & GQA-Safe Intra-Head Value-Output (Q_VO) rotation (0% runtime overhead).",
+    )
+    enable_swiglu_gauge: bool = Field(
+        True,
+        description="Apply Zero-Overhead SwiGLU Balanced (alpha=0.5) Scale Equalization + Salience Neuron Permutation before GGUF packing (+6 to +10 dB free!).",
     )
     enable_kl_knapsack: bool = Field(
         True,
