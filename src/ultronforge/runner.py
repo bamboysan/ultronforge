@@ -651,7 +651,32 @@ def run_compression_pipeline(
                                 )
 
                 # --- HYPERION-GGUF Fase 1: Automated Gauge Discovery (AGD — 0% Ollama runtime overhead!) ---
-                rotated_dir = active_root / "agd_gauge_checkpoint"
+                local_scratch = local_base / recipe.name
+                local_scratch.mkdir(parents=True, exist_ok=True)
+                is_drive_root = str(active_root).startswith("/content/drive")
+
+                # Reclaim any stale incomplete AGD directory left by a previous interrupted run!
+                if not state.is_stage_done("gguf_agd_done"):
+                    for _stale in (active_root / "agd_gauge_checkpoint", local_scratch / "agd_gauge_checkpoint"):
+                        if _stale.exists():
+                            print(f"[DiskGuard] Cleaning stale incomplete AGD staging -> {_stale}", flush=True)
+                            shutil.rmtree(_stale, ignore_errors=True)
+
+                free_local_gb = probe_free_disk_gb(local_scratch)
+                free_active_gb = probe_free_disk_gb(active_root)
+                if is_drive_root and free_local_gb >= max(profile.source_disk_gb * 0.85, 8.0):
+                    rotated_dir = local_scratch / "agd_gauge_checkpoint"
+                    agd_disk_ok = True
+                elif free_active_gb >= max(profile.source_disk_gb * 1.15, 8.0):
+                    rotated_dir = active_root / "agd_gauge_checkpoint"
+                    agd_disk_ok = True
+                elif free_local_gb >= max(profile.source_disk_gb * 0.85, 8.0):
+                    rotated_dir = local_scratch / "agd_gauge_checkpoint"
+                    agd_disk_ok = True
+                else:
+                    rotated_dir = local_scratch / "agd_gauge_checkpoint"
+                    agd_disk_ok = False
+
                 any_agd_req = (
                     (qcfg.enable_fusable_rotation or qcfg.enable_intra_vo_mla_rotation or qcfg.enable_swiglu_gauge)
                     and target_fmt not in ("F16", "BF16")
@@ -659,16 +684,25 @@ def run_compression_pipeline(
                 )
                 if any_agd_req:
                     rot_meta = state.get_stage_meta("gguf_agd_done")
-                    if state.is_stage_done("gguf_agd_done") and (rotated_dir / "config.json").exists():
+                    saved_agd_path = Path(rot_meta["path"]) if rot_meta.get("path") else rotated_dir
+                    if state.is_stage_done("gguf_agd_done") and (saved_agd_path / "config.json").exists():
+                        rotated_dir = saved_agd_path
                         gguf_src_dir = rotated_dir
                         rotation_report = rot_meta.get("report")
                         print(f"[HYPERION-GGUF AGD] Reusing verified zero-overhead gauge checkpoint -> {rotated_dir}", flush=True)
+                    elif not agd_disk_ok:
+                        print(
+                            f"[DiskGuard AGD] Free space too tight for {profile.source_disk_gb:.1f} GB checkpoint copy "
+                            f"(Local SSD: {free_local_gb:.1f} GB | Active Vol: {free_active_gb:.1f} GB) -> "
+                            "bypassing disk duplication cleanly; KL-Knapsack + imatrix + In-Place BRECQ/OBC/DCD + JSD remain active!",
+                            flush=True,
+                        )
                     else:
                         from ultronforge.compress.gguf_gauge import apply_agd_checkpoint_streaming
 
                         print(
-                            "[HYPERION-GGUF AGD] Running Automated Gauge Discovery "
-                            "(Global/Residual-Boundary Rotation + Intra-MLA/Q_VO + SwiGLU Balanced Gauge Sorting)...",
+                            f"[HYPERION-GGUF AGD] Running Automated Gauge Discovery -> {rotated_dir} "
+                            f"(Free: {probe_free_disk_gb(rotated_dir):.1f} GB | Vectorized GPU + Zero-Copy PLE Symlinks)...",
                             flush=True,
                         )
                         agd_res = apply_agd_checkpoint_streaming(
@@ -683,7 +717,7 @@ def run_compression_pipeline(
                         rotation_report = agd_res
                         if agd_res.get("applied"):
                             gguf_src_dir = rotated_dir
-                            state.mark_stage_done("gguf_agd_done", str(rotated_dir), meta={"report": agd_res})
+                            state.mark_stage_done("gguf_agd_done", str(rotated_dir), meta={"path": str(rotated_dir), "report": agd_res})
                             g_r = agd_res.get("global_rotation", {})
                             ia_r = agd_res.get("intra_attention_rotation", {})
                             sw_r = agd_res.get("swiglu_gauge", {})
@@ -696,6 +730,7 @@ def run_compression_pipeline(
                                 flush=True,
                             )
                         else:
+                            shutil.rmtree(rotated_dir, ignore_errors=True)
                             print("[HYPERION-GGUF AGD] No gauge transforms applicable; continuing with standard weights.", flush=True)
 
                 # --- ULTRON-GGUF v2 Stage 2: Automated KL-Divergence Knapsack Mixed-Precision Allocation ---
@@ -729,30 +764,41 @@ def run_compression_pipeline(
                         flush=True,
                     )
 
-                free_disk = probe_free_disk_gb(active_root)
+                # Prefer fast local NVMe SSD for temporary intermediate GGUF when active_root is slow Drive FUSE!
+                free_local_now = probe_free_disk_gb(local_scratch)
+                free_active_now = probe_free_disk_gb(active_root)
+                inter_base = (
+                    local_scratch
+                    if (is_drive_root and free_local_now >= max(profile.source_disk_gb * 0.65, 25.0))
+                    else active_root
+                )
+                free_disk = probe_free_disk_gb(inter_base)
                 inter_type = qcfg.gguf_intermediate_type
                 inter_ready = False
-                inter_gguf = active_root / f"intermediate-{inter_type}.gguf"
+                inter_gguf = inter_base / f"intermediate-{inter_type}.gguf"
 
                 # Reuse existing completed intermediate GGUF ONLY when committed & verified intact!
                 inter_meta = state.get_stage_meta("gguf_inter_done")
                 if state.is_stage_done("gguf_inter_done"):
-                    for cand_t in (inter_type, "q8_0", "bf16", "f16"):
-                        cand_p = active_root / f"intermediate-{cand_t}.gguf"
-                        if verify_gguf_file(cand_p, expected_size=inter_meta.get("size_bytes"), min_bytes=1024):
-                            inter_gguf = cand_p
-                            inter_type = cand_t
-                            inter_ready = True
+                    for search_dir in (inter_base, active_root, local_scratch):
+                        for cand_t in (inter_type, "q8_0", "bf16", "f16"):
+                            cand_p = search_dir / f"intermediate-{cand_t}.gguf"
+                            if verify_gguf_file(cand_p, expected_size=inter_meta.get("size_bytes"), min_bytes=1024):
+                                inter_gguf = cand_p
+                                inter_type = cand_t
+                                inter_ready = True
+                                break
+                        if inter_ready:
                             break
                     if not inter_ready:
                         print("[Resume Guard] Previous intermediate GGUF incomplete/corrupt -> rebuilding cleanly...", flush=True)
                         state.unmark_stage_done("gguf_inter_done")
 
                 # Fast-path: if ample free disk exists and not reusing, bf16 avoids 45+ min Python CPU q8_0 quantization!
-                if not inter_ready and inter_type == "q8_0" and free_disk > max(profile.source_disk_gb * 1.35, 30.0):
+                if not inter_ready and inter_type == "q8_0" and free_disk > max(profile.source_disk_gb * 1.25, 30.0):
                     inter_type = "bf16"
-                    inter_gguf = active_root / f"intermediate-{inter_type}.gguf"
-                    print(f"[GGUF] Ample free disk ({free_disk:.1f} GB) -> using fast 'bf16' intermediate (~10x faster than CPU q8_0).", flush=True)
+                    inter_gguf = inter_base / f"intermediate-{inter_type}.gguf"
+                    print(f"[GGUF] Ample free fast disk ({free_disk:.1f} GB on {inter_base}) -> using fast 'bf16' intermediate (~10x faster than CPU q8_0).", flush=True)
 
                 if qcfg.direct_gguf_streaming and target_fmt not in ("F16", "BF16"):
                     from ultronforge.compress.gguf_stream_writer import compile_checkpoint_direct_gguf_v3

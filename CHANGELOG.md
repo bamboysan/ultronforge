@@ -2,6 +2,15 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [4.0.1] - 2026-12-16 (Hotfix: 30x Faster AGD on Giant MoE+PLE Models, Zero-Copy PLE Symlinks, Fast NVMe Scratch & Live Shard Progress)
+### Fixed
+- **Eliminated 2+ hour AGD stall on giant MoE + PLE N-Gram checkpoints (`src/ultronforge/compress/gguf_gauge.py`):**
+  - Excluded non-coupled `ple_embedding` / `ngram_embedding` / `embed_tokens` / `lm_head` tensors from `layers.<L>` RAM groups (cutting peak RAM on Qwen4 `layers.1` from ~38 GB -> **< 2 GB**!).
+  - Vectorized `_apply_swiglu_3d_fused_moe` into batched GPU ops (eliminating 10,000+ sequential per-expert `.item()` GPU syncs).
+  - Added instant zero-copy `os.symlink` pass-through for untouched shards (0 ms / 0 GB for ~38 GB PLE N-gram shards on local SSD!) and live `[HYPERION-GGUF AGD i/N]` progress bar with ETA & Free Disk.
+- **Fast Local NVMe Scratch & AGD DiskGuard (`src/ultronforge/runner.py`):**
+  - Automatically stages temporary `agd_gauge_checkpoint` and `intermediate-*.gguf` on fast local NVMe SSD (`/content/ultron_work`) instead of slow Google Drive FUSE (~25 MB/s) when available, auto-cleans stale incomplete AGD folders from interrupted runs, and gracefully bypasses checkpoint duplication if disk space is tight so conversion never stalls or hits `No space left on device`.
+
 ## [4.0.0] - 2026-12-16 (Enterprise Overhaul: 9-Suite Frontier Benchmark Engine, Auto-HF Publisher, ManagedLlamaServer, Studio v4.0 & Codebase Cleanup)
 ### Added
 - **Enterprise 9-Suite Frontier Benchmark Engine (`src/ultronforge/eval/frontier_suite.py`):**

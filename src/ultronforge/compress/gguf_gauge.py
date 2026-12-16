@@ -102,7 +102,7 @@ def _apply_swiglu_3d_fused_moe(
     scale_clamp: tuple[float, float] = (0.05, 20.0),
     dev: Any = None,
 ) -> tuple[Any, Any, dict[str, float]]:
-    """Exact per-expert balanced (alpha=0.5) equalization + neuron permutation on 3D fused MoE `(E, 2*d_ff, d_in)` + `(E, d_in, d_ff)`."""
+    """Vectorized batched per-expert balanced (alpha=0.5) equalization + neuron permutation on 3D fused MoE."""
     import torch
 
     dt_gu, dt_d = w_gate_up.dtype, w_down.dtype
@@ -111,37 +111,44 @@ def _apply_swiglu_3d_fused_moe(
 
     gu_out = torch.empty_like(w_gate_up, device="cpu")
     dn_out = torch.empty_like(w_down, device="cpu")
-    sb_list: list[float] = []
-    sa_list: list[float] = []
+    sb_sum = 0.0
+    sa_sum = 0.0
+    batch_e = 32 if (dev is not None and str(dev).startswith("cuda")) else 16
 
-    for ei in range(e_cnt):
-        wg = w_gate_up[ei, :d_ff, :].to(device=dev, dtype=torch.float32)
-        wu = w_gate_up[ei, d_ff:, :].to(device=dev, dtype=torch.float32)
-        wd = w_down[ei].to(device=dev, dtype=torch.float32)
+    for e0 in range(0, e_cnt, batch_e):
+        e1 = min(e0 + batch_e, e_cnt)
+        wg = w_gate_up[e0:e1, :d_ff, :].to(device=dev, dtype=torch.float32)
+        wu = w_gate_up[e0:e1, d_ff:, :].to(device=dev, dtype=torch.float32)
+        wd = w_down[e0:e1].to(device=dev, dtype=torch.float32)
 
-        s_u = wu.abs().amax(dim=1).clamp(min=1e-6)
-        s_d = wd.abs().amax(dim=0).clamp(min=1e-6)
+        s_u = wu.abs().amax(dim=2).clamp(min=1e-6)  # (B, d_ff)
+        s_d = wd.abs().amax(dim=1).clamp(min=1e-6)  # (B, d_ff)
         s = torch.sqrt(s_d / s_u).clamp(scale_clamp[0], scale_clamp[1])
 
-        wu_eq = wu * s.unsqueeze(1)
-        wd_eq = wd / s.unsqueeze(0)
-        sb_list.append(float((s_d.max() / s_d.median().clamp(min=1e-6)).item()))
-        sd_a = wd_eq.abs().amax(dim=0).clamp(min=1e-6)
-        sa_list.append(float((sd_a.max() / sd_a.median().clamp(min=1e-6)).item()))
+        wu_eq = wu * s.unsqueeze(2)
+        wd_eq = wd / s.unsqueeze(1)
 
-        sal = wd_eq.pow(2).sum(dim=0).sqrt() * wu_eq.pow(2).sum(dim=1).sqrt()
-        perm = torch.argsort(sal, descending=True)
+        sd_med = s_d.median(dim=1).values.clamp(min=1e-6)
+        sb_sum += float((s_d.amax(dim=1) / sd_med).sum().item())
+        sd_a = wd_eq.abs().amax(dim=1).clamp(min=1e-6)
+        sda_med = sd_a.median(dim=1).values.clamp(min=1e-6)
+        sa_sum += float((sd_a.amax(dim=1) / sda_med).sum().item())
 
-        gu_out[ei, :d_ff, :] = wg[perm].to(device="cpu", dtype=dt_gu)
-        gu_out[ei, d_ff:, :] = wu_eq[perm].to(device="cpu", dtype=dt_gu)
-        dn_out[ei] = wd_eq[:, perm].to(device="cpu", dtype=dt_d)
+        sal = wd_eq.pow(2).sum(dim=1).sqrt() * wu_eq.pow(2).sum(dim=2).sqrt()  # (B, d_ff)
+        perm = torch.argsort(sal, dim=1, descending=True)  # (B, d_ff)
+
+        perm_gu = perm.unsqueeze(2).expand(-1, -1, d_in)
+        perm_dn = perm.unsqueeze(1).expand(-1, d_in, -1)
+        gu_out[e0:e1, :d_ff, :] = torch.gather(wg, 1, perm_gu).to(device="cpu", dtype=dt_gu)
+        gu_out[e0:e1, d_ff:, :] = torch.gather(wu_eq, 1, perm_gu).to(device="cpu", dtype=dt_gu)
+        dn_out[e0:e1] = torch.gather(wd_eq, 2, perm_dn).to(device="cpu", dtype=dt_d)
 
     return (
         gu_out.contiguous(),
         dn_out.contiguous(),
         {
-            "spread_before": sum(sb_list) / max(len(sb_list), 1),
-            "spread_after": sum(sa_list) / max(len(sa_list), 1),
+            "spread_before": sb_sum / max(e_cnt, 1),
+            "spread_after": sa_sum / max(e_cnt, 1),
         },
     )
 
@@ -463,29 +470,38 @@ def apply_agd_checkpoint_streaming(
         if f.is_file() and f.suffix.lower() not in (".safetensors", ".bin", ".pt", ".pth") and f.name != "model.safetensors.index.json":
             shutil.copy2(f, dst / f.name)
 
-    # Identify layer groups (`layers.<L>` or global) so coupled tensors across shard boundaries transform atomically!
+    # Identify layer groups (`layers.<L>` or pass-through) so coupled tensors transform atomically
+    # while massive non-coupled tables (e.g. PLE N-gram shards) NEVER bloat RAM or trigger disk copies!
     layer_re = re.compile(r"^(.*\.layers\.\d+)\.")
+    passthrough_markers = ("ngram_embedding", "ple_embedding", "embed_tokens", "lm_head")
+
+    def _group_id_for(key: str) -> str:
+        low = key.lower()
+        if any(pm in low for pm in passthrough_markers):
+            return "__passthrough__"
+        m = layer_re.match(key)
+        return m.group(1) if m else "__passthrough__"
+
     groups: dict[str, list[str]] = {}
     for k in sorted(wmap.keys()):
-        m = layer_re.match(k)
-        gid = m.group(1) if m else "__global__"
-        groups.setdefault(gid, []).append(k)
+        groups.setdefault(_group_id_for(k), []).append(k)
 
     # Build transformed tensor cache written back into original shard layout (keeping peak RAM bounded to 1 layer!)
     shard_to_keys: dict[str, list[str]] = {sn: [] for sn in shards}
     for k, sn in wmap.items():
         shard_to_keys.setdefault(sn, []).append(k)
 
-    # Map each shard to which groups touch it; process group-by-group, caching transformed results into a temp spill only if cross-shard
     transformed_override: dict[str, torch.Tensor] = {}
     agg_intra = {"applied": False, "mla_kv_rotated": 0, "mla_q_rotated": 0, "vo_layers_rotated": 0}
     agg_swi = {"applied": False, "swiglu_2d_triplets": 0, "swiglu_3d_moe_banks": 0, "spread_before": [], "spread_after": []}
 
-    def _transform_group(g_keys: list[str], handles: dict[str, Any]) -> dict[str, Any]:
+    def _transform_group(g_keys: list[str], handles: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         g_state = {gk: handles[wmap[gk]].get_tensor(gk) for gk in g_keys}
+        changed = False
         if enable_intra_vo_mla_rotation:
             g_state, r_ia = apply_intra_attention_rotation_state_dict(g_state, raw_cfg, device=device)
             if r_ia["applied"]:
+                changed = True
                 agg_intra["applied"] = True
                 agg_intra["mla_kv_rotated"] += int(r_ia["mla_kv_rotated"])
                 agg_intra["mla_q_rotated"] += int(r_ia["mla_q_rotated"])
@@ -493,42 +509,78 @@ def apply_agd_checkpoint_streaming(
         if enable_swiglu_gauge:
             g_state, r_sw = apply_swiglu_gauge_state_dict(g_state, raw_cfg, device=device)
             if r_sw["applied"]:
+                changed = True
                 agg_swi["applied"] = True
                 agg_swi["swiglu_2d_triplets"] += int(r_sw["swiglu_2d_triplets"])
                 agg_swi["swiglu_3d_moe_banks"] += int(r_sw["swiglu_3d_moe_banks"])
                 agg_swi["spread_before"].append(float(r_sw["mean_col_spread_before"]))
                 agg_swi["spread_after"].append(float(r_sw["mean_col_spread_after"]))
-        return g_state
+        return g_state, changed
 
-    # Process shard-by-shard, resolving any cross-shard layer group on first encounter and freeing tensors as soon as written!
+    # Process shard-by-shard with live progress, zero-copy symlinks for untouched shards (e.g. PLE N-gram), and O(1) RAM!
+    import os
+    import time
+    from contextlib import ExitStack
+    from ultronforge.core.storage import probe_free_disk_gb
+
+    can_symlink = cur_src == src and (not str(dst).startswith("/content/drive"))
     processed_groups: set[str] = set()
     out_wmap: dict[str, str] = {}
     total_bytes = 0
+    t_agd_start = time.perf_counter()
+    n_shards = len(shards)
 
-    for sn in shards:
+    for s_idx, sn in enumerate(shards, start=1):
+        t_s0 = time.perf_counter()
+        sn_keys = shard_to_keys[sn]
+        sn_groups = sorted({_group_id_for(k) for k in sn_keys})
+        out_sf = dst / sn
+
+        # Fast-path zero-copy for pure pass-through shards (e.g. 35+ GB of Qwen4 PLE N-gram shards!)
+        if sn_groups == ["__passthrough__"] and not any(k in transformed_override for k in sn_keys):
+            for k in sn_keys:
+                out_wmap[k] = sn
+            src_sf = cur_src / sn
+            linked = False
+            if can_symlink:
+                try:
+                    if out_sf.exists() or out_sf.is_symlink():
+                        out_sf.unlink()
+                    os.symlink(str(src_sf.resolve()), str(out_sf))
+                    linked = True
+                except OSError:
+                    linked = False
+            if not linked:
+                shutil.copy2(src_sf, out_sf)
+            total_bytes += src_sf.stat().st_size
+            dt = time.perf_counter() - t_s0
+            if n_shards >= 3:
+                pct = 100.0 * s_idx / n_shards
+                bar = "#" * int(pct // 5) + "-" * (20 - int(pct // 5))
+                mode_lbl = "symlink 0B" if linked else "copy"
+                print(
+                    f"[HYPERION-GGUF AGD {s_idx}/{n_shards} | {pct:5.1f}%] [{bar}] {sn} "
+                    f"(pass-through {mode_lbl}, {dt:.1f}s | Free: {probe_free_disk_gb(dst):.1f} GB)",
+                    flush=True,
+                )
+            continue
+
         shard_out: dict[str, Any] = {}
-        # Find all groups present in this shard
-        sn_groups = sorted({layer_re.match(k).group(1) if layer_re.match(k) else "__global__" for k in shard_to_keys[sn]})
+        shard_changed = any(k in transformed_override for k in sn_keys)
+
         for gid in sn_groups:
-            if gid in processed_groups:
+            if gid == "__passthrough__" or gid in processed_groups:
                 continue
             g_keys = groups[gid]
-            if gid == "__global__":
-                # Global tensors (embed, lm_head, final norm) have no SwiGLU/Attention coupling
-                with safe_open(str(cur_src / sn), framework="pt", device="cpu") as f:
-                    for gk in shard_to_keys[sn]:
-                        if not layer_re.match(gk):
-                            shard_out[gk] = f.get_tensor(gk)
-                continue
             needed_shards = sorted({wmap[gk] for gk in g_keys})
-            from contextlib import ExitStack
-
             with ExitStack() as stack:
                 handles = {
                     nsn: stack.enter_context(safe_open(str(cur_src / nsn), framework="pt", device="cpu"))
                     for nsn in needed_shards
                 }
-                g_res = _transform_group(g_keys, handles)
+                g_res, g_changed = _transform_group(g_keys, handles)
+            if g_changed:
+                shard_changed = True
             for gk, gt in g_res.items():
                 if wmap[gk] == sn:
                     shard_out[gk] = gt
@@ -536,19 +588,43 @@ def apply_agd_checkpoint_streaming(
                     transformed_override[gk] = gt
             processed_groups.add(gid)
 
-        # Pull any tensors already transformed when an earlier shard processed their cross-shard group
-        for k in shard_to_keys[sn]:
+        # Pull cross-shard overrides & load any untouched tensors from `sn` in ONE handle open
+        missing_keys = [k for k in sn_keys if k not in shard_out and k not in transformed_override]
+        if missing_keys:
+            with safe_open(str(cur_src / sn), framework="pt", device="cpu") as f:
+                for k in missing_keys:
+                    shard_out[k] = f.get_tensor(k)
+        for k in sn_keys:
             if k not in shard_out and k in transformed_override:
                 shard_out[k] = transformed_override.pop(k)
-            elif k not in shard_out:
-                with safe_open(str(cur_src / sn), framework="pt", device="cpu") as f:
-                    shard_out[k] = f.get_tensor(k)
             out_wmap[k] = sn
 
-        out_sf = dst / sn
-        atomic_save_safetensors(shard_out, out_sf)
-        total_bytes += out_sf.stat().st_size
+        src_sf = cur_src / sn
+        linked = False
+        if (not shard_changed) and can_symlink:
+            try:
+                if out_sf.exists() or out_sf.is_symlink():
+                    out_sf.unlink()
+                os.symlink(str(src_sf.resolve()), str(out_sf))
+                linked = True
+            except OSError:
+                linked = False
+        if not linked:
+            atomic_save_safetensors(shard_out, out_sf)
+        total_bytes += src_sf.stat().st_size if linked else out_sf.stat().st_size
         del shard_out
+
+        dt = time.perf_counter() - t_s0
+        if n_shards >= 3:
+            elapsed = time.perf_counter() - t_agd_start
+            eta_min = ((elapsed / s_idx) * (n_shards - s_idx)) / 60.0
+            pct = 100.0 * s_idx / n_shards
+            bar = "#" * int(pct // 5) + "-" * (20 - int(pct // 5))
+            print(
+                f"[HYPERION-GGUF AGD {s_idx}/{n_shards} | {pct:5.1f}%] [{bar}] {sn} "
+                f"({dt:.1f}s | ETA: ~{eta_min:.1f} min | Free: {probe_free_disk_gb(dst):.1f} GB)",
+                flush=True,
+            )
 
     if len(shards) > 1 or idx_path.exists():
         atomic_write_json(dst / "model.safetensors.index.json", {"metadata": {"total_size": total_bytes}, "weight_map": out_wmap})

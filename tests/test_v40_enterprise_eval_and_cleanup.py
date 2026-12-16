@@ -303,7 +303,7 @@ def test_v40_managed_llama_server_health_gate_and_gguf_finder(tmp_path: Path) ->
 
 def test_v40_colab_notebook_studio_ui_and_legacy_cleanup_audit() -> None:
     root = Path(__file__).resolve().parents[1]
-    assert __version__ == "4.0.0"
+    assert __version__.startswith("4.0.")
 
     # 1. Legacy v0.1 prototype bloat is truly removed!
     for removed_rel in (
