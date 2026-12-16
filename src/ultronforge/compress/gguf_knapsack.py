@@ -280,7 +280,7 @@ class KnapsackMixedPrecisionPlan:
     def predicted_gb(self) -> float:
         return round(self.predicted_bytes / (1024**3), 3)
 
-    def to_llama_quantize_flags(self, *, max_overrides: int = 256) -> list[str]:
+    def to_llama_quantize_flags(self, *, max_overrides: int = 48) -> list[str]:
         """Generate exact `llama-quantize` `--output-tensor-type`, `--token-embedding-type` & `--tensor-type` flags."""
         flags: list[str] = []
         base_q = to_llama_tensor_type_enum(self.dominant_base_quant)

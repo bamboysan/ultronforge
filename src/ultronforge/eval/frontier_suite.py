@@ -1389,6 +1389,9 @@ def run_frontier_benchmark_suite(
                 continue
             try:
                 rec = json.loads(raw_ln)
+                # Retry transient request errors cleanly on resume instead of locking them as 0% failures!
+                if rec.get("error"):
+                    continue
                 key = (str(rec["suite"]), str(rec["item_id"]))
                 completed_map[key] = rec
             except Exception:

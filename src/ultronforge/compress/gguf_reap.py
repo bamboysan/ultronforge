@@ -588,36 +588,39 @@ def compact_moe_checkpoint_streaming(
     x_fit_base = h_cur[:n_fit]
     x_val_base = h_cur[n_fit:] if n_tot - n_fit >= 4 else x_fit_base
 
-    # Discover all MoE layers & transform layer-by-layer!
+    # Discover all MoE layers & build TRUE O(1 layer) streaming shard-refcount plan!
+    import gc as _gc
+    import os as _os
+
     layer_re = re.compile(r"^(.*\.layers\.(\d+))\.")
     by_layer: dict[int, tuple[str, list[str]]] = {}
+    layer_to_shards: dict[int, set[str]] = {}
+    shard_to_layers: dict[str, set[int]] = {sn: set() for sn in shards}
     for k in sorted(wmap):
+        low = k.lower()
+        # Exclude massive PLE/N-gram tables from layer groups (streamed per-shard with O(1 shard) RAM!)
+        if "ngram_embedding" in low or "ple_embedding" in low:
+            continue
         m = layer_re.match(k)
         if m:
             li = int(m.group(2))
             by_layer.setdefault(li, (m.group(1), []))[1].append(k)
+            sn = wmap[k]
+            layer_to_shards.setdefault(li, set()).add(sn)
+            shard_to_layers.setdefault(sn, set()).add(li)
 
-    transformed: dict[str, torch.Tensor] = {}
-    dropped_keys: set[str] = set()
+    pending_shards_per_layer: dict[int, int] = {li: len(s_set) for li, s_set in layer_to_shards.items()}
+    layer_cache: dict[int, tuple[dict[str, torch.Tensor], set[str]]] = {}
     layer_reports: list[dict[str, Any]] = []
     ple_reports: list[dict[str, Any]] = []
 
-    for li in sorted(by_layer):
+    def _compact_single_layer(li: int) -> tuple[dict[str, torch.Tensor], set[str]]:
+        """Compact one MoE layer on demand and return `(transformed_tensors, dropped_keys)`."""
         pref, lkeys = by_layer[li]
         lkey_set = set(lkeys)
+        l_trans: dict[str, torch.Tensor] = {}
+        l_drop: set[str] = set()
 
-        # Optional PLE N-Gram Zipfian Compaction inside this layer
-        for k in lkeys:
-            low = k.lower()
-            if ("ngram_embedding" in low or "ple_embedding" in low) and k.endswith(".weight"):
-                pt = _load(k)
-                if pt.ndim == 2 and pt.shape[0] >= 64:
-                    pt_c, p_rep = compact_ple_ngram_zipfian(pt, zero_floor_percentile=compact_ple_percentile)
-                    if p_rep["applied"]:
-                        transformed[k] = pt_c
-                        ple_reports.append({"key": k, **p_rep})
-
-        # Normalize input for this layer's MLP
         norm_k = next((k for k in lkeys if k.endswith("post_attention_layernorm.weight")), None)
         if norm_k is not None:
             gn = _load(norm_k).to(device=dev, dtype=torch.float32)
@@ -626,19 +629,17 @@ def compact_moe_checkpoint_streaming(
         else:
             xf, xv = x_fit_base, x_val_base
 
-        # Find router key
         r_key = next(
             (k for k in lkeys if k.endswith((".mlp.gate.weight", ".block_sparse_moe.gate.weight"))),
             None,
         )
         if r_key is None:
-            continue
+            return l_trans, l_drop
         wr = _load(r_key)
         e_l = int(wr.shape[0])
         if e_keep >= e_l:
-            continue
+            return l_trans, l_drop
 
-        # Optional shared expert
         sh_g_k = next((k for k in lkeys if "shared_expert.gate_proj.weight" in k), None)
         sh_u_k = next((k for k in lkeys if "shared_expert.up_proj.weight" in k), None)
         sh_d_k = next((k for k in lkeys if "shared_expert.down_proj.weight" in k), None)
@@ -646,10 +647,9 @@ def compact_moe_checkpoint_streaming(
         wsu = _load(sh_u_k) if sh_u_k else None
         wsd = _load(sh_d_k) if sh_d_k else None
 
-        # Layout A: 3D Fused MoE (`experts.gate_up_proj` + `experts.down_proj`)
+        # Layout A1: 3D Fused MoE (`experts.gate_up_proj` + `experts.down_proj`)
         gu3_k = next((k for k in lkeys if k.endswith(("experts.gate_up_proj.weight", "experts.gate_up_proj"))), None)
         dn3_k = next((k for k in lkeys if k.endswith(("experts.down_proj.weight", "experts.down_proj"))), None)
-
         if gu3_k is not None and dn3_k is not None:
             wgu3 = _load(gu3_k)
             wdn3 = _load(dn3_k)
@@ -669,13 +669,42 @@ def compact_moe_checkpoint_streaming(
                     eval_x=xv,
                     device=str(dev),
                 )
-                transformed[gu3_k] = torch.cat([res["w_gate"], res["w_up"]], dim=1).contiguous()
-                transformed[dn3_k] = res["w_down"]
-                transformed[r_key] = res["w_router"]
+                l_trans[gu3_k] = torch.cat([res["w_gate"], res["w_up"]], dim=1).contiguous()
+                l_trans[dn3_k] = res["w_down"]
+                l_trans[r_key] = res["w_router"]
                 if res["w_sh_down"] is not None and sh_d_k is not None:
-                    transformed[sh_d_k] = res["w_sh_down"]
+                    l_trans[sh_d_k] = res["w_sh_down"]
                 layer_reports.append({"layer": li, "layout": "3d_fused", "winner": res["winner_strategy"], **res["metrics"]})
-                continue
+                return l_trans, l_drop
+
+        # Layout A2: 3D Separate MoE (`experts.gate_proj`, `experts.up_proj`, `experts.down_proj`)
+        g3_k = next((k for k in lkeys if k.endswith(("experts.gate_proj.weight", "experts.gate_proj"))), None)
+        u3_k = next((k for k in lkeys if k.endswith(("experts.up_proj.weight", "experts.up_proj"))), None)
+        if g3_k is not None and u3_k is not None and dn3_k is not None:
+            wg3, wu3, wdn3 = _load(g3_k), _load(u3_k), _load(dn3_k)
+            if wg3.ndim == 3 and wu3.ndim == 3 and wdn3.ndim == 3 and wg3.shape[0] == e_l:
+                res = prune_moe_layer_reap_omp(
+                    wg3,
+                    wu3,
+                    wdn3,
+                    wr,
+                    xf,
+                    e_keep=e_keep,
+                    top_k=top_k,
+                    w_sh_gate=wsg,
+                    w_sh_up=wsu,
+                    w_sh_down=wsd,
+                    eval_x=xv,
+                    device=str(dev),
+                )
+                l_trans[g3_k] = res["w_gate"]
+                l_trans[u3_k] = res["w_up"]
+                l_trans[dn3_k] = res["w_down"]
+                l_trans[r_key] = res["w_router"]
+                if res["w_sh_down"] is not None and sh_d_k is not None:
+                    l_trans[sh_d_k] = res["w_sh_down"]
+                layer_reports.append({"layer": li, "layout": "3d_separate", "winner": res["winner_strategy"], **res["metrics"]})
+                return l_trans, l_drop
 
         # Layout B: 2D Separated-Expert MoE (`experts.<i>.gate_proj/up_proj/down_proj` OR `w1/w3/w2`)
         exp_pat = None
@@ -687,21 +716,17 @@ def compact_moe_checkpoint_streaming(
                 exp_pat = (mod_p, gs, us, ds)
                 break
         if exp_pat is None:
-            continue
+            return l_trans, l_drop
 
         mod_p, gs, us, ds = exp_pat
         wg_list, wu_list, wd_list = [], [], []
-        ok_all = True
         for ei in range(e_l):
             gk, uk, dk = f"{mod_p}.{ei}.{gs}", f"{mod_p}.{ei}.{us}", f"{mod_p}.{ei}.{ds}"
             if gk not in lkey_set or uk not in lkey_set or dk not in lkey_set:
-                ok_all = False
-                break
+                return l_trans, l_drop
             wg_list.append(_load(gk))
             wu_list.append(_load(uk))
             wd_list.append(_load(dk))
-        if not ok_all:
-            continue
 
         res = prune_moe_layer_reap_omp(
             torch.stack(wg_list, dim=0),
@@ -717,35 +742,90 @@ def compact_moe_checkpoint_streaming(
             eval_x=xv,
             device=str(dev),
         )
-        # Re-index surviving experts contiguously 0..e_keep-1 and drop old e_keep..e_l-1 keys!
         for new_i in range(e_keep):
-            transformed[f"{mod_p}.{new_i}.{gs}"] = res["w_gate"][new_i].contiguous()
-            transformed[f"{mod_p}.{new_i}.{us}"] = res["w_up"][new_i].contiguous()
-            transformed[f"{mod_p}.{new_i}.{ds}"] = res["w_down"][new_i].contiguous()
+            l_trans[f"{mod_p}.{new_i}.{gs}"] = res["w_gate"][new_i].contiguous()
+            l_trans[f"{mod_p}.{new_i}.{us}"] = res["w_up"][new_i].contiguous()
+            l_trans[f"{mod_p}.{new_i}.{ds}"] = res["w_down"][new_i].contiguous()
         for old_i in range(e_keep, e_l):
-            dropped_keys.add(f"{mod_p}.{old_i}.{gs}")
-            dropped_keys.add(f"{mod_p}.{old_i}.{us}")
-            dropped_keys.add(f"{mod_p}.{old_i}.{ds}")
-        transformed[r_key] = res["w_router"]
+            l_drop.add(f"{mod_p}.{old_i}.{gs}")
+            l_drop.add(f"{mod_p}.{old_i}.{us}")
+            l_drop.add(f"{mod_p}.{old_i}.{ds}")
+        l_trans[r_key] = res["w_router"]
         if res["w_sh_down"] is not None and sh_d_k is not None:
-            transformed[sh_d_k] = res["w_sh_down"]
+            l_trans[sh_d_k] = res["w_sh_down"]
         layer_reports.append({"layer": li, "layout": "2d_separated", "winner": res["winner_strategy"], **res["metrics"]})
+        return l_trans, l_drop
 
-    # Write compacted shards atomically
+    # Stream shard-by-shard: compact each layer on demand & free immediately after its last shard is written!
     out_wmap: dict[str, str] = {}
     total_bytes = 0
     for sn in shards:
+        needed_layers = sorted(shard_to_layers.get(sn, set()))
+        for li in needed_layers:
+            if li not in layer_cache:
+                layer_cache[li] = _compact_single_layer(li)
+
+        shard_modified = False
         shard_out: dict[str, torch.Tensor] = {}
         with safe_open(str(src / sn), framework="pt", device="cpu") as f:
-            for k in f.keys():
-                if k in dropped_keys:
+            s_keys = list(f.keys())
+            for k in s_keys:
+                low = k.lower()
+                if ("ngram_embedding" in low or "ple_embedding" in low) and k.endswith(".weight"):
+                    pt = f.get_tensor(k)
+                    if pt.ndim == 2 and pt.shape[0] >= 64 and compact_ple_percentile > 0.0:
+                        pt_c, p_rep = compact_ple_ngram_zipfian(pt, zero_floor_percentile=compact_ple_percentile)
+                        if p_rep["applied"]:
+                            shard_out[k] = pt_c
+                            ple_reports.append({"key": k, **p_rep})
+                            out_wmap[k] = sn
+                            shard_modified = True
+                            continue
+                    shard_out[k] = pt
+                    out_wmap[k] = sn
                     continue
-                shard_out[k] = transformed.pop(k) if k in transformed else f.get_tensor(k)
+
+                hit_drop = False
+                hit_trans = False
+                for li in needed_layers:
+                    l_trans, l_drop = layer_cache[li]
+                    if k in l_drop:
+                        hit_drop = True
+                        shard_modified = True
+                        break
+                    if k in l_trans:
+                        shard_out[k] = l_trans.pop(k)
+                        out_wmap[k] = sn
+                        hit_trans = True
+                        shard_modified = True
+                        break
+                if hit_drop or hit_trans:
+                    continue
+                shard_out[k] = f.get_tensor(k)
                 out_wmap[k] = sn
+
+        out_sf = dst / sn
         if shard_out:
-            out_sf = dst / sn
-            atomic_save_safetensors(shard_out, out_sf)
-            total_bytes += out_sf.stat().st_size
+            if not shard_modified:
+                # Zero-copy pass-through for untouched shards (0B extra disk on POSIX!)
+                if out_sf.exists() or out_sf.is_symlink():
+                    out_sf.unlink()
+                try:
+                    _os.symlink(str((src / sn).resolve()), str(out_sf))
+                except OSError:
+                    shutil.copy2(src / sn, out_sf)
+                total_bytes += (src / sn).stat().st_size
+            else:
+                atomic_save_safetensors(shard_out, out_sf)
+                total_bytes += out_sf.stat().st_size
+        del shard_out
+
+        # Release completed layer tensors from RAM immediately (true O(1 layer) peak RAM!)
+        for li in needed_layers:
+            pending_shards_per_layer[li] = pending_shards_per_layer.get(li, 1) - 1
+            if pending_shards_per_layer[li] <= 0 and li in layer_cache:
+                del layer_cache[li]
+        _gc.collect()
 
     if len(shards) > 1 or idx_p.exists():
         atomic_write_json(dst / "model.safetensors.index.json", {"metadata": {"total_size": total_bytes}, "weight_map": out_wmap})

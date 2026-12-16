@@ -2,6 +2,17 @@
 
 All notable changes to **UltronForge** are documented in this file.
 
+## [4.2.0] - 2026-12-16 (Global Open-Source Release Hardening: True O(1-Layer) REAP-OMP+ Streaming, Serve Parallel Context Scaling, Transient-Error Eval Retry & Compact Quantize Regexes)
+### Fixed & Upgraded
+- **True `O(1 layer)` Shard-Streaming REAP-OMP+ MoE Compaction (`src/ultronforge/compress/gguf_reap.py`):**
+  - Replaced full-checkpoint in-RAM accumulation with shard-refcounted per-layer compaction and immediate `del + gc.collect()`, preventing CPU RAM OOM on 100B–671B+ MoE checkpoints, added 3D separate-tensor MoE support (`experts.gate_proj`/`up_proj`/`down_proj`), per-shard PLE streaming, and zero-copy `os.symlink` pass-through for untouched shards.
+- **Parallel-Slot Context Auto-Scaling in `serve_model` & CLI (`src/ultronforge/serve/server.py` & `cli.py`):**
+  - Automatically scales `llama-server -c >= 4096 * parallel` during GGUF serving (preventing HTTP 400 context errors for coding agents under default `--parallel 4`) and exposes `--ctx-size` / `--parallel` on `ultronforge serve`.
+- **Transient-Error Auto-Retry on Benchmark Resume (`src/ultronforge/eval/frontier_suite.py`):**
+  - Crash-safe `eval_details.jsonl` resume now skips errored rows (`error != null`) so items affected by transient timeouts/blips are automatically retried instead of permanently recorded as `0%`.
+- **Compact `llama-quantize` Tensor-Type Regex Grouping (`src/ultronforge/compress/gguf_knapsack.py`):**
+  - Compacts `--tensor-type` flags whenever overrides exceed 48 entries (protecting Windows/POSIX command-line length limits on 80–128 layer frontier architectures).
+
 ## [4.1.3] - 2026-12-16 (Fresh-Runtime & Fresh-Drive Audit: Smart Dual-Volume Storage Router, Pre-Flight ENOSPC Guard, 0-GB Cell 4 Reuse & Fast GGUF Header Skip)
 ### Fixed & Upgraded
 - **Post-Introspection Smart Dual-Volume Storage Router & Pre-Flight Capacity Guard (`src/ultronforge/runner.py`):**

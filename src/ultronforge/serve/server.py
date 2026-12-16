@@ -1067,14 +1067,17 @@ def serve_model(
     try:
         if gguf_file is not None:
             # Native high-speed GGUF OpenAI-compatible serving via ManagedLlamaServer:
-            # Waits for `/health == 200` BEFORE opening the Cloudflare Tunnel!
+            # Scale total `-c` by `--parallel` so every concurrent slot gets >= 4,096 tokens (no HTTP 400!),
+            # and wait for `/health == 200` BEFORE opening the Cloudflare Tunnel!
+            par_slots = max(1, int(parallel))
+            total_server_ctx = max(int(ctx_size), 4096 * par_slots)
             with ManagedLlamaServer(
                 gguf_file,
                 host=host,
                 port=port,
-                ctx_size=ctx_size,
+                ctx_size=total_server_ctx,
                 n_gpu_layers=99,
-                parallel=parallel,
+                parallel=par_slots,
                 flash_attn=True,
                 jinja=True,
                 metrics=True,

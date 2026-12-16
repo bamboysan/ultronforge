@@ -412,6 +412,8 @@ def serve(
     port: int = typer.Option(8000, help="Server bind port."),
     tunnel: bool = typer.Option(False, "--tunnel", help="Expose an instant public HTTPS URL via Cloudflare Quick Tunnel."),
     api_key: Optional[str] = typer.Option(None, "--api-key", help="Optional Bearer API key protecting ALL OpenAI & Ollama endpoints."),
+    ctx_size: int = typer.Option(8192, "--ctx-size", min=512, help="Per-slot context window for GGUF llama-server."),
+    parallel: int = typer.Option(4, "--parallel", min=1, max=32, help="Concurrent request slots for GGUF llama-server."),
     expert_cache_fraction: float = typer.Option(
         1.0,
         "--expert-cache-fraction",
@@ -430,6 +432,8 @@ def serve(
         port=port,
         tunnel=tunnel,
         api_key=api_key,
+        ctx_size=ctx_size,
+        parallel=parallel,
         expert_cache_fraction=expert_cache_fraction,
         trust_remote_code=trust_remote_code,
     )
