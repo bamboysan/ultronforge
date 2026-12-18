@@ -4,12 +4,12 @@ Given ANY Hugging Face Repo URL/ID or local directory/GGUF file:
   1. Crash-resumably downloads the artifact (if remote) and auto-detects `.gguf` vs `transformers` safetensors.
   2. Launches the appropriate high-speed inference backend (`ManagedLlamaServer` with `/health` gate for GGUF,
      or local OpenAI FastAPI server for HF safetensors) — or connects directly to `--api-url`.
-  3. Runs the Enterprise 9-Suite Frontier Benchmark (MMLU-Pro, MMLU, GSM8K, MATH-500, GPQA Diamond,
+  3. Runs the 9-Suite Benchmark (MMLU-Pro, MMLU, GSM8K, MATH-500, GPQA Diamond,
      HumanEval+, LiveCodeBench, IFEval, BBH+LongCtx+ToolCall) with concurrent workers and crash-safe JSONL resume.
-  4. Optionally computes exact WikiText-2 Perplexity via `llama-perplexity` for GGUF artifacts.
+  4. Optionally computes WikiText-2 Perplexity via `llama-perplexity` for GGUF artifacts.
   5. Renders `benchmarks/ultron_scorecard.svg`, saves `eval_summary.json` & `eval_details.jsonl`,
-     and when `--publish-to-hf` is enabled, atomically updates the Hugging Face repo's `README.md`
-     with official `model-index:` YAML metadata and the visual scorecard!
+     and when `--publish-to-hf` is enabled, updates the Hugging Face repo's `README.md`
+     with `model-index:` YAML metadata (including profile & sample counts) and the SVG chart.
 """
 
 from __future__ import annotations

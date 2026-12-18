@@ -29,7 +29,7 @@
 
   <!-- Kicker -->
   <text x="248" y="92" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5" font-weight="600" letter-spacing="2.1" fill="#52525B">
-    OPEN-SOURCE GGUF QUANTIZATION &amp; EVALUATION TOOLKIT · MIT
+    EXPERIMENTAL GGUF QUANTIZATION &amp; EVALUATION RESEARCH · MIT
   </text>
 
   <!-- Wordmark + Version -->

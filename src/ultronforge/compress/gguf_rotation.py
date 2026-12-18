@@ -1,14 +1,10 @@
-"""ULTRON-GGUF v2 — Milestone 1: Offline-Fusable Global Orthogonal Rotation (QuaRot / SpinQuant-Offline).
+"""Offline-Fusable Pre-RMSNorm Global Orthogonal Rotation (`gguf_rotation.py`).
 
-Applies an exact symmetric global orthogonal transform `Q = R_m (x) H_b` (`Q^T Q = I`, `Q^T = Q`) across
-the entire residual stream of any compatible Pre-RMSNorm Transformer checkpoint shard-by-shard:
-  1. Absorbs RMSNorm scales `gamma` into the immediately following linear projections (`W <- W * diag(gamma)`,
-     `gamma <- 1`), making RMSNorm strictly rotation-equivariant: `RMSNorm_1(x Q) == RMSNorm_1(x) Q`.
-  2. Fuses `Q` into `embed_tokens`, input projections (`q/k/v/gate/up/router`), output projections
-     (`o_proj`, `down_proj`, + biases), and `lm_head` (automatically untying `lm_head` when tied).
-  3. Produces **100% mathematically identical logits (`KL < 1e-7`)** with **ZERO extra runtime compute**
-     and **100% unmodified Ollama / LM Studio / llama.cpp `.gguf` compatibility**, while dispersing
-     channel outliers by 5x-20x before low-bit `IQ2 / IQ3 / IQ4 / Q4_K` quantization!
+Applies a symmetric block Householder-Hadamard orthogonal transform `Q = R_m (x) H_b` (`Q^T Q = I`, `Q^T = Q`)
+across compatible Pre-RMSNorm Transformer residual streams shard-by-shard:
+  1. Absorbs RMSNorm scales `gamma` into adjacent linear projections (`W <- W * diag(gamma)`, `gamma <- 1`).
+  2. Fuses `Q` into `embed_tokens`, input projections, output projections, and `lm_head` (untying when tied).
+  3. Preserves layer outputs up to floating-point rounding without adding runtime operations in `llama.cpp`.
 """
 
 from __future__ import annotations

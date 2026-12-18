@@ -12,8 +12,10 @@
 </p>
 
 <p align="center">
-  <strong>Open-source LLM quantization pipeline (standard GGUF v3 &amp; FP8), 9-suite benchmark runner, and Hugging Face Hub publisher.</strong>
+  <strong>Experimental open-source GGUF / FP8 quantization pipeline, 9-suite benchmark runner, and Hugging Face Hub publisher.</strong>
 </p>
+
+> **Project Status — Active Research & Trial-and-Error:** UltronForge is an experimental research codebase currently under iterative testing. **No real-world multi-billion-parameter accuracy claims are made yet.** Any quality or throughput figures for real LLMs must be measured directly on your target checkpoint and compared against a baseline using `ultronforge eval-hf --profile standard` or `full`.
 
 ---
 
@@ -175,6 +177,5 @@ pytest -v
 ```
 
 - [docs/WHITEPAPER.md](docs/WHITEPAPER.md) — Technical specification and mathematical formulation
-- [docs/RESEARCH_SUB20GB_GGUF_PARITY.md](docs/RESEARCH_SUB20GB_GGUF_PARITY.md) — Research notes
-- [docs/LAUNCH_PLAYBOOK.md](docs/LAUNCH_PLAYBOOK.md) — Release checklist
+- [docs/LAUNCH_PLAYBOOK.md](docs/LAUNCH_PLAYBOOK.md) — Verification and release checklist
 - [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [LICENSE](LICENSE)

@@ -179,7 +179,7 @@ def merge_benchmark_into_readme(
     is_gguf: bool = True,
     base_scores: Optional[dict[str, float]] = None,
 ) -> str:
-    """Non-destructively inject/update YAML `model-index:` & Enterprise Benchmark Scorecard inside an HF `README.md`."""
+    """Non-destructively inject/update YAML `model-index:` and evaluation summary inside an HF `README.md`."""
     model_name = repo_id or str(frontier_report.get("model_id", "UltronForge-Model"))
     model_index_yaml = build_hf_model_index_yaml(model_name, frontier_report)
     bench_md = render_frontier_benchmark_markdown(frontier_report, base_scores=base_scores)

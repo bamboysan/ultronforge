@@ -1,18 +1,10 @@
-"""HYPERION-GGUF Fase 4 — 4-Layer Anti-Lobotomy Evaluation Protocol.
+"""4-Gate Post-Quantization Fidelity & Drift Check (`anti_lobotomy.py`).
 
-Standard quantization benchmarks often rely solely on WikiText-2 Perplexity, which completely misses
-silent intelligence collapse ("lobotomy") in chain-of-thought math, strict JSON tool-calling, code
-syntax integrity, and long-context needle retrieval.
-
-This module implements all 4 Anti-Lobotomy Verification Gates:
-  - **Gate 1 — On-Policy Logit Fidelity Gate**: Exact Forward KL, Reverse KL, Symmetric JSD,
-    Top-1/Top-5 Agreement & Logit Cosine directly on a compiled `.gguf` v3 binary vs BF16 source.
-  - **Gate 2 — Multi-Step Reasoning & Math Depth**: GSM8K arithmetic + logic-trap chain verification
-    with repetition-loop detection.
-  - **Gate 3 — Agentic Coding & Strict JSON Tool-Call Schema Gate**: Strict JSON schema validation
-    (required keys, nested types, zero trailing garbage) + Python `ast.parse` & sandboxed unit tests.
-  - **Gate 4 — Long-Context Needle-in-a-Haystack Retrieval Gate**: Exact passkey retrieval planted at
-    0%, 25%, 50% (lost-in-the-middle), 75%, and 100% context depths.
+Evaluates quantized GGUF/OpenAI endpoints across four threshold-based checks:
+  - Gate 1 (Logit Drift): Forward KL, Reverse KL, Symmetric JSD, Top-1/Top-5 agreement & cosine vs BF16.
+  - Gate 2 (Arithmetic & Logic): GSM8K arithmetic items, short logic traps, and repetition check.
+  - Gate 3 (Structured JSON & Python Execution): Schema validation and isolated unit-test execution.
+  - Gate 4 (Passkey Retrieval): Exact passkey lookup across 0%–100% prompt positions.
 """
 
 from __future__ import annotations
@@ -33,7 +25,7 @@ from ultronforge.eval.arena import GSM8K_EVAL_ITEMS, extract_numeric_answer, sco
 # ---------------------------------------------------------------------------
 
 def score_logit_fidelity_gate(metrics: dict[str, float]) -> dict[str, Any]:
-    """Grade Logit Fidelity metrics into an honest, zero-marketing parity tier."""
+    """Classify logit drift metrics into explicit threshold tiers (quantization is never strictly lossless)."""
     kl = float(metrics.get("forward_kl", metrics.get("kl_div", 999.0)))
     jsd = float(metrics.get("jsd", kl * 0.25))
     top1 = float(metrics.get("top1_agree_pct", 0.0))
@@ -41,16 +33,16 @@ def score_logit_fidelity_gate(metrics: dict[str, float]) -> dict[str, Any]:
     cos = float(metrics.get("logit_cosine", 0.0))
 
     if kl <= 0.015 and top1 >= 93.0 and top5 >= 99.0:
-        tier = "LOSSLESS_PARITY"
+        tier = "LOW_DRIFT"
         passed = True
     elif kl <= 0.045 and top1 >= 86.0 and top5 >= 97.5:
-        tier = "HIGH_FIDELITY"
+        tier = "MODERATE_DRIFT"
         passed = True
     elif kl <= 0.10 and top1 >= 75.0:
-        tier = "COMPACT_EDGE"
+        tier = "HIGH_DRIFT"
         passed = True
     else:
-        tier = "DEGRADED_LOBOTOMY_RISK"
+        tier = "SEVERE_DRIFT"
         passed = False
 
     # Smooth 0-100 score emphasizing KL fidelity + Top-1/Top-5 preservation
@@ -548,7 +540,7 @@ def run_anti_lobotomy_protocol(
     output_dir: Optional[str | Path] = None,
     device: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Execute the complete 4-Layer Anti-Lobotomy Evaluation Protocol & return structured verdict."""
+    """Execute the 4-gate post-quantization drift check and return threshold-based summary."""
     t0 = time.perf_counter()
     gates: dict[str, Any] = {}
 
@@ -578,16 +570,16 @@ def run_anti_lobotomy_protocol(
     mean_score = round(sum(scores) / max(len(scores), 1), 2) if scores else 0.0
 
     if all_passed and mean_score >= 92.0:
-        verdict = "PASS_LOSSLESS_PARITY"
+        verdict = "PASS_LOW_DRIFT"
     elif all_passed:
-        verdict = "PASS_HIGH_FIDELITY"
+        verdict = "PASS_MODERATE_DRIFT"
     elif mean_score >= 70.0:
-        verdict = "PARTIAL_COMPACT_EDGE"
+        verdict = "PARTIAL_HIGH_DRIFT"
     else:
-        verdict = "FAIL_LOBOTOMY_DETECTED"
+        verdict = "FAIL_DRIFT_THRESHOLD"
 
     report = {
-        "protocol": "HYPERION-GGUF 4-Layer Anti-Lobotomy Protocol",
+        "protocol": "4-Gate Post-Quantization Fidelity Check",
         "verdict": verdict,
         "all_gates_passed": all_passed,
         "overall_score": mean_score,

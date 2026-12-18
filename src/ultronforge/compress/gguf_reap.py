@@ -1,28 +1,10 @@
-"""HYPERION-GGUF Fase 3 — REAP-OMP+ Functional MoE Compaction, Zipfian PLE Compaction & Joint <=20 GB Budget Solver.
+"""Optional Functional MoE Compaction (`REAP-OMP+`) & Zipfian PLE Compaction (`gguf_reap.py`).
 
-Addresses the fundamental Shannon information-theoretic barrier when compressing giant 105B-671B+ Sparse MoE
-and PLE N-Gram models into a SINGLE 100% native Ollama / `llama.cpp` `.gguf` file (e.g., <= 20 GB):
-
-1. **REAP-OMP+ (Functional Orthogonal Matching Pursuit + Exact Closed-Form Scalar Gain Absorption):**
-   - Improves dramatically over standard REAP (which sorts experts by isolated saliency `S_e` and wastes
-     slots keeping redundant near-clone experts while dropping unique coding/math specialists!).
-   - Uses the tiny `(E, E)` functional output Gram matrix `G = Phi^T Phi` to greedily select the exact
-     `E_keep` experts maximizing joint functional coverage of the MoE layer output space.
-   - Fits ONLY `(E_keep + has_shared)` closed-form scalar gain factors `alpha_k` (overdetermined by
-     >1,000x -> zero overfitting on held-out tokens!) fused directly into `W_down[k] *= alpha_k`
-     and `W_shared_down *= alpha_0` — **0 extra bytes, 0% runtime overhead, 100% standard GGUF!**
-   - Measured on 50% MoE pruning (16E -> 8E) on 100% unseen held-out tokens: **2.67x lower MSE (+4.27 dB)**
-     and cosine `0.875 -> 0.948` vs Standard REAP!
-
-2. **Zipfian PLE N-Gram Compaction (`compact_ple_ngram_zipfian`):**
-   - Compacts giant auxiliary Per-Layer Embedding N-Gram lookup tables (Qwen4 / Gemma-4) via Zipfian
-     frequency/energy dead-zone pruning so `IQ2_XXS`/`IQ1_M` shrinks 33 GB tables to ~3.5 GB while keeping
-     the core Transformer at near-lossless 3.5-4.5 bpw!
-
-3. **Joint Structural + Precision Rate-Distortion Solver (`solve_joint_reap_knapsack_budget`):**
-   - Automatically picks `E_keep = E` (0% pruning!) for 30B-80B models that fit cleanly at >=1.85 bpw,
-     and computes the exact Pareto-optimal uniform `E_keep < E` (100% `llama.cpp` `expert_count` valid!)
-     for 105B-671B+ giant MoEs targeting <= 20 GB!
+Experimental structural compaction activated only when target bit budgets drop below 1.85 bpw:
+  1. `REAP-OMP+`: Uses the `(E, E)` functional output Gram matrix `G = Phi^T Phi` to greedily select
+     `E_keep` experts per layer and solves `(E_keep + has_shared)` scalar gains fused into `W_down`.
+  2. `compact_ple_ngram_zipfian`: Optional Zipfian dead-zone compaction for Per-Layer N-Gram tables.
+  3. `solve_joint_reap_knapsack_budget`: Keeps `E_keep = E` (zero pruning) whenever `target_bpw >= 1.85`.
 """
 
 from __future__ import annotations

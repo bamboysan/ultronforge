@@ -251,19 +251,26 @@ def test_v50_zero_hype_data_only_hf_and_github_guard() -> None:
         assert bad.lower() not in card.lower(), f"Inflated claim '{bad}' found in generated HF model card"
 
     root = Path(__file__).resolve().parents[1]
+    assert not (root / "docs" / "RESEARCH_SUB20GB_GGUF_PARITY.md").exists()
     hype_re = re.compile(
-        r"99\.[689]%|industry-leading|zero-loss|publication-grade|gold-standard|without altering persona|max tok/s",
+        r"99\.[689]%|industry-leading|zero-loss|publication-grade|gold-standard|without altering persona|max tok/s|LOSSLESS_PARITY|dampak historis",
         re.IGNORECASE,
     )
     for fp in (
         root / "README.md",
+        root / "CHANGELOG.md",
         root / "pyproject.toml",
         root / "docs" / "WHITEPAPER.md",
         root / "docs" / "LAUNCH_PLAYBOOK.md",
         root / "docs" / "assets" / "banner.svg",
         root / "docs" / "assets" / "benchmark_pareto.svg",
         root / "src" / "ultronforge" / "compress" / "quantize.py",
+        root / "src" / "ultronforge" / "compress" / "gguf_reap.py",
+        root / "src" / "ultronforge" / "eval" / "anti_lobotomy.py",
+        root / "src" / "ultronforge" / "eval" / "hf_evaluator.py",
         root / "src" / "ultronforge" / "hub" / "publisher.py",
+        root / "src" / "ultronforge" / "web" / "static" / "index.html",
+        root / "src" / "ultronforge" / "web" / "static" / "app.js",
     ):
         txt = fp.read_text(encoding="utf-8", errors="ignore")
         m = hype_re.search(txt)

@@ -305,7 +305,7 @@ def test_fase4_anti_lobotomy_4layer_protocol_and_runner_publisher_integration(tm
     )
     assert clean_rep["all_gates_passed"] is True
     assert clean_rep["gates_evaluated"] == 4
-    assert clean_rep["verdict"] == "PASS_LOSSLESS_PARITY"
+    assert clean_rep["verdict"] == "PASS_LOW_DRIFT"
     assert clean_rep["overall_score"] >= 95.0
     assert (tmp_path / "al_out" / "anti_lobotomy_report.json").exists()
 
@@ -321,7 +321,7 @@ def test_fase4_anti_lobotomy_4layer_protocol_and_runner_publisher_integration(tm
 
     bad_rep = run_anti_lobotomy_protocol(generate_fn=_lobotomized_gen, needle_filler_sentences=12)
     assert bad_rep["all_gates_passed"] is False
-    assert bad_rep["verdict"] == "FAIL_LOBOTOMY_DETECTED"
+    assert bad_rep["verdict"] == "FAIL_DRIFT_THRESHOLD"
     assert bad_rep["gates"]["gate_2_reasoning_math"]["repetition_collapses"] > 0
     assert bad_rep["gates"]["gate_3_agentic_coding_json"]["passed"] is False
     assert bad_rep["gates"]["gate_4_long_context_needle"]["lost_in_middle_detected"] is True

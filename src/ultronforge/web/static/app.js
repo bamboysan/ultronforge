@@ -252,7 +252,7 @@ function copyCliCommand() {
   showToast('CLI command copied to clipboard!');
 }
 
-/* ==================== ENTERPRISE HF BENCHMARK VIEW ==================== */
+/* ==================== 9-SUITE HF BENCHMARK VIEW ==================== */
 function buildEvalHfCommand() {
   const repo = document.getElementById('evalRepoInput')?.value.trim() || 'https://huggingface.co/org/model-GGUF';
   const prof = document.getElementById('evalProfile')?.value || 'standard';
