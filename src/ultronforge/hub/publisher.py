@@ -1,4 +1,4 @@
-"""Production Hugging Face Hub Model Card, `model-index:` Metadata & Benchmark Publisher (v4.0)."""
+"""Hugging Face Hub Model Card, `model-index:` Metadata & Benchmark Publisher."""
 
 from __future__ import annotations
 
@@ -18,18 +18,20 @@ BENCHMARK_BLOCK_END = "<!-- ULTRONFORGE_BENCHMARK_END -->"
 
 
 def build_hf_model_index_yaml(model_name: str, frontier_report: dict[str, Any]) -> str:
-    """Emit official Hugging Face `model-index:` YAML metadata so scores appear in HF evaluation widgets."""
+    """Emit standard Hugging Face `model-index:` YAML metadata with explicit profile and sample counts."""
     suites = frontier_report.get("suites") or {}
     if not suites:
         return ""
     safe_name = str(model_name).replace('"', "'")
+    prof_tag = str(frontier_report.get("profile", "standard")).lower()
     lines = [
         "model-index:",
         f'  - name: "{safe_name}"',
         "    results:",
     ]
     for s in suites.values():
-        if int(s.get("total", 0)) <= 0:
+        n_tot = int(s.get("total", 0))
+        if n_tot <= 0:
             continue
         ds_name = str(s.get("display_name", s.get("suite", "")))
         ds_id = str(s.get("dataset", ds_name))
@@ -45,7 +47,7 @@ def build_hf_model_index_yaml(model_name: str, frontier_report: dict[str, Any]) 
                 f'          name: "{ds_name}"',
                 f'          type: "{ds_id}"',
                 "        metrics:",
-                f'          - name: "{m_name}"',
+                f'          - name: "{m_name} ({prof_tag}, n={n_tot})"',
                 f'            type: "{m_type}"',
                 f"            value: {score}",
             ]
@@ -59,7 +61,7 @@ def render_frontier_benchmark_markdown(
     base_scores: Optional[dict[str, float]] = None,
     svg_rel_path: str = "./benchmarks/ultron_scorecard.svg",
 ) -> str:
-    """Render an enterprise-grade Hugging Face Benchmark Scorecard section wrapped in merge markers."""
+    """Render a factual Hugging Face Evaluation Results section wrapped in merge markers."""
     suites = frontier_report.get("suites") or {}
     tel = frontier_report.get("telemetry") or {}
     overall = float(frontier_report.get("overall_score", 0.0))
@@ -78,7 +80,7 @@ def render_frontier_benchmark_markdown(
 
     badges = (
         f"![UltronForge](https://img.shields.io/badge/UltronForge-v{__version__}-111827?style=flat-square) "
-        f"![Index](https://img.shields.io/badge/Frontier_Index-{overall:.1f}%2F100-0f172a?style=flat-square) "
+        f"![Mean](https://img.shields.io/badge/Mean_Score-{overall:.1f}%2F100_({profile})-0f172a?style=flat-square) "
         f"![Speed](https://img.shields.io/badge/Decode-{dec_mean:.1f}_tok%2Fs-1f2937?style=flat-square)"
     )
     if size_gb > 0:
@@ -116,32 +118,38 @@ def render_frontier_benchmark_markdown(
         rows.append(f"| **{name}** | {cat} | {metric} | **{sc:.2f}%** ± {se:.2f}%{extra_note} | {n_tot} | {col_last} |")
 
     table_md = "\n".join([header, sep, *rows])
+    profile_note = (
+        "\n> Note: Measured with the `quick` subset profile (small sample size, wider ±SE variance). "
+        "Re-run with `--profile standard` or `--profile full` for tighter confidence intervals.\n"
+        if profile == "QUICK"
+        else ""
+    )
     return f"""{BENCHMARK_BLOCK_START}
-## Enterprise Frontier Evaluation Scorecard
+## Evaluation Results
 
 {badges}
 
 ![UltronForge Benchmark Scorecard]({svg_rel_path})
 
-### Intelligence Benchmarks (`{profile}` Profile · `{eval_date}`)
+### Benchmarks (`{profile}` Profile · `{eval_date}`)
 
 {table_md}
+{profile_note}
+- **Unweighted Mean Across Evaluated Suites**: **`{overall:.2f} / 100`** (`{tel.get('total_items_evaluated', 0)}` evaluated items, `{tel.get('total_errors', 0)}` request errors)
 
-- **UltronForge Composite Frontier Index**: **`{overall:.2f} / 100`** (`{tel.get('total_items_evaluated', 0)}` verified items, `{tel.get('total_errors', 0)}` request errors)
+### Runtime & Hardware Measurements
 
-### Inference Performance & Hardware Telemetry
-
-| Telemetry Metric | Measured Value |
+| Metric | Measured Value |
 | :--- | :---: |
 | **Decode Throughput (Mean / P50)** | **`{dec_mean:.2f} tok/s`** / `{dec_p50:.2f} tok/s` |
 | **Prefill Throughput (Mean)** | `{pre_mean:.1f} tok/s` |
 | **Median TTFT** | `{ttft_p50:.1f} ms` |
 | **WikiText-2 Perplexity** | {ppl_str} |
-| **Artifact Footprint / Peak GPU VRAM** | `{size_gb:.2f} GB` / `{vram_gb:.2f} GB` |
-| **Evaluation Hardware** | `{gpu_name}` |
-| **Evaluation Wall-Clock Time** | `{tel.get('eval_duration_sec', 0.0)} s` |
+| **Artifact Size / Peak GPU VRAM** | `{size_gb:.2f} GB` / `{vram_gb:.2f} GB` |
+| **Hardware** | `{gpu_name}` |
+| **Wall-Clock Duration** | `{tel.get('eval_duration_sec', 0.0)} s` |
 
-> Full raw per-item evaluation audit logs and machine-readable summaries are archived in [`benchmarks/eval_summary.json`](./benchmarks/eval_summary.json) and [`benchmarks/eval_details.jsonl`](./benchmarks/eval_details.jsonl).
+> Raw per-item evaluation records and summary JSON are archived in [`benchmarks/eval_summary.json`](./benchmarks/eval_summary.json) and [`benchmarks/eval_details.jsonl`](./benchmarks/eval_details.jsonl).
 {BENCHMARK_BLOCK_END}"""
 
 
@@ -260,7 +268,7 @@ def publish_benchmark_results_to_hf(
 
     overall = frontier_report.get("overall_score", 0.0)
     profile = frontier_report.get("profile", "standard")
-    commit_msg = f"Add UltronForge v{__version__} Enterprise Frontier Benchmark ({profile}: {overall:.1f}/100)"
+    commit_msg = f"Add UltronForge v{__version__} evaluation results ({profile}: {overall:.1f}/100)"
     commit_info = api.create_commit(
         repo_id=repo_id,
         repo_type="model",
@@ -285,7 +293,7 @@ def generate_hf_model_card(
     parity_metrics: Optional[dict[str, Any]] = None,
     actual_artifact: Optional[dict[str, Any]] = None,
 ) -> str:
-    """Generate a publication-grade Hugging Face Model Card (`README.md`) with official YAML frontmatter."""
+    """Generate a factual Hugging Face Model Card (`README.md`) with standard YAML frontmatter."""
     base_repo = resolved_base_repo or recipe.get_primary_source().input
     hub_repo = recipe.publish.hub_repo_id or f"<your-username>/{recipe.name}"
     est = estimate_recipe_resources(recipe)
@@ -296,9 +304,9 @@ def generate_hf_model_card(
     is_gguf = bool(qcfg.gguf_quants)
     library_name = "gguf" if is_gguf else "transformers"
 
-    tags = ["ultronforge", "compressed", "high-fidelity"]
+    tags = ["ultronforge", "quantized"]
     if target_fmt == "ULTRON_GGUF_DYNAMIC":
-        tags.extend(["hyperion-gguf", "ultron-gguf-v2", "ollama"])
+        tags.extend(["hyperion-gguf", "ollama"])
     if is_gguf:
         tags.extend(["gguf", "llama-cpp"])
     if any("FP8" in g.upper() for g in qcfg.gpu_quants):
@@ -332,22 +340,22 @@ def generate_hf_model_card(
             sz = measured_gb if measured_gb is not None else est.artifact_sizes_gb.get(gq.upper(), 0.0)
             prefix = "" if measured_gb is not None else "~"
             art_rows.append(
-                f"| `./` (Repo Root) | GPU Quant (`{gq.upper()}`) | {prefix}{sz:.2f} GB{ratio_tag} | High-throughput GPU serving (`vLLM` / `SGLang` / `transformers`) |"
+                f"| `./` (Repo Root) | GPU Quant (`{gq.upper()}`) | {prefix}{sz:.2f} GB{ratio_tag} | `vLLM` / `SGLang` / `transformers` |"
             )
         for gg in qcfg.gguf_quants:
             sz = measured_gb if measured_gb is not None else est.artifact_sizes_gb.get(gg.upper(), 0.0)
             prefix = "" if measured_gb is not None else "~"
             if gg.upper() == "ULTRON_GGUF_DYNAMIC":
-                desc_gg = "**HYPERION-GGUF / ULTRON-GGUF v2** (AGD + Offline Orthogonal Rotation + KL-Knapsack + BRECQ/OBC/DCD + On-Policy JSD)"
+                desc_gg = "GGUF mixed-precision (`ULTRON_GGUF_DYNAMIC`: AGD + KL-Knapsack + imatrix + BRECQ/DCD)"
             else:
-                imat = " + `imatrix` Mixed-Precision" if qcfg.use_imatrix and gg.upper() not in ("F16", "BF16") else ""
+                imat = " + `imatrix`" if qcfg.use_imatrix and gg.upper() not in ("F16", "BF16") else ""
                 desc_gg = f"GGUF `{gg.upper()}`{imat}"
             art_rows.append(
-                f"| `{recipe.name}-{gg.upper()}.gguf` | {desc_gg} | {prefix}{sz:.2f} GB{ratio_tag} | Native Ollama / LM Studio / `llama.cpp` (Max `tok/s`) |"
+                f"| `{recipe.name}-{gg.upper()}.gguf` | {desc_gg} | {prefix}{sz:.2f} GB{ratio_tag} | Ollama / LM Studio / `llama.cpp` |"
             )
     if arch.mtp_mode == "attach_draft":
         art_rows.append(
-            f"| `mtp_draft_adapter/` | Lossless Speculative MTP Draft ({arch.mtp_num_heads} heads) | Lightweight | 1.8x–2.8x decoding speedup with lossless base verification |"
+            f"| `mtp_draft_adapter/` | Speculative MTP Draft ({arch.mtp_num_heads} heads) | Lightweight | Speculative decoding adapter |"
         )
     artifact_table = "\n".join(art_rows) or "| `./` | Compressed Checkpoint | - | Reference checkpoint |"
 
@@ -393,60 +401,58 @@ def generate_hf_model_card(
                 g_sub = rot_r.get("global_rotation", rot_r)
                 if g_sub.get("applied"):
                     bullets.append(
-                        f"- **Offline-Fusable Orthogonal Rotation:** Applied (`{g_sub.get('rotated_tensors')}` tensors, "
-                        f"outlier kurtosis reduced `{g_sub.get('outlier_kurtosis_reduction')}x`, **0% runtime overhead**)"
+                        f"- **Offline Orthogonal Rotation:** `{g_sub.get('rotated_tensors')}` tensors "
+                        f"(measured kurtosis reduction `{g_sub.get('outlier_kurtosis_reduction')}x`)"
                     )
                 ia_sub = rot_r.get("intra_attention_rotation") or {}
                 if ia_sub.get("applied"):
                     bullets.append(
-                        f"- **Intra-MLA / GQA Q_VO Orthogonal Rotation:** `{ia_sub.get('vo_layers_rotated', 0)}` V–O layers + "
-                        f"`{ia_sub.get('mla_kv_rotated', 0)}` MLA latent layers (**0% runtime overhead**)"
+                        f"- **Intra-Attention Q_VO / MLA Rotation:** `{ia_sub.get('vo_layers_rotated', 0)}` V-O layers, "
+                        f"`{ia_sub.get('mla_kv_rotated', 0)}` MLA latent layers"
                     )
                 sw_sub = rot_r.get("swiglu_gauge") or {}
                 if sw_sub.get("applied"):
                     bullets.append(
-                        f"- **SwiGLU Balanced Gauge Sorting & Equalization:** `{sw_sub.get('swiglu_2d_triplets', 0)}` 2D + "
-                        f"`{sw_sub.get('swiglu_3d_moe_banks', 0)}` 3D MoE banks (column spread `{sw_sub.get('spread_reduction_ratio')}x` tighter, **0 extra bytes**)"
+                        f"- **SwiGLU Balanced Gauge:** `{sw_sub.get('swiglu_2d_triplets', 0)}` 2D triplets, "
+                        f"`{sw_sub.get('swiglu_3d_moe_banks', 0)}` 3D MoE banks (column spread ratio `{sw_sub.get('spread_reduction_ratio')}x`)"
                     )
             if ks_r:
                 bullets.append(
-                    f"- **KL-Knapsack Mixed-Precision Plan:** `{ks_r.get('effective_bpw')} bpw` "
-                    f"(base `{ks_r.get('dominant_base_quant')}`, `{ks_r.get('distortion_reduction_vs_uniform')}x` lower distortion than uniform quant)"
+                    f"- **KL-Knapsack Allocation:** `{ks_r.get('effective_bpw')} bpw` "
+                    f"(base `{ks_r.get('dominant_base_quant')}`)"
                 )
             br_r = actual_artifact.get("brecq_refiner") or {}
             if br_r.get("patched_tensors", 0) > 0:
                 bullets.append(
-                    f"- **Coupled BRECQ + Exact DCD + Scale Self-Distillation Refiner:** `{br_r['patched_tensors']}` tensors patched in-place "
-                    f"(`{br_r.get('total_dcd_flips', 0)}` DCD bit-flips, `{br_r.get('mean_mse_reduction_ratio')}x` lower MSE / `+{br_r.get('mean_sqnr_gain_db')} dB`, **0 extra bytes**)"
+                    f"- **In-Place BRECQ / DCD Refinement:** `{br_r['patched_tensors']}` tensors patched "
+                    f"(`{br_r.get('total_dcd_flips', 0)}` bit-flips, calibration MSE ratio `{br_r.get('mean_mse_reduction_ratio')}x`)"
                 )
             rp_r = actual_artifact.get("reap_compaction") or {}
             if rp_r.get("applied"):
                 bullets.append(
-                    f"- **REAP-OMP+ Functional MoE Compaction:** `{rp_r.get('original_experts')}E -> {rp_r.get('kept_experts')}E` "
-                    f"(`{rp_r.get('mean_mse_reduction_vs_standard_reap')}x` lower MSE vs Standard REAP, **100% native Ollama `expert_count`**)"
+                    f"- **REAP-OMP+ MoE Compaction:** `{rp_r.get('original_experts')}E -> {rp_r.get('kept_experts')}E`"
                 )
             jsd_r = actual_artifact.get("jsd_distillation") or {}
             if jsd_r.get("applied"):
                 bullets.append(
-                    f"- **On-Policy `HYPERION-JSD-CG` Continuous Distillation:** `{jsd_r.get('patched_tensors', 0)}` tensors patched in-place "
-                    f"(Val KL `{jsd_r.get('val_kl_before')} -> {jsd_r.get('val_kl_after')}` [`{jsd_r.get('val_kl_reduction_ratio')}x` lower], **0 extra bytes, 0% Ollama overhead**)"
+                    f"- **On-Policy JSD Scale Refinement:** `{jsd_r.get('patched_tensors', 0)}` tensors patched "
+                    f"(val KL `{jsd_r.get('val_kl_before')} -> {jsd_r.get('val_kl_after')}`)"
                 )
             dg_r = actual_artifact.get("direct_gguf") or {}
             if dg_r.get("zero_intermediate"):
                 bullets.append(
-                    f"- **Direct-to-GGUF v3 Zero-Intermediate Streaming:** Compiled `{dg_r.get('num_tensors')}` tensors layer-by-layer "
-                    f"(`{dg_r.get('effective_bpw')} bpw`, **0 intermediate BF16 GGUF disk overhead**)"
+                    f"- **Direct GGUF v3 Streaming:** `{dg_r.get('num_tensors')}` tensors (`{dg_r.get('effective_bpw')} bpw`)"
                 )
             if bullets:
-                v2_notes = "\n### HYPERION-GGUF v3.0 Optimization Telemetry\n\n" + "\n".join(bullets) + "\n"
-        usage_block = f"""{v2_notes}## Download & Usage (100% Native Ollama / LM Studio / `llama.cpp`)
+                v2_notes = "\n### Compression Telemetry\n\n" + "\n".join(bullets) + "\n"
+        usage_block = f"""{v2_notes}## Download & Usage
 
-### 1. Run Immediately in Ollama (1 Command, Zero Modding!)
+### 1. Run with Ollama
 ```bash
 ollama run hf.co/{hub_repo}
 ```
 
-### 2. Import Locally with Auto-Generated `Modelfile`
+### 2. Import Locally with `Modelfile`
 ```bash
 huggingface-cli download {hub_repo} --local-dir ./{recipe.name}
 cd ./{recipe.name}
@@ -454,12 +460,12 @@ ollama create {recipe.name.lower()} -f Modelfile
 ollama run {recipe.name.lower()}
 ```
 
-### 3. Run Directly with `llama.cpp` (`llama-cli` / `llama-server`)
+### 3. Run with `llama.cpp`
 ```bash
-llama-cli -hf {hub_repo}:{gg_tag} -p "Explain offline-fusable orthogonal rotation in LLM quantization."
+llama-cli -hf {hub_repo}:{gg_tag} -p "Hello."
 ```
 
-### 4. Re-Run Enterprise Frontier Benchmarks on This Repo
+### 4. Reproduce Benchmarks
 ```bash
 ultronforge eval-hf https://huggingface.co/{hub_repo} --profile standard --publish-to-hf
 ```"""
@@ -507,34 +513,32 @@ quantized_by: UltronForge{model_index_block}
 
 {header_badges}
 
-High-fidelity compressed release of **`{base_repo}`**, engineered with **UltronForge v{__version__}**.
-All compression stages preserve logit-distribution fidelity and native architecture compatibility without altering persona or behavioral alignment.
+Quantized build of **`{base_repo}`** in **`{target_fmt}`** format, produced with **UltronForge v{__version__}**.
+All quality claims should be read directly from the measured benchmark scores and raw audit logs below.
 
-> {recipe.description or "Universal near-lossless LLM compression release."}
+{('> ' + recipe.description) if recipe.description else ''}
 
-## Compression Specification
+## Build Configuration
 
 - **Source Checkpoint**: `{base_repo}` (`revision: {recipe.get_primary_source().revision}`)
-- **Target Format**: `{target_fmt}` (Strict 1-Input → 1-Output Architecture Mirror)
+- **Output Format**: `{target_fmt}`
 - **Compression Tier**: `{recipe.compress.tier}`
 - **Architecture Mode**: `{arch.mode}` | **MTP Handling**: `{arch.mtp_mode}`
-- **Outlier Smoothing / Rotation**: `{recipe.compress.rotation_mode}`
-- **Sensitivity Mixed-Precision Protection**: `{recipe.compress.sensitivity_mixed_precision}` (Output: `{qcfg.gguf_protect_output_type}`, Embeddings: `{qcfg.gguf_protect_embed_type}`)
-- **KL-Divergence Quality Gate**: `<= {recipe.compress.kl_quality_gate}`
-- **Original-as-Teacher Parity Recovery**: `{recipe.compress.parity_recovery.enabled}`
+- **Pre-Quantization Transform**: `{recipe.compress.rotation_mode}`
+- **Protected Output / Embeddings**: `{qcfg.gguf_protect_output_type}` / `{qcfg.gguf_protect_embed_type}`
 
-## Available Artifact
+## Artifact
 
-| Path | Format | {size_col_hdr} | Recommended Runtime |
+| Path | Format | {size_col_hdr} | Compatible Runtime |
 | :--- | :--- | :---: | :--- |
 {artifact_table}
 {parity_section}{eval_section}
 {usage_block}
 
-## Reproducibility
+## Provenance
 
-Built deterministically with **UltronForge v{__version__}** (`{datetime.now(timezone.utc).strftime('%Y-%m-%d')} UTC`).
-Full lineage, compression telemetry, and audit metadata are archived in `ultron_manifest.json`.
+Generated with **UltronForge v{__version__}** on `{datetime.now(timezone.utc).strftime('%Y-%m-%d')} UTC`.
+Build configuration and measured telemetry are archived in `ultron_manifest.json`.
 """
 
 

@@ -1,4 +1,4 @@
-"""UltronForge Enterprise CLI: inspect, validate, compile cloud notebooks, model-card, bench, eval-hf, verify, serve, and Studio IDE."""
+"""UltronForge CLI: inspect, validate, compile cloud notebooks, model-card, bench, eval-hf, verify, serve, and Studio UI."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from ultronforge.hub.publisher import generate_hf_model_card
 
 app = typer.Typer(
     name="ultronforge",
-    help="UltronForge — HYPERION-GGUF LLM Compression, 9-Suite Frontier Benchmark & Serving Platform.",
+    help="UltronForge — GGUF & FP8 LLM quantization pipeline, 9-suite benchmark runner, and HF publisher.",
     no_args_is_help=True,
 )
 console = Console()
@@ -218,15 +218,15 @@ def bench(
         console.print(f"Saved report -> [green]{output / 'live_bench_report.json'}[/green]")
         return
 
-    console.print(f"[bold cyan]Running HYPERION-GGUF v{__version__} Head-to-Head Arena (seed={seed})...[/bold cyan]")
+    console.print(f"[bold cyan]Running synthetic 3-layer HYPERION-GGUF unit benchmark (seed={seed})...[/bold cyan]")
     rep = run_gguf_v2_benchmark(seed=seed, output_dir=output)
     rot_r = rep["rotation_report"]
     console.print(
-        f"[green]Offline-Fusable Rotation:[/green] Kurtosis {rot_r['mean_kurtosis_before']} -> "
-        f"{rot_r['mean_kurtosis_after']} ({rot_r['outlier_kurtosis_reduction']}x smoother) | "
-        f"Exact Invariance KL={rep['rotation_invariance_kl']:.7f}"
+        f"[green]Offline Rotation:[/green] Kurtosis {rot_r['mean_kurtosis_before']} -> "
+        f"{rot_r['mean_kurtosis_after']} ({rot_r['outlier_kurtosis_reduction']}x) | "
+        f"Invariance KL={rep['rotation_invariance_kl']:.7f}"
     )
-    tbl = Table(title="HYPERION-GGUF vs Stock llama.cpp (100% Native Ollama Binary Blocks, 0% Runtime Overhead)")
+    tbl = Table(title="Synthetic 3-Layer Micro-Benchmark: HYPERION-GGUF vs Greedy ggml (d=256)")
     tbl.add_column("Method", style="cyan", no_wrap=True)
     tbl.add_column("Eff. BPW", justify="right")
     tbl.add_column("Ratio", justify="right", style="magenta")
@@ -269,11 +269,11 @@ def eval_hf(
     offline_fixtures: bool = typer.Option(False, "--offline-fixtures", help="Use deterministic built-in smoke fixtures (zero dataset download)."),
     trust_remote_code: bool = typer.Option(False, "--trust-remote-code", help="Explicit opt-in for custom repo Python code."),
 ) -> None:
-    """Benchmark any published HF Repo (GGUF / Safetensors) across 9 frontier suites & auto-publish results to HF README.md."""
+    """Benchmark any HF Repo (GGUF / Safetensors) across 9 suites and optionally update HF README.md."""
     from ultronforge.eval.hf_evaluator import evaluate_hf_repo
 
     suite_list = [s.strip() for s in suites.split(",") if s.strip()] if suites else None
-    console.print(f"[bold cyan]UltronForge v{__version__} Enterprise Frontier Evaluation -> {model_repo} (profile={profile})[/bold cyan]")
+    console.print(f"[bold cyan]UltronForge v{__version__} 9-Suite Evaluation -> {model_repo} (profile={profile})[/bold cyan]")
     rep = evaluate_hf_repo(
         model_repo,
         profile=profile,
@@ -291,7 +291,7 @@ def eval_hf(
     )
 
     if "suites" in rep:
-        tbl = Table(title=f"Enterprise Frontier Scorecard — {rep['model_id']} (Composite: {rep['overall_score']}/100)")
+        tbl = Table(title=f"9-Suite Benchmark Summary — {rep['model_id']} (Mean: {rep['overall_score']}/100, profile={rep.get('profile', profile)})")
         tbl.add_column("Benchmark", style="cyan")
         tbl.add_column("Metric")
         tbl.add_column("Score (±SE)", justify="right", style="bold green")

@@ -1,4 +1,4 @@
-"""UltronForge v5.0 Flagship Compression Engine: HYPERION-GGUF (100% Native Ollama / llama.cpp GGUF)."""
+"""UltronForge v5.0 Compression Engine: HYPERION-GGUF (standard GGUF v3 / ggml formats)."""
 
 from ultronforge.compress.calibration import BALANCED_CALIBRATION_CORPUS, write_calibration_text_file
 from ultronforge.compress.gguf_brecq import (

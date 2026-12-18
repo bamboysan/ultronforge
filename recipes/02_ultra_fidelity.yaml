@@ -1,5 +1,5 @@
 name: template_ultra_fidelity_fp8
-description: Strict 1-to-1 near-lossless FP8_E4M3 compression template (2x smaller, ~99.8% intelligence parity, direct zero-blob shard-by-shard streaming for large checkpoints).
+description: FP8_E4M3 quantization recipe using shard-by-shard streaming (~2x smaller than BF16).
 version: "3.0"
 source:
   input: org/model-name

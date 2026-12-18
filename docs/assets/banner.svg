@@ -10,15 +10,13 @@
     </linearGradient>
   </defs>
 
-  <!-- Crisp Editorial Pure White Poster Canvas -->
   <rect x="1.5" y="1.5" width="1197" height="317" rx="20" fill="url(#softPaper)" stroke="#0A0A0A" stroke-width="2"/>
   <rect x="2.5" y="2.5" width="1195" height="315" rx="19" fill="url(#swissGrid)"/>
 
-  <!-- Subtle Geometric Corner Framing Marks -->
   <path d="M24 24 H38 M24 24 V38" stroke="#0A0A0A" stroke-width="1.5" stroke-opacity="0.25"/>
   <path d="M24 296 H38 M24 296 V282" stroke="#0A0A0A" stroke-width="1.5" stroke-opacity="0.25"/>
 
-  <!-- Left Monolithic Compression Emblem -->
+  <!-- Emblem -->
   <g transform="translate(56, 82)">
     <rect x="0" y="0" width="156" height="156" rx="34" fill="#0A0A0A"/>
     <rect x="1.5" y="1.5" width="153" height="153" rx="32.5" stroke="#27272A" stroke-width="1.5"/>
@@ -29,50 +27,50 @@
     </g>
   </g>
 
-  <!-- Editorial Kicker -->
+  <!-- Kicker -->
   <text x="248" y="92" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5" font-weight="600" letter-spacing="2.1" fill="#52525B">
-    NATIVE GGUF COMPRESSION &amp; FRONTIER BENCHMARK ENGINE · MIT
+    OPEN-SOURCE GGUF QUANTIZATION &amp; EVALUATION TOOLKIT · MIT
   </text>
 
-  <!-- Primary Wordmark + Version Badge -->
+  <!-- Wordmark + Version -->
   <text x="246" y="146" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="56" font-weight="900" letter-spacing="-2" fill="#0A0A0A">ULTRONFORGE</text>
   <rect x="698" y="108" width="76" height="28" rx="6" fill="#0A0A0A"/>
   <text x="736" y="126.5" text-anchor="middle" font-family="JetBrains Mono, Consolas, monospace" font-size="13" font-weight="700" fill="#FFFFFF">v5.0.0</text>
 
   <!-- Subtitle -->
   <text x="248" y="182" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="18" font-weight="500" fill="#27272A">
-    HYPERION-GGUF Precision Engine · 100% Unmodified Ollama &amp; llama.cpp
+    Mixed-Precision GGUF Compression &amp; 9-Suite Benchmark Pipeline
   </text>
 
-  <!-- Architectural Spec Pills -->
+  <!-- Spec Pills -->
   <g transform="translate(248, 206)" font-family="JetBrains Mono, Consolas, monospace" font-size="12" font-weight="600">
-    <rect x="0" y="0" width="154" height="32" rx="6" fill="#0A0A0A"/>
-    <text x="77" y="20.5" text-anchor="middle" fill="#FFFFFF">HYPERION-GGUF</text>
+    <rect x="0" y="0" width="150" height="32" rx="6" fill="#0A0A0A"/>
+    <text x="75" y="20.5" text-anchor="middle" fill="#FFFFFF">HYPERION-GGUF</text>
 
-    <rect x="164" y="0" width="152" height="32" rx="6" fill="#FFFFFF" stroke="#0A0A0A" stroke-width="1.3"/>
-    <text x="240" y="20.5" text-anchor="middle" fill="#0A0A0A">AGD + Knapsack</text>
+    <rect x="160" y="0" width="154" height="32" rx="6" fill="#FFFFFF" stroke="#0A0A0A" stroke-width="1.3"/>
+    <text x="237" y="20.5" text-anchor="middle" fill="#0A0A0A">AGD + Knapsack</text>
 
-    <rect x="326" y="0" width="164" height="32" rx="6" fill="#FFFFFF" stroke="#0A0A0A" stroke-width="1.3"/>
-    <text x="408" y="20.5" text-anchor="middle" fill="#0A0A0A">BRECQ · DCD · JSD</text>
+    <rect x="324" y="0" width="166" height="32" rx="6" fill="#FFFFFF" stroke="#0A0A0A" stroke-width="1.3"/>
+    <text x="407" y="20.5" text-anchor="middle" fill="#0A0A0A">BRECQ · DCD · JSD</text>
 
     <rect x="500" y="0" width="176" height="32" rx="6" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1.3"/>
     <text x="588" y="20.5" text-anchor="middle" fill="#3F3F46">9-Suite Eval + HF</text>
   </g>
 
-  <!-- Right Inverted Obsidian Black Telemetry Monolith -->
-  <g transform="translate(966, 44)">
-    <rect x="0" y="0" width="192" height="232" rx="16" fill="#0A0A0A"/>
-    <text x="96" y="28" text-anchor="middle" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5" font-weight="700" letter-spacing="1.4" fill="#A1A1AA">HYPERION ENGINE</text>
-    <text x="96" y="74" text-anchor="middle" font-family="Inter, Segoe UI, sans-serif" font-size="40" font-weight="900" letter-spacing="-1" fill="#FFFFFF">0%</text>
-    <text x="96" y="95" text-anchor="middle" font-family="JetBrains Mono, Consolas, monospace" font-size="11" fill="#A1A1AA">Runtime Overhead</text>
-    <line x1="22" y1="112" x2="170" y2="112" stroke="#27272A" stroke-width="1"/>
-    <text x="22" y="135" font-family="JetBrains Mono, Consolas, monospace" font-size="11" fill="#A1A1AA">Q2_K Logit KL</text>
-    <text x="170" y="135" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="11" font-weight="700" fill="#FFFFFF">-9.50x</text>
-    <text x="22" y="158" font-family="JetBrains Mono, Consolas, monospace" font-size="11" fill="#A1A1AA">Dynamic 3.25b</text>
-    <text x="170" y="158" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="11" font-weight="700" fill="#FFFFFF">96.4%</text>
-    <text x="22" y="181" font-family="JetBrains Mono, Consolas, monospace" font-size="11" fill="#A1A1AA">Eval Suites</text>
-    <text x="170" y="181" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="11" font-weight="700" fill="#FFFFFF">9 Std</text>
-    <text x="22" y="204" font-family="JetBrains Mono, Consolas, monospace" font-size="11" fill="#A1A1AA">Native Format</text>
-    <text x="170" y="204" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="11" font-weight="700" fill="#FFFFFF">GGUF v3</text>
+  <!-- Right Spec Box (Pure Technical Specifications, Zero Marketing Numbers) -->
+  <g transform="translate(960, 44)">
+    <rect x="0" y="0" width="198" height="232" rx="16" fill="#0A0A0A"/>
+    <text x="99" y="28" text-anchor="middle" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5" font-weight="700" letter-spacing="1.4" fill="#A1A1AA">SYSTEM SPECS</text>
+    <text x="99" y="72" text-anchor="middle" font-family="Inter, Segoe UI, sans-serif" font-size="34" font-weight="900" letter-spacing="-1" fill="#FFFFFF">GGUF v3</text>
+    <text x="99" y="94" text-anchor="middle" font-family="JetBrains Mono, Consolas, monospace" font-size="11" fill="#A1A1AA">Standard ggml Blocks</text>
+    <line x1="20" y1="112" x2="178" y2="112" stroke="#27272A" stroke-width="1"/>
+    <text x="20" y="135" font-family="JetBrains Mono, Consolas, monospace" font-size="11" fill="#A1A1AA">Formats</text>
+    <text x="178" y="135" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="11" font-weight="700" fill="#FFFFFF">GGUF / FP8</text>
+    <text x="20" y="158" font-family="JetBrains Mono, Consolas, monospace" font-size="11" fill="#A1A1AA">Runtime</text>
+    <text x="178" y="158" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="11" font-weight="700" fill="#FFFFFF">llama.cpp</text>
+    <text x="20" y="181" font-family="JetBrains Mono, Consolas, monospace" font-size="11" fill="#A1A1AA">Eval Suites</text>
+    <text x="178" y="181" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="11" font-weight="700" fill="#FFFFFF">9 Suites</text>
+    <text x="20" y="204" font-family="JetBrains Mono, Consolas, monospace" font-size="11" fill="#A1A1AA">Custom Loader</text>
+    <text x="178" y="204" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="11" font-weight="700" fill="#FFFFFF">None</text>
   </g>
 </svg>

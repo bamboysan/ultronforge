@@ -62,26 +62,26 @@ def generate_universal_colab_notebook(
     github_repo: str = "bamboysan/ultronforge",
     github_branch: str = "main",
 ) -> nbformat.NotebookNode:
-    """Build the flagship 5-cell UltronForge v5.0 Universal Colab Notebook (single source of truth)."""
-    intro_md = f"""# UltronForge v{__version__} — HYPERION-GGUF Compression, 9-Suite Frontier Benchmark & Serving Platform
+    """Build the 5-cell UltronForge v5.0 Universal Colab Notebook (single source of truth)."""
+    intro_md = f"""# UltronForge v{__version__} — GGUF / FP8 Quantization, 9-Suite Benchmark & Serving Notebook
 
-Runs directly from GitHub (`{github_repo}`) with our **HYPERION-GGUF Native Compression Pipeline** (100% unmodified Ollama / LM Studio / `llama.cpp` compatible, `0%` runtime overhead):
-- **Stage 1 — Automated Gauge Discovery (AGD):** Offline-fusable Global Orthogonal Rotation + Intra-MLA/GQA `Q_VO` Rotation (with Gated-Attention safety) + SwiGLU Balanced Gauge Sorting.
-- **Stage 2 — KL-Divergence Knapsack + MoE-Offload `imatrix`:** Exact `TARGET_SIZE_GB` mixed-precision solver protecting attention, routers, shared experts, and embeddings (`Q6_K`/`Q8_0`) while compacting routed experts.
-- **Stage 3 — `REAP-OMP+` Functional MoE Compaction + In-Place BRECQ/OBC/DCD + On-Policy `HYPERION-JSD-CG`:** Zero-byte continuous logit distillation and direct-to-GGUF v3 zero-intermediate streaming.
-- **Enterprise 9-Suite Frontier Benchmark & Auto-HF Publisher (Cell 4):** Paste ANY published HF Repo URL (`.gguf` or safetensors) to evaluate **MMLU-Pro, MMLU, GSM8K, MATH-500 (SymPy), GPQA Diamond, HumanEval+ (Real Execution), LiveCodeBench (Real Execution), IFEval (25 Rules), and BBH + LongCtx Needle + Strict JSON ToolCall** + `tok/s`, WikiText-2 PPL, and live VRAM — then automatically update the HF repo's `README.md` with official `model-index:` YAML & SVG Scorecard!
+Runs directly from GitHub (`{github_repo}`) to quantize, evaluate, and serve open-weight checkpoints in standard GGUF v3 (compatible with Ollama, LM Studio, and `llama.cpp`) or FP8/safetensors formats:
+- **Stage 1 — Pre-Quantization Gauge Transforms (AGD):** Offline Pre-RMSNorm orthogonal rotation, Gated-Attention-safe intra-attention `Q_VO` / MLA rotation, and SwiGLU balanced gauge sorting.
+- **Stage 2 — KL-Knapsack Allocation + MoE-Offload `imatrix`:** Budgeted mixed-precision selection (`TARGET_SIZE_GB`) across legal `ggml` block types, with CPU offload for 3D MoE experts and PLE tables during `llama-imatrix`.
+- **Stage 3 — Optional Refinement (`REAP-OMP+`, In-Place BRECQ/DCD, JSD-CG):** Optional expert compaction below 1.85 bpw, in-place block refinement (applied only when calibration MSE decreases), and direct GGUF v3 streaming.
+- **9-Suite Evaluation & HF Publisher (Cell 4):** Evaluates `.gguf` or safetensors repositories on **MMLU-Pro, MMLU, GSM8K, MATH-500 (SymPy), GPQA Diamond, HumanEval+, LiveCodeBench, IFEval, and BBH + LongCtx + ToolCall**, logging exact `n`, `±SE`, `tok/s`, WikiText-2 PPL, peak VRAM, and raw `eval_details.jsonl` — and optionally updates the HF repo `README.md` with standard `model-index:` YAML and SVG chart.
 
 ### Setup Secrets in Google Colab (Left Sidebar Key Icon)
-1. `HF_TOKEN`: Hugging Face Token (`Write` scope) for gated models, publishing compressed artifacts, and updating benchmark scorecards.
+1. `HF_TOKEN`: Hugging Face Token (`Write` scope) for gated models, uploading artifacts, and updating benchmark results.
 2. `GITHUB_TOKEN` *(only required if cloning a private repository; leave unset for public repositories)*.
 
 Select **Runtime -> Change runtime type -> GPU**:
-- **Workflow A (Compress & Publish):** Run **Cell 1 -> Cell 2 -> Cell 3** (then optionally **Cell 4** to benchmark & update HF `README.md`, or **Cell 5** to serve).
-- **Workflow B (Benchmark ANY Published HF GGUF Model -> Auto-Update HF README):** Run **Cell 1 -> jump straight to Cell 4**!
-- **Workflow C (Serve ANY HF GGUF Model -> Instant Public HTTPS Tunnel):** Run **Cell 1 -> jump straight to Cell 5**!
+- **Workflow A (Quantize & Publish):** Run **Cell 1 -> Cell 2 -> Cell 3** (then optionally **Cell 4** to benchmark & update HF `README.md`, or **Cell 5** to serve).
+- **Workflow B (Benchmark an Existing HF Repo):** Run **Cell 1 -> jump to Cell 4**.
+- **Workflow C (Serve an Existing HF Repo):** Run **Cell 1 -> jump to Cell 5**.
 
-### Zero-Loss Disconnect & Auto-Resume (Google Drive Vault)
-- Keep `MOUNT_EXTERNAL_STORAGE = True` in **Cell 2** (and `MOUNT_GOOGLE_DRIVE_EVAL = True` in **Cell 4**) so every shard checkpoint, partial download, compressed output, and per-item `eval_details.jsonl` benchmark log persists atomically across Colab disconnects and resumes right where it left off!
+### Persistence & Auto-Resume (Google Drive)
+- Keep `MOUNT_EXTERNAL_STORAGE = True` in **Cell 2** (and `MOUNT_GOOGLE_DRIVE_EVAL = True` in **Cell 4**) so downloaded shards, compressed outputs, and per-item `eval_details.jsonl` logs persist across Colab disconnects.
 """
 
     c1 = f'''# @title 1. Clone / Update UltronForge v{__version__} from GitHub & Install GPU + Eval Dependencies
@@ -174,7 +174,7 @@ if not os.environ.get("HF_TOKEN"):
 print(f"[Config] Input: {MODEL_INPUT.strip()} -> 1 Output: {OUTPUT_FORMAT} (TargetGB={TARGET_SIZE_GB or 'auto'}) | Storage: {STORAGE_MODE} | HF: {_hf_id or '(local only)'}", flush=True)
 '''
 
-    c3 = f'''# @title 3. Execute 1-to-1 High-Fidelity Compression (Live Progress) & Publish to Hugging Face Hub
+    c3 = f'''# @title 3. Run Quantization Pipeline & Publish to Hugging Face Hub
 import importlib, os, subprocess, sys
 from pathlib import Path
 
@@ -214,13 +214,13 @@ print(f"Local Output : {{out_info.get('path')}}", flush=True)
 if hub_target:
     print(f"Hugging Face : https://huggingface.co/{{hub_target}}", flush=True)
     if str(out_info.get("path", "")).endswith(".gguf"):
-        print(f"\\n[Run Instantly in Ollama (1 Command, Max Native tok/s)]:", flush=True)
+        print(f"\\n[Run with Ollama]:", flush=True)
         print(f"  ollama run hf.co/{{hub_target}}", flush=True)
-        print(f"\\n[Next Step -> Run Cell 4 to benchmark all 9 Frontier Suites & publish Scorecard to HF!]", flush=True)
+        print(f"\\n[Next Step -> Run Cell 4 with EVAL_PROFILE='standard' to measure all 9 suites & update HF README]", flush=True)
 print("=" * 72, flush=True)
 '''
 
-    c4 = f'''# @title 4. Enterprise 9-Suite Frontier Benchmark & Auto-Publish Scorecard to Hugging Face (GGUF / HF)
+    c4 = f'''# @title 4. Run 9-Suite Benchmark & Update Hugging Face Evaluation Results (GGUF / HF)
 import importlib, os, subprocess, sys
 from pathlib import Path
 
@@ -292,12 +292,12 @@ eval_report = evaluate_hf_repo(
 if "suites" in eval_report:
     tel = eval_report.get("telemetry", {{}})
     print("\\n" + "=" * 78, flush=True)
-    print(f"ULTRONFORGE ENTERPRISE FRONTIER SCORECARD ({{eval_report['profile'].upper()}}) — {{eval_report['model_id']}}", flush=True)
+    print(f"ULTRONFORGE 9-SUITE BENCHMARK SUMMARY ({{eval_report['profile'].upper()}}) — {{eval_report['model_id']}}", flush=True)
     print("=" * 78, flush=True)
     for _sk, _sv in eval_report["suites"].items():
         print(f"  {{_sv['display_name']:24s}} | {{_sv['score']:6.2f}}% ± {{_sv['stderr']:4.2f}}% (n={{_sv['total']:4d}}) | {{_sv['mean_decode_tok_s']:6.1f}} tok/s", flush=True)
     print("-" * 78, flush=True)
-    print(f"  COMPOSITE FRONTIER INDEX : {{eval_report['overall_score']:.2f}} / 100", flush=True)
+    print(f"  UNWEIGHTED MEAN SCORE    : {{eval_report['overall_score']:.2f}} / 100", flush=True)
     print(f"  Decode Speed (Mean/P50)  : {{tel.get('decode_tok_s_mean', 0):.2f}} / {{tel.get('decode_tok_s_p50', 0):.2f}} tok/s", flush=True)
     print(f"  Prefill Speed / TTFT P50 : {{tel.get('prefill_tok_s_mean', 0):.1f}} tok/s | {{tel.get('ttft_ms_p50', 0):.1f}} ms", flush=True)
     print(f"  WikiText-2 Perplexity    : {{tel.get('wikitext2_ppl', 'N/A')}}", flush=True)

@@ -195,3 +195,76 @@ def test_v50_zero_ultron_x_leftovers_across_code_docs_and_banners() -> None:
         txt = fp.read_text(encoding="utf-8", errors="ignore")
         m = banned_re.search(txt)
         assert m is None, f"Removed ULTRON-X/GGUF-Next token '{m.group(0)}' still present in {fp}"
+
+
+def test_v50_zero_hype_data_only_hf_and_github_guard() -> None:
+    """Ensure HF model-index reports sample counts/profiles and docs/cards contain no inflated claims."""
+    from ultronforge.config import ForgeRecipe, ModelSourceSpec, QuantizationConfig
+    from ultronforge.hub.publisher import (
+        build_hf_model_index_yaml,
+        generate_hf_model_card,
+        render_frontier_benchmark_markdown,
+    )
+
+    sample_report = {
+        "model_id": "org/demo-gguf",
+        "profile": "quick",
+        "overall_score": 68.5,
+        "evaluated_at_utc": "2026-12-18T00:00:00Z",
+        "suites": {
+            "gsm8k": {
+                "display_name": "GSM8K",
+                "dataset": "openai/gsm8k",
+                "category": "Math",
+                "metric_name": "Exact Match",
+                "metric_type": "accuracy",
+                "score": 85.0,
+                "stderr": 7.98,
+                "total": 20,
+                "mean_decode_tok_s": 40.0,
+            }
+        },
+        "telemetry": {
+            "decode_tok_s_mean": 40.0,
+            "decode_tok_s_p50": 40.0,
+            "prefill_tok_s_mean": 300.0,
+            "ttft_ms_p50": 200.0,
+            "vram_used_gb": 12.0,
+            "artifact_size_gb": 16.0,
+            "gpu_name": "Test GPU",
+            "total_items_evaluated": 20,
+            "total_errors": 0,
+            "eval_duration_sec": 30.0,
+        },
+    }
+    mi_yaml = build_hf_model_index_yaml("org/demo-gguf", sample_report)
+    assert "(quick, n=20)" in mi_yaml
+
+    md_eval = render_frontier_benchmark_markdown(sample_report)
+    assert "quick" in md_eval.lower() and "variance" in md_eval.lower()
+    assert "Enterprise Frontier" not in md_eval
+
+    rec = ForgeRecipe(name="demo", source=ModelSourceSpec(input="org/base-model"))
+    rec.compress.quantization = QuantizationConfig(target_format="ULTRON_GGUF_DYNAMIC")
+    card = generate_hf_model_card(rec, frontier_report=sample_report)
+    for bad in ("without altering persona", "near-lossless", "Max tok/s", "Zero Modding", "99.8%"):
+        assert bad.lower() not in card.lower(), f"Inflated claim '{bad}' found in generated HF model card"
+
+    root = Path(__file__).resolve().parents[1]
+    hype_re = re.compile(
+        r"99\.[689]%|industry-leading|zero-loss|publication-grade|gold-standard|without altering persona|max tok/s",
+        re.IGNORECASE,
+    )
+    for fp in (
+        root / "README.md",
+        root / "pyproject.toml",
+        root / "docs" / "WHITEPAPER.md",
+        root / "docs" / "LAUNCH_PLAYBOOK.md",
+        root / "docs" / "assets" / "banner.svg",
+        root / "docs" / "assets" / "benchmark_pareto.svg",
+        root / "src" / "ultronforge" / "compress" / "quantize.py",
+        root / "src" / "ultronforge" / "hub" / "publisher.py",
+    ):
+        txt = fp.read_text(encoding="utf-8", errors="ignore")
+        m = hype_re.search(txt)
+        assert m is None, f"Inflated marketing phrase '{m.group(0)}' found in {fp}"

@@ -354,6 +354,6 @@ def test_fase4_anti_lobotomy_4layer_protocol_and_runner_publisher_integration(tm
             "direct_gguf": {"zero_intermediate": True, "num_tensors": 312, "effective_bpw": 4.42},
         },
     )
-    assert "HYPERION-GGUF v3.0" in card
-    assert "HYPERION-JSD-CG" in card
-    assert "Direct-to-GGUF v3 Zero-Intermediate Streaming" in card
+    assert "Compression Telemetry" in card
+    assert "On-Policy JSD Scale Refinement" in card
+    assert "Direct GGUF v3 Streaming" in card

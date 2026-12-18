@@ -1,5 +1,5 @@
 name: template_balanced_q4km
-description: Strict 1-to-1 high-fidelity compression template (architecture mirrors source model) producing a single Q4_K_M output with offline-fusable SmoothQuant, mixed-precision protection, and balanced imatrix.
+description: Standard Q4_K_M GGUF quantization recipe with offline pre-quantization transform, balanced imatrix calibration, and Q6_K output/embedding protection.
 version: "3.0"
 source:
   input: org/model-name

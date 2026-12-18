@@ -1,5 +1,5 @@
 name: template_compact_iq4xs
-description: Strict 1-to-1 compact IQ4_XS compression template with balanced multi-domain imatrix, sensitivity mixed-precision protection, and crash-safe shard streaming.
+description: Compact IQ4_XS GGUF quantization recipe with imatrix calibration, Q6_K output/embedding protection, and resumable shard streaming.
 version: "3.0"
 source:
   input: org/model-name

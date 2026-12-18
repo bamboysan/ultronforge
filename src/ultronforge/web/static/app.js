@@ -2,23 +2,23 @@
 
 const FORMAT_CATALOG = {
   gguf: [
-    { id: 'ULTRON_GGUF_DYNAMIC', badge: 'HYPERION', cls: 'tag-emerald', desc: 'AGD + Orthogonal Rotation + KL-Knapsack + BRECQ/OBC/DCD + JSD (Native Ollama)' },
-    { id: 'Q4_K_M', badge: 'Popular', cls: 'tag-emerald', desc: 'Balanced 4-bit GGUF + imatrix protection' },
-    { id: 'IQ4_XS', badge: 'Compact 4b', cls: 'tag-cyan', desc: 'High-efficiency importance-weighted 4-bit' },
-    { id: 'IQ4_NL', badge: 'Non-Linear', cls: 'tag-cyan', desc: 'Non-linear 4-bit lookup table quantization' },
-    { id: 'IQ3_M', badge: 'Sweet Spot', cls: 'tag-indigo', desc: 'Strong 3-bit balance for single-GPU VRAM' },
-    { id: 'IQ3_XS', badge: 'Light 3b', cls: 'tag-indigo', desc: 'Ultra-compact 3-bit + sensitivity protection' },
-    { id: 'Q5_K_M', badge: 'High Fid', cls: 'tag-emerald', desc: 'Near-lossless 5-bit GGUF for Ollama / llama.cpp' },
-    { id: 'Q6_K', badge: 'Archival', cls: 'tag-emerald', desc: '6-bit near-FP16 perplexity retention' },
-    { id: 'Q2_K', badge: 'Extreme 2b', cls: 'tag-amber', desc: 'Maximum GGUF compression (~2.6 bpw)' },
+    { id: 'ULTRON_GGUF_DYNAMIC', badge: 'Dynamic', cls: 'tag-emerald', desc: 'AGD + KL-Knapsack TARGET_SIZE_GB + imatrix + BRECQ/DCD (standard GGUF)' },
+    { id: 'Q4_K_M', badge: '4.85 bpw', cls: 'tag-emerald', desc: '4-bit Medium K-Quant GGUF + imatrix' },
+    { id: 'IQ4_XS', badge: '4.25 bpw', cls: 'tag-cyan', desc: '4-bit Extra-Small Importance Quant GGUF' },
+    { id: 'IQ4_NL', badge: '4.50 bpw', cls: 'tag-cyan', desc: '4-bit Non-Linear Quant GGUF (QK=32)' },
+    { id: 'IQ3_M', badge: '3.66 bpw', cls: 'tag-indigo', desc: '3-bit Medium Importance Quant GGUF' },
+    { id: 'IQ3_XS', badge: '3.30 bpw', cls: 'tag-indigo', desc: '3-bit Extra-Small Importance Quant GGUF' },
+    { id: 'Q5_K_M', badge: '5.69 bpw', cls: 'tag-emerald', desc: '5-bit Medium K-Quant GGUF' },
+    { id: 'Q6_K', badge: '6.56 bpw', cls: 'tag-emerald', desc: '6-bit K-Quant GGUF' },
+    { id: 'Q2_K', badge: '3.00 bpw', cls: 'tag-amber', desc: '2-bit K-Quant GGUF' },
   ],
   gpu: [
-    { id: 'FP8_E4M3', badge: 'Near-Lossless', cls: 'tag-emerald', desc: '2x smaller · 3D MoE + vLLM / SGLang ready' },
-    { id: 'FP8_E5M2', badge: 'Wide Range', cls: 'tag-cyan', desc: 'FP8 extended exponent dynamic range' },
-    { id: 'HQQ_4BIT', badge: 'Zero-Calib', cls: 'tag-indigo', desc: 'Half-Quadratic 4-bit fast GPU quantization' },
-    { id: 'HQQ_3BIT', badge: '3-bit GPU', cls: 'tag-indigo', desc: 'Half-Quadratic 3-bit Transformers format' },
-    { id: 'BNB_NF4', badge: 'NF4', cls: 'tag-cyan', desc: 'BitsAndBytes 4-bit NormalFloat double-quant' },
-    { id: 'FULL_BF16', badge: 'Master', cls: 'tag-amber', desc: 'Lossless BF16 Safetensors mirror' },
+    { id: 'FP8_E4M3', badge: '8.2 bpw', cls: 'tag-emerald', desc: 'FP8 E4M3 safetensors (~2x smaller; vLLM / SGLang)' },
+    { id: 'FP8_E5M2', badge: '8.2 bpw', cls: 'tag-cyan', desc: 'FP8 E5M2 wider exponent range' },
+    { id: 'HQQ_4BIT', badge: '4.4 bpw', cls: 'tag-indigo', desc: 'Half-Quadratic 4-bit safetensors' },
+    { id: 'HQQ_3BIT', badge: '3.4 bpw', cls: 'tag-indigo', desc: 'Half-Quadratic 3-bit safetensors' },
+    { id: 'BNB_NF4', badge: '4.4 bpw', cls: 'tag-cyan', desc: 'BitsAndBytes 4-bit NormalFloat double-quant' },
+    { id: 'FULL_BF16', badge: '16 bpw', cls: 'tag-amber', desc: 'BF16 safetensors reference' },
   ],
 };
 
@@ -48,8 +48,8 @@ function switchView(name, el) {
   if (el) el.classList.add('active');
   const titles = {
     forge: 'Forge Pipeline',
-    evalhf: 'Enterprise 9-Suite HF Benchmark & Auto-Publish',
-    lab: 'HYPERION-GGUF Verification Lab',
+    evalhf: '9-Suite HF Benchmark & Results Publisher',
+    lab: 'Synthetic Unit Verification Lab',
     chat: 'Built-In Model Chat Playground',
     serve: 'OpenAI & Ollama Serve + Public Tunnel',
     ide: 'Code & Model Card Workbench',
@@ -108,7 +108,7 @@ function buildRecipePayload() {
   const targetGbVal = parseFloat(document.getElementById('targetSizeGb')?.value || '0') || 0;
   return {
     name: slug,
-    description: `1-to-1 high-fidelity compressed release (${state.format}) forged with UltronForge v5.0.`,
+    description: `Quantized build (${state.format}) generated with UltronForge v5.0.`,
     source: {
       input: rawInput,
       trust_remote_code: document.getElementById('trustRemote').checked,
@@ -300,7 +300,7 @@ async function runGgufV2Arena() {
       Completed in <strong>${rep.elapsed_seconds}s</strong> · Rotation Kurtosis: <strong>${rot.outlier_kurtosis_reduction}x smoother</strong> · Invariance KL: <span class="mono">${rep.rotation_invariance_kl.toFixed(7)}</span>
     </div>
     <div style="text-align:left;">
-      <div style="font-weight:800;margin-bottom:8px;color:#0A0A0A;">HYPERION-GGUF vs Stock llama.cpp (100% Native Ollama Binary Blocks, 0% Overhead)</div>
+      <div style="font-weight:800;margin-bottom:8px;color:#0A0A0A;">Synthetic 3-Layer Micro-Benchmark: HYPERION-GGUF vs Greedy ggml (d=256)</div>
       <table><thead><tr><th>Method</th><th>Eff. BPW</th><th>Ratio</th><th>PPL</th><th>Logit KL ↓</th><th>Top-1 ↑</th><th>Gate 1</th></tr></thead><tbody>`;
     for (const r of rep.results || []) {
       const hi = (r.method.includes('ULTRON') || r.method.includes('HYPERION')) ? 'highlight-row' : '';

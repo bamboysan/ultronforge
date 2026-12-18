@@ -348,7 +348,8 @@ def test_milestone4_integration_modelfile_arena_and_colab() -> None:
         },
     )
     assert "ollama run hf.co/org/qwen72b-ultron-gguf" in card
-    assert "ULTRON-GGUF v2" in card
+    assert "ULTRON_GGUF_DYNAMIC" in card
+    assert "Compression Telemetry" in card
 
     # 3. Colab notebook exposes ULTRON_GGUF_DYNAMIC & TARGET_SIZE_GB
     nb_path = Path(__file__).resolve().parents[1] / "notebooks" / "run_ultronforge_colab.ipynb"

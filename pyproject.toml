@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ultronforge"
 version = "5.0.0"
-description = "Enterprise 1-to-1 High-Fidelity LLM Compression (HYPERION-GGUF), 9-Suite Frontier Benchmark & Serving Platform"
+description = "GGUF & FP8 LLM quantization pipeline, 9-suite benchmark runner, and Hugging Face Hub publisher"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

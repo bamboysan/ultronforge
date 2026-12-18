@@ -8,15 +8,14 @@
 
   <rect x="1.5" y="1.5" width="1137" height="397" rx="18" fill="url(#bg)" stroke="#0A0A0A" stroke-width="1.5"/>
 
-  <!-- Header -->
-  <text x="30" y="36" font-family="Inter, Segoe UI, sans-serif" font-size="18" font-weight="900" letter-spacing="-0.3" fill="#0A0A0A">ULTRONFORGE v5.0 — HYPERION-GGUF vs STOCK LLAMA.CPP (NATIVE OLLAMA BLOCKS)</text>
-  <text x="30" y="56" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5" fill="#52525B">Reproducible Live PyTorch Proof (ultronforge bench --gguf-arena --seed 42) · Identical File Bytes · 0% Runtime Overhead</text>
+  <!-- Header (Explicitly labeled as Synthetic 3-Layer Micro-Benchmark!) -->
+  <text x="30" y="36" font-family="Inter, Segoe UI, sans-serif" font-size="17.5" font-weight="900" letter-spacing="-0.3" fill="#0A0A0A">SYNTHETIC 3-LAYER MICRO-BENCHMARK — HYPERION-GGUF vs GREEDY GGML (d=256, seed=42)</text>
+  <text x="30" y="56" font-family="JetBrains Mono, Consolas, monospace" font-size="11.2" fill="#52525B">Controlled PyTorch unit benchmark (ultronforge bench --gguf-arena --seed 42) · Identical ggml block bytes · Not a real multi-B LLM score</text>
 
-  <!-- LEFT PANEL: Pareto Frontier (Top-1 Agreement vs Effective BPW) -->
+  <!-- LEFT PANEL -->
   <rect x="28" y="74" width="530" height="270" rx="12" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.2"/>
-  <text x="46" y="100" font-family="Inter, Segoe UI, sans-serif" font-size="13.5" font-weight="800" fill="#0A0A0A">1. Pareto Frontier: Next-Token Top-1 Agreement (% ↑) vs Native BPW (↓)</text>
+  <text x="46" y="100" font-family="Inter, Segoe UI, sans-serif" font-size="13.5" font-weight="800" fill="#0A0A0A">1. Next-Token Top-1 Agreement (% ↑) vs Effective BPW (↓)</text>
 
-  <!-- Y Grid (50%..100%) -->
   <g font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">
     <line x1="84" y1="120" x2="534" y2="120" stroke="#E4E4E7" stroke-dasharray="3 3"/><text x="76" y="123.5" text-anchor="end">100%</text>
     <line x1="84" y1="164" x2="534" y2="164" stroke="#E4E4E7" stroke-dasharray="3 3"/><text x="76" y="167.5" text-anchor="end">88%</text>
@@ -25,33 +24,28 @@
     <line x1="84" y1="296" x2="534" y2="296" stroke="#E4E4E7" stroke-dasharray="3 3"/><text x="76" y="299.5" text-anchor="end">50%</text>
   </g>
 
-  <!-- X Grid (2.2..4.8 bpw) -->
   <g font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">
-    <line x1="157" y1="120" x2="157" y2="296" stroke="#F4F4F5"/><text x="157" y="313" text-anchor="middle">2.6b (Q2_K)</text>
-    <line x1="266" y1="120" x2="266" y2="296" stroke="#F4F4F5"/><text x="266" y="313" text-anchor="middle">3.25b (Dyn)</text>
+    <line x1="157" y1="120" x2="157" y2="296" stroke="#F4F4F5"/><text x="157" y="313" text-anchor="middle">2.62b</text>
+    <line x1="266" y1="120" x2="266" y2="296" stroke="#F4F4F5"/><text x="266" y="313" text-anchor="middle">3.25b</text>
     <line x1="439" y1="120" x2="439" y2="296" stroke="#F4F4F5"/><text x="439" y="313" text-anchor="middle">4.25b</text>
-    <line x1="482" y1="120" x2="482" y2="296" stroke="#F4F4F5"/><text x="482" y="313" text-anchor="middle">4.5b</text>
+    <line x1="482" y1="120" x2="482" y2="296" stroke="#F4F4F5"/><text x="482" y="313" text-anchor="middle">4.50b</text>
   </g>
   <line x1="84" y1="296" x2="534" y2="296" stroke="#0A0A0A" stroke-width="1.2"/>
   <line x1="84" y1="120" x2="84" y2="296" stroke="#0A0A0A" stroke-width="1.2"/>
-  <text x="309" y="334" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#52525B">Effective Native GGUF Bits-Per-Weight (lower = smaller)</text>
+  <text x="309" y="334" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#52525B">Effective Bits-Per-Weight (synthetic 3-layer model)</text>
 
-  <!-- Stock curve (dashed red) -->
   <polyline points="157,255.2 439,201.7 482,153.1" fill="none" stroke="#B91C1C" stroke-width="1.8" stroke-dasharray="5 4"/>
-  <!-- HYPERION curve (solid obsidian black) -->
   <polyline points="157,148.2 266,132.7 439,130.2 482,135.1" fill="none" stroke="#0A0A0A" stroke-width="2.4"/>
 
-  <!-- Stock Points -->
   <circle cx="157" cy="255.2" r="4.5" fill="#FFFFFF" stroke="#B91C1C" stroke-width="2"/>
-  <text x="166" y="259" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#B91C1C">Stock Q2_K (61.6%)</text>
+  <text x="166" y="259" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#B91C1C">Greedy Q2_K (61.6%)</text>
 
   <circle cx="439" cy="201.7" r="4.5" fill="#FFFFFF" stroke="#B91C1C" stroke-width="2"/>
-  <text x="430" y="218" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#B91C1C">Stock IQ4_XS (76.8%)</text>
+  <text x="430" y="218" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#B91C1C">Greedy IQ4_XS (76.8%)</text>
 
   <circle cx="482" cy="153.1" r="4.5" fill="#FFFFFF" stroke="#B91C1C" stroke-width="2"/>
-  <text x="473" y="168" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#52525B">Stock Q4_K (90.6%)</text>
+  <text x="473" y="168" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#52525B">Greedy Q4_K (90.6%)</text>
 
-  <!-- HYPERION Points -->
   <circle cx="157" cy="148.2" r="9" fill="#0A0A0A" fill-opacity="0.09"/>
   <circle cx="157" cy="148.2" r="5.2" fill="#0A0A0A" stroke="#FFFFFF" stroke-width="1.5"/>
   <text x="166" y="146" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="800" fill="#0A0A0A">HYPERION Q2_K+JSD (92.0%)</text>
@@ -67,36 +61,33 @@
   <circle cx="482" cy="135.1" r="8" fill="#0A0A0A" fill-opacity="0.09"/>
   <circle cx="482" cy="135.1" r="4.8" fill="#0A0A0A" stroke="#FFFFFF" stroke-width="1.5"/>
 
-  <!-- RIGHT PANEL: Logit KL-Divergence Comparison (Lower = Closer to BF16) -->
+  <!-- RIGHT PANEL -->
   <rect x="582" y="74" width="530" height="270" rx="12" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.2"/>
-  <text x="600" y="100" font-family="Inter, Segoe UI, sans-serif" font-size="13.5" font-weight="800" fill="#0A0A0A">2. Logit KL-Divergence vs BF16 (Lower = Better · Same File Bytes)</text>
+  <text x="600" y="100" font-family="Inter, Segoe UI, sans-serif" font-size="13.5" font-weight="800" fill="#0A0A0A">2. Logit KL-Divergence vs BF16 (Lower = Closer to Reference)</text>
 
-  <!-- Row 1: Q2_K -->
-  <text x="600" y="132" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700" fill="#0A0A0A">Q2_K (2.62 bpw · 6.10x)</text>
+  <text x="600" y="132" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700" fill="#0A0A0A">Q2_K (2.62 bpw)</text>
   <rect x="600" y="140" width="380" height="14" rx="4" fill="#FEE2E2" stroke="#FCA5A5"/>
-  <text x="988" y="151" font-family="JetBrains Mono, monospace" font-size="10" fill="#B91C1C">Stock: 0.1745</text>
+  <text x="988" y="151" font-family="JetBrains Mono, monospace" font-size="10" fill="#B91C1C">Greedy: 0.1745</text>
   <rect x="600" y="158" width="40" height="14" rx="4" fill="#0A0A0A"/>
-  <text x="648" y="169" font-family="JetBrains Mono, monospace" font-size="10" font-weight="800" fill="#0A0A0A">HYPERION Q2_K+JSD: 0.0184 (9.50x lower)</text>
+  <text x="648" y="169" font-family="JetBrains Mono, monospace" font-size="10" font-weight="800" fill="#0A0A0A">HYPERION Q2_K+JSD: 0.0184</text>
 
-  <!-- Row 2: IQ4_XS -->
-  <text x="600" y="198" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700" fill="#0A0A0A">IQ4_XS (4.25 bpw · 3.76x)</text>
+  <text x="600" y="198" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700" fill="#0A0A0A">IQ4_XS (4.25 bpw)</text>
   <rect x="600" y="206" width="233" height="14" rx="4" fill="#FEE2E2" stroke="#FCA5A5"/>
-  <text x="841" y="217" font-family="JetBrains Mono, monospace" font-size="10" fill="#B91C1C">Stock: 0.1069</text>
+  <text x="841" y="217" font-family="JetBrains Mono, monospace" font-size="10" fill="#B91C1C">Greedy: 0.1069</text>
   <rect x="600" y="224" width="10" height="14" rx="3" fill="#0A0A0A"/>
-  <text x="618" y="235" font-family="JetBrains Mono, monospace" font-size="10" font-weight="800" fill="#0A0A0A">HYPERION IQ4_XS: 0.0046 (23.23x lower)</text>
+  <text x="618" y="235" font-family="JetBrains Mono, monospace" font-size="10" font-weight="800" fill="#0A0A0A">HYPERION IQ4_XS: 0.0046</text>
 
-  <!-- Row 3: Dynamic 3.25b vs Stock Q4_K 4.50b -->
-  <text x="600" y="264" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700" fill="#0A0A0A">Dynamic Knapsack (3.25b) vs Stock Q4_K (4.50b)</text>
+  <text x="600" y="264" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700" fill="#0A0A0A">Dynamic Knapsack (3.25b) vs Greedy Q4_K (4.50b)</text>
   <rect x="600" y="272" width="110" height="14" rx="4" fill="#E4E4E7" stroke="#A1A1AA"/>
-  <text x="718" y="283" font-family="JetBrains Mono, monospace" font-size="10" fill="#52525B">Stock Q4_K (4.50b): 0.0158</text>
+  <text x="718" y="283" font-family="JetBrains Mono, monospace" font-size="10" fill="#52525B">Greedy Q4_K (4.50b): 0.0158</text>
   <rect x="600" y="290" width="28" height="14" rx="3" fill="#0A0A0A"/>
-  <text x="636" y="301" font-family="JetBrains Mono, monospace" font-size="10" font-weight="800" fill="#0A0A0A">HYPERION Dynamic (3.25b): 0.0041 (3.83x lower &amp; 28% smaller!)</text>
+  <text x="636" y="301" font-family="JetBrains Mono, monospace" font-size="10" font-weight="800" fill="#0A0A0A">HYPERION Dynamic (3.25b): 0.0041</text>
 
-  <text x="600" y="332" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">Offline Orthogonal Rotation: Outlier Kurtosis 247.8 -&gt; 5.16 (48.1x smoother) · Invariance KL = 0.0000000</text>
+  <text x="600" y="332" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#71717A">Synthetic outlier channels (14x/11x/9x): kurtosis 247.8 -&gt; 5.16, invariance KL = 0.0000000</text>
 
-  <!-- Bottom Legend Bar -->
+  <!-- Legend -->
   <circle cx="38" cy="372" r="5" fill="#0A0A0A"/>
-  <text x="50" y="376" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#0A0A0A">HYPERION-GGUF v5.0 (AGD + KL-Knapsack + BRECQ/DCD + On-Policy JSD)</text>
-  <circle cx="536" cy="372" r="4.5" fill="#FFFFFF" stroke="#B91C1C" stroke-width="2"/>
-  <text x="548" y="376" font-family="JetBrains Mono, monospace" font-size="11" fill="#52525B">Stock Greedy llama.cpp (Identical Native ggml Block Type)</text>
+  <text x="50" y="376" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#0A0A0A">HYPERION-GGUF (AGD + KL-Knapsack + BRECQ/DCD + JSD)</text>
+  <circle cx="486" cy="372" r="4.5" fill="#FFFFFF" stroke="#B91C1C" stroke-width="2"/>
+  <text x="498" y="376" font-family="JetBrains Mono, monospace" font-size="11" fill="#52525B">Greedy RTN Packing (Same ggml Block Format)</text>
 </svg>

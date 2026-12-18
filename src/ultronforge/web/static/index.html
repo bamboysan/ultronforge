@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>UltronForge Studio v5.0 — HYPERION-GGUF Compression &amp; Benchmark Platform</title>
+  <title>UltronForge Studio v5.0 — GGUF Quantization &amp; Benchmark Workbench</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -80,7 +80,7 @@
     <header class="topbar">
       <div class="topbar-left">
         <span class="page-title" id="topTitle">Forge Pipeline</span>
-        <span class="page-chip">HYPERION-GGUF Engine · 100% Native Ollama / llama.cpp</span>
+        <span class="page-chip">HYPERION-GGUF · Standard GGUF v3 / FP8</span>
       </div>
       <div class="topbar-actions">
         <button class="btn btn-sm" onclick="copyCliCommand()">
@@ -236,8 +236,8 @@
           <div class="card stack">
             <div class="card-head">
               <div>
-                <div class="card-title">Enterprise 9-Suite HF Benchmark &amp; Auto-Publish</div>
-                <div class="card-sub">Evaluate any published GGUF or HF safetensors repo across MMLU-Pro, MMLU, GSM8K, MATH-500 (SymPy), GPQA Diamond, HumanEval+, LiveCodeBench, IFEval &amp; BBH+LongCtx, then auto-update its HF <code>README.md</code> with official <code>model-index:</code> YAML + SVG chart.</div>
+                <div class="card-title">9-Suite HF Benchmark &amp; Results Publisher</div>
+                <div class="card-sub">Evaluate any GGUF or safetensors repo across MMLU-Pro, MMLU, GSM8K, MATH-500 (SymPy), GPQA Diamond, HumanEval+, LiveCodeBench, IFEval &amp; BBH+LongCtx, and optionally write measured scores (with profile &amp; sample count <code>n</code>) to HF <code>README.md</code>.</div>
               </div>
             </div>
             <div class="field">
@@ -307,8 +307,8 @@
           <div class="card">
             <div class="card-head">
               <div>
-                <div class="card-title">HYPERION-GGUF Verification Lab</div>
-                <div class="card-sub">Execute reproducible real PyTorch head-to-head proofs verifying native Ollama / <code>llama.cpp</code> GGUF binary blocks at 0% runtime overhead.</div>
+                <div class="card-title">Synthetic Unit Verification Lab</div>
+                <div class="card-sub">Run the controlled 3-layer PyTorch micro-benchmark (<code>d=256</code>) comparing HYPERION-GGUF transforms against greedy <code>ggml</code> packing at identical block sizes.</div>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <button class="btn btn-primary" id="btnGgufArena" onclick="runGgufV2Arena()">Run HYPERION-GGUF Arena</button>
@@ -316,19 +316,19 @@
             </div>
             <div class="grid-3" style="margin-bottom:16px;">
               <div class="metric-mini">
-                <div class="k">Stage 1 · Automated Gauge Discovery</div>
-                <div class="v">0% Runtime Overhead</div>
-                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Offline-fusable Global Rotation + Intra-Attention Q_VO (Gated-Attn safe) + SwiGLU Balanced Gauge.</div>
+                <div class="k">Stage 1 · Gauge Transforms</div>
+                <div class="v">Standard ggml Blocks</div>
+                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Offline Pre-RMSNorm rotation, Gated-Attention-safe Q_VO / MLA rotation, and SwiGLU balanced gauge.</div>
               </div>
               <div class="metric-mini">
                 <div class="k">Stage 2 · KL-Knapsack + imatrix</div>
-                <div class="v">Exact TARGET_SIZE_GB</div>
-                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Dynamic per-tensor precision allocation + MoE-Offload llama-imatrix protecting attention, routers &amp; shared experts.</div>
+                <div class="v">Budgeted Allocation</div>
+                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Per-tensor bit-width allocation for TARGET_SIZE_GB with MoE CPU offload during llama-imatrix calibration.</div>
               </div>
               <div class="metric-mini">
-                <div class="k">Stage 3 · BRECQ / DCD / JSD-CG</div>
-                <div class="v">100% Native Ollama</div>
-                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Coupled block refinement + REAP-OMP+ MoE compaction + 0-byte in-place superblock &amp; RMSNorm distillation.</div>
+                <div class="k">Stage 3 · In-Place Refinement</div>
+                <div class="v">Monotonic MSE Gate</div>
+                <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">Coupled BRECQ/DCD block refinement, optional REAP-OMP+ below 1.85 bpw, and JSD scale polish with step=0 rollback.</div>
               </div>
             </div>
             <div id="proofContainer" class="card-sub" style="padding:20px;text-align:center;background:var(--bg-input);border-radius:10px;border:1px dashed var(--border-strong);">

@@ -1,7 +1,7 @@
-"""UltronForge v5.0 Enterprise 9-Suite Frontier Benchmark Engine.
+"""UltronForge v5.0 9-Suite LLM Benchmark Runner.
 
 Evaluates any OpenAI-compatible inference server (`llama-server`, Ollama, vLLM,
-or remote API) across 9 industry-standard frontier benchmarks with:
+or remote API) across 9 public benchmark suites:
   1. MMLU-Pro          (TIGER-Lab/MMLU-Pro — 10-choice expert reasoning)
   2. MMLU              (cais/mmlu — 57-subject academic knowledge)
   3. GSM8K             (openai/gsm8k — multi-step grade-school math)
@@ -18,7 +18,7 @@ Features:
     (`decode_tok_s`, `prefill_tok_s`, `ttft_ms`)
   - Reasoning `<think>...</think>` stripping for thinking models (Qwen3/4, DeepSeek-R1, Kimi)
   - Crash-safe per-item JSONL resume (`eval_details.jsonl`)
-  - Binomial Standard Error (`±SE`) & commercial SVG scorecard renderer (`ultron_scorecard.svg`)
+  - Binomial Standard Error (`±SE`) and SVG summary chart renderer (`ultron_scorecard.svg`)
   - Optional `lm-evaluation-harness` (`--backend lm-eval`) bridge
 """
 
@@ -1627,16 +1627,17 @@ def run_frontier_benchmark_suite(
 
 
 # ---------------------------------------------------------------------------
-# Commercial Light-Mode Enterprise SVG Scorecard Chart
+# Light-Mode SVG Benchmark Summary Chart
 # ---------------------------------------------------------------------------
 
 def render_enterprise_scorecard_svg(report: dict[str, Any]) -> str:
-    """Render a crisp commercial white-and-black SVG benchmark scorecard embeddable in HF README.md."""
+    """Render a factual white-and-black SVG benchmark summary embeddable in HF README.md."""
     suites = list((report.get("suites") or {}).values())
     tel = report.get("telemetry") or {}
     model_title = xml_escape(str(report.get("model_id", "UltronForge Model")))
     overall = float(report.get("overall_score", 0.0))
     profile = xml_escape(str(report.get("profile", "standard")).upper())
+    total_items = int(tel.get("total_items_evaluated", sum(int(s.get("total", 0)) for s in suites)))
 
     width = 920
     row_h = 36
@@ -1679,10 +1680,10 @@ def render_enterprise_scorecard_svg(report: dict[str, Any]) -> str:
   <rect x="0" y="0" width="{width}" height="{height}" rx="12" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1.5"/>
   <rect x="0" y="0" width="{width}" height="82" rx="12" fill="#FAFAFA"/>
   <line x1="0" y1="82" x2="{width}" y2="82" stroke="#E5E7EB" stroke-width="1"/>
-  <text x="32" y="34" font-size="11" font-weight="700" letter-spacing="1.4" fill="#6B7280">ULTRONFORGE v{xml_escape(__version__)} · ENTERPRISE FRONTIER BENCHMARK ({profile})</text>
+  <text x="32" y="34" font-size="11" font-weight="700" letter-spacing="1.4" fill="#6B7280">ULTRONFORGE v{xml_escape(__version__)} · BENCHMARK SUMMARY ({profile} · n={total_items})</text>
   <text x="32" y="62" font-size="20" font-weight="800" fill="#111827">{model_title}</text>
   <rect x="{width - 190}" y="18" width="158" height="48" rx="8" fill="#111827"/>
-  <text x="{width - 111}" y="36" text-anchor="middle" font-size="10" font-weight="600" letter-spacing="0.8" fill="#D1D5DB">COMPOSITE INDEX</text>
+  <text x="{width - 111}" y="36" text-anchor="middle" font-size="10" font-weight="600" letter-spacing="0.8" fill="#D1D5DB">MEAN SCORE</text>
   <text x="{width - 111}" y="57" text-anchor="middle" font-size="20" font-weight="800" fill="#FFFFFF">{overall:.1f} / 100</text>
   {"".join(rows_svg)}
   <line x1="24" y1="{fy}" x2="{width - 24}" y2="{fy}" stroke="#E5E7EB" stroke-width="1"/>
@@ -1693,7 +1694,7 @@ def render_enterprise_scorecard_svg(report: dict[str, Any]) -> str:
     <text x="485" y="0"><tspan font-weight="700" fill="#111827">Size / VRAM:</tspan> {size_gb:.2f} / {vram_gb:.2f} GB</text>
     <text x="700" y="0"><tspan font-weight="700" fill="#111827">HW:</tspan> {gpu_name}</text>
   </g>
-  <text x="32" y="{fy + 48}" font-size="10.5" fill="#9CA3AF">Evaluated {xml_escape(str(report.get('evaluated_at_utc', '')))} · Real subprocess code execution (HumanEval+/LCB) · SymPy MATH-500 · Official 25-rule IFEval</text>
+  <text x="32" y="{fy + 48}" font-size="10.5" fill="#9CA3AF">Evaluated {xml_escape(str(report.get('evaluated_at_utc', '')))} · Subprocess execution (HumanEval+/LCB) · SymPy (MATH-500) · Rule checks (IFEval)</text>
 </svg>
 """
 
