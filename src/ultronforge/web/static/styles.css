@@ -1,4 +1,4 @@
-/* UltronForge Studio v1.1.0 — Editorial White & Obsidian Black Design System */
+/* UltronForge Studio v5.1.0 — Editorial White & Obsidian Black Design System */
 
 :root {
   --bg-canvas: #F8F8F9;
@@ -64,7 +64,6 @@ body {
   padding: 2px 6px 14px;
   border-bottom: 1px solid var(--border);
 }
-.brand img { width: 40px; height: 40px; border-radius: 10px; flex-shrink: 0; box-shadow: 0 4px 12px rgba(10, 10, 10, 0.16); }
 .brand-title { font-size: 17px; font-weight: 900; letter-spacing: -0.04em; color: #0A0A0A; }
 .brand-sub { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); display: flex; align-items: center; gap: 6px; margin-top: 2px; }
 .ver-pill { background: #0A0A0A; color: #FFFFFF; border-radius: 5px; padding: 1px 6px; font-size: 10px; font-weight: 700; letter-spacing: 0.02em; }

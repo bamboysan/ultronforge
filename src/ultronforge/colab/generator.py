@@ -1,8 +1,8 @@
-"""Unified UltronForge v5.0 Cloud/Colab GPU Notebook (.ipynb) & Python Pipeline Compiler.
+"""Unified UltronForge Cloud/Colab GPU Notebook (.ipynb) & Python Pipeline Compiler.
 
 Single Source of Truth replacing legacy duplicated notebook templates:
   - `generate_universal_colab_notebook`: canonical 5-cell `notebooks/run_ultronforge_colab.ipynb`
-    (HYPERION-GGUF native Ollama/llama.cpp engine, 9-Suite Enterprise Frontier Benchmark
+    (HYPERION-GGUF native Ollama/llama.cpp engine, 9-Suite Benchmark Runner
      with Auto-Publish to HF README.md, and ManagedLlamaServer + Cloudflare HTTPS Tunnel)
   - `generate_serve_colab_notebook`: 3-cell `notebooks/serve_ultronforge_colab.ipynb`
   - `generate_github_colab_notebook`: recipe-bound GitHub runner notebook
@@ -62,7 +62,7 @@ def generate_universal_colab_notebook(
     github_repo: str = "bamboysan/ultronforge",
     github_branch: str = "main",
 ) -> nbformat.NotebookNode:
-    """Build the 5-cell UltronForge v5.0 Universal Colab Notebook (single source of truth)."""
+    """Build the 5-cell UltronForge Universal Colab Notebook (single source of truth)."""
     intro_md = f"""# UltronForge v{__version__} — GGUF / FP8 Quantization, 9-Suite Benchmark & Serving Notebook
 
 Runs directly from GitHub (`{github_repo}`) to quantize, evaluate, and serve open-weight checkpoints in standard GGUF v3 (compatible with Ollama, LM Studio, and `llama.cpp`) or FP8/safetensors formats:
@@ -120,7 +120,7 @@ else:
     print(f"[Git] Cloning {{GITHUB_REPO}} ({{GITHUB_BRANCH}})...", flush=True)
     _run_stream(["git", "clone", "--depth", "1", "-b", GITHUB_BRANCH, url, str(REPO_DIR)])
 
-print("[Pip] Installing UltronForge GPU & Enterprise Benchmark dependencies ([gpu,eval])...", flush=True)
+print("[Pip] Installing UltronForge GPU & 9-Suite Benchmark dependencies ([gpu,eval])...", flush=True)
 _run_stream([sys.executable, "-m", "pip", "install", "-q", "-e", f"{{REPO_DIR}}[gpu,eval]"])
 
 src_dir = str((REPO_DIR / "src").resolve())
@@ -504,7 +504,7 @@ def generate_github_colab_notebook(
 
     md = f"""# UltronForge v{__version__} Recipe Runner: `{recipe.name}`
 
-> {recipe.description or "Universal High-Fidelity LLM Compression, Frontier Evaluation & HF Hub Publishing Pipeline."}
+> {recipe.description or "Automated GGUF / FP8 LLM Quantization, 9-Suite Benchmark & HF Hub Publishing Pipeline."}
 
 - **Source**: `{src.input}` (`revision: {src.revision}`)
 - **Target Format**: `{recipe.compress.quantization.resolved_single_format()}`
@@ -538,7 +538,7 @@ recipe = ForgeRecipe.model_validate(RECIPE_DICT)
 summary = run_compression_pipeline(recipe)
 print(json.dumps(summary, indent=2), flush=True)
 '''
-    c3 = '''# @title 3. Enterprise 9-Suite Frontier Benchmark & Auto-Update HF README
+    c3 = '''# @title 3. Run 9-Suite Benchmark & Auto-Update HF README
 import os
 from ultronforge.eval.hf_evaluator import evaluate_hf_repo
 
@@ -552,7 +552,7 @@ eval_report = evaluate_hf_repo(
     publish_to_hf=bool(AUTO_PUBLISH_TO_HF and recipe.publish.hub_repo_id),
     hf_token=os.environ.get("HF_TOKEN"),
 )
-print(f"[Frontier Eval] Composite Index: {eval_report.get('overall_score')}/100", flush=True)
+print(f"[9-Suite Eval] Unweighted Mean Score: {eval_report.get('overall_score')}/100", flush=True)
 '''
     nb = new_notebook(
         cells=[new_markdown_cell(md), new_code_cell(c1), new_code_cell(c2), new_code_cell(c3)],
@@ -566,7 +566,7 @@ print(f"[Frontier Eval] Composite Index: {eval_report.get('overall_score')}/100"
 
 
 def _standalone_cells_for_recipe(recipe: ForgeRecipe) -> list[str]:
-    """Generate clean, hardware-agnostic, crash-resilient Python cells delegating directly to UltronForge v5.0."""
+    """Generate clean, hardware-agnostic, crash-resilient Python cells delegating directly to UltronForge."""
     recipe_json = json.dumps(recipe.model_dump(mode="json"), indent=2, ensure_ascii=False)
     c1 = f'''# @title 1. Runtime Detection, Crash-Safe Download Helpers & UltronForge v{__version__} Bootstrap
 import importlib, os, platform, shutil, subprocess, sys, time
@@ -630,7 +630,7 @@ if RECIPE.storage.mode == "external_mount_spillover" and Path("/content").exists
         print(f"[Storage] External mount skipped: {{exc}}", flush=True)
 print(f"[Recipe] {{RECIPE.name}} | Format: {{RECIPE.compress.quantization.resolved_single_format()}}", flush=True)
 '''
-    c3 = '''# @title 3. Introspect Source Architecture & Execute High-Fidelity Compression + HF Publish
+    c3 = '''# @title 3. Introspect Source Architecture & Execute Quantization + HF Publish
 import json
 from ultronforge.arch.introspector import inspect_model_architecture
 from ultronforge.runner import run_compression_pipeline
@@ -640,7 +640,7 @@ print(f"[Introspect] {resolved.repo_or_path} | {profile.model_type} | ~{profile.
 SUMMARY = run_compression_pipeline(RECIPE)
 print(json.dumps(SUMMARY, indent=2), flush=True)
 '''
-    c4 = '''# @title 4. Enterprise 9-Suite Frontier Benchmark & Auto-Update HF README
+    c4 = '''# @title 4. Run 9-Suite Benchmark & Auto-Update HF README
 import os
 from ultronforge.eval.hf_evaluator import evaluate_hf_repo
 
@@ -651,7 +651,7 @@ EVAL_REPORT = evaluate_hf_repo(
     publish_to_hf=bool(RECIPE.publish.push_to_hub and RECIPE.publish.hub_repo_id),
     hf_token=os.environ.get("HF_TOKEN"),
 )
-print(f"[Frontier Eval] Composite Index: {EVAL_REPORT.get('overall_score')}/100", flush=True)
+print(f"[9-Suite Eval] Unweighted Mean Score: {EVAL_REPORT.get('overall_score')}/100", flush=True)
 '''
     return [c1, c2, c3, c4]
 
@@ -670,7 +670,7 @@ def generate_colab_notebook(recipe: ForgeRecipe, output_path: Optional[str | Pat
     art_lines = "\n".join(f"- `{k}`: ~`{v:.2f} GB`" for k, v in est.artifact_sizes_gb.items()) or "- Full Safetensors"
     header_md = f"""# UltronForge v{__version__} Pipeline: `{recipe.name}`
 
-> {recipe.description or "Universal High-Fidelity LLM Compression & Hugging Face Hub Publishing Pipeline."}
+> {recipe.description or "Automated GGUF / FP8 LLM Quantization & Hugging Face Hub Publishing Pipeline."}
 
 ### Pipeline Specification
 - **Source Input**: `{src.input}` (`revision: {src.revision}`, `trust_remote_code: {src.trust_remote_code}`)

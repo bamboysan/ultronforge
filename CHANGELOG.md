@@ -31,7 +31,7 @@ All notable engineering changes to **UltronForge** are recorded here factually w
 
 ## [5.0.0] - 2026-12-18 (Clean-Room GGUF Focus & Strict Data-Only Reporting)
 ### Removed
-- Removed experimental custom-loader codecs (`ULTRON-X`, `SVQ`, `GGUF-Next` non-standard block IDs), `src/ultronforge/kernels/`, `serve/vllm_plugin.py`, `docs/VLLM_INTEGRATION.md`, `docs/GGUF_NEXT_RFC.md`, `docs/RESEARCH_SUB20GB_GGUF_PARITY.md`, `ninja` dependency, and legacy custom-loader tests.
+- Removed deprecated custom-loader experimental codecs, custom GPU kernel sources, non-standard block format extensions, external plugin adapters, `ninja` build dependency, and legacy custom-loader tests.
 
 ### Changed & Fixed
 - **Strict Data-Only Reporting (`publisher.py`, `frontier_suite.py`, `anti_lobotomy.py`, `README.md`, SVGs):**

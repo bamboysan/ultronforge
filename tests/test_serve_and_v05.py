@@ -136,17 +136,13 @@ def test_commercial_studio_ui_and_svg_brand_assets() -> None:
     r_idx = client.get("/")
     assert r_idx.status_code == 200
     assert "UltronForge Studio" in r_idx.text
-    assert "/static/logo.svg" in r_idx.text
-    assert "/static/favicon.svg" in r_idx.text
-
-    r_logo = client.get("/static/logo.svg")
-    assert r_logo.status_code == 200 and "<svg" in r_logo.text
-
-    r_fav = client.get("/static/favicon.svg")
-    assert r_fav.status_code == 200 and "<svg" in r_fav.text
+    assert "/static/logo.svg" not in r_idx.text
+    assert "/static/favicon.svg" not in r_idx.text
 
     root = Path(__file__).resolve().parents[1]
-    assert (root / "docs" / "assets" / "banner.svg").exists()
-    assert (root / "docs" / "assets" / "logo.svg").exists()
+    assert not (root / "docs" / "assets" / "banner.svg").exists()
+    assert not (root / "docs" / "assets" / "logo.svg").exists()
+    assert not (root / "src" / "ultronforge" / "web" / "static" / "logo.svg").exists()
+    assert not (root / "src" / "ultronforge" / "web" / "static" / "favicon.svg").exists()
     assert (root / ".github" / "workflows" / "ci.yml").exists()
 

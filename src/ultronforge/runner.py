@@ -318,7 +318,7 @@ def run_compression_pipeline(
     auto_hessian_calib: bool = False,
     hessian_samples: int = 16,
 ) -> dict[str, Any]:
-    """Execute the strict 1-Input -> 1-Output high-fidelity compression & HF publishing pipeline."""
+    """Execute the 1-Input -> 1-Output GGUF / FP8 quantization & Hugging Face Hub publishing pipeline."""
     os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
     os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
     os.environ["HF_HUB_DOWNLOAD_TIMEOUT"] = "120"
@@ -1549,7 +1549,7 @@ def run_compression_pipeline(
 
 
 def main(argv: Optional[list[str]] = None) -> None:
-    parser = argparse.ArgumentParser(description="UltronForge 1-to-1 High-Fidelity Model Compression Runner")
+    parser = argparse.ArgumentParser(description="UltronForge 1-to-1 GGUF / FP8 Model Quantization Runner")
     parser.add_argument("--recipe", type=str, default=None, help="Path to ForgeRecipe YAML.")
     parser.add_argument("--input", type=str, default=None, help="HF URL, Repo ID, 'ollama run ...', or local path.")
     parser.add_argument("--format", type=str, default="ULTRON_GGUF_DYNAMIC", help="Single target output format (e.g. ULTRON_GGUF_DYNAMIC, Q4_K_M, IQ4_XS, FP8_E4M3).")

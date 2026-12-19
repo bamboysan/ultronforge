@@ -1,19 +1,23 @@
-<p align="center">
-  <img src="docs/assets/banner.svg" alt="UltronForge Banner" width="100%" />
+<div align="center">
+
+# UltronForge
+
+**Automated GGUF / FP8 quantization pipeline, 9-suite benchmark runner, head-to-head comparator, and Hugging Face Hub publisher.**
+
+<p>
+  <a href="https://github.com/bamboysan/ultronforge/releases/tag/v5.1.0"><img src="https://img.shields.io/badge/Release-v5.1.0-111827?style=for-the-badge&logo=github&logoColor=white" alt="Release v5.1.0" /></a>
+  <a href="https://github.com/bamboysan/ultronforge/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/bamboysan/ultronforge/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-16A34A?style=for-the-badge" alt="MIT License" /></a>
+</p>
+<p>
+  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
+  <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?style=flat-square&logo=pytorch&logoColor=white" alt="PyTorch 2.2+" />
+  <img src="https://img.shields.io/badge/Format-GGUF%20v3%20%7C%20FP8-0284C7?style=flat-square" alt="GGUF v3 and FP8" />
+  <img src="https://img.shields.io/badge/Runtime-llama.cpp%20%7C%20Ollama%20%7C%20LM%20Studio-4B5563?style=flat-square" alt="llama.cpp, Ollama, LM Studio" />
+  <a href="notebooks/run_ultronforge_colab.ipynb"><img src="https://img.shields.io/badge/Notebook-Google%20Colab-F9AB00?style=flat-square&logo=googlecolab&logoColor=white" alt="Google Colab Notebook" /></a>
 </p>
 
-<p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Version-5.1.0-0A0A0A?style=for-the-badge" alt="Version 5.1.0" />
-  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
-  <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
-  <img src="https://img.shields.io/badge/Format-GGUF_v3_%7C_FP8-0EA5E9?style=for-the-badge" alt="GGUF v3 and FP8" />
-  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-Passing-22C55E?style=for-the-badge&logo=githubactions&logoColor=white" alt="CI" /></a>
-</p>
-
-<p align="center">
-  <strong>Automated GGUF / FP8 quantization pipeline, 9-suite benchmark runner, head-to-head comparator, and Hugging Face Hub publisher.</strong>
-</p>
+</div>
 
 > **Empirical Positioning (Data-Only):** UltronForge automates end-to-end GGUF quantization, 9-suite reproducible benchmarking, head-to-head comparison (`ultronforge compare`), and Hugging Face `model-index:` publishing. In real 730-item head-to-head testing on a 56B-parameter hybrid MoE checkpoint (see table below), `ULTRON_GGUF_DYNAMIC` delivered **+9.9% faster mean decode** and **+17.9% faster prefill** at a slightly smaller file size (`28.56 GB` vs `28.76 GB`), while trailing a heavily calibrated third-party dynamic quant (`UD-Q3_K_XL`) by **-1.63 unweighted points** (`-7` of `730` items, concentrated in `LiveCodeBench`). Use `ultronforge eval-hf` and `ultronforge compare` to verify trade-offs on your own target model.
 
@@ -205,5 +209,4 @@ pytest -v
 ```
 
 - [docs/WHITEPAPER.md](docs/WHITEPAPER.md) — Technical specification and mathematical formulation
-- [docs/LAUNCH_PLAYBOOK.md](docs/LAUNCH_PLAYBOOK.md) — Verification and release checklist
 - [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [LICENSE](LICENSE)

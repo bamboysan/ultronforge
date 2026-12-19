@@ -1,6 +1,6 @@
 # Contributing to UltronForge
 
-Thank you for contributing to **UltronForge**! Our mission is to make frontier open-weight LLM compression, mathematical fidelity verification, and low-VRAM serving accessible worldwide.
+Thank you for contributing to **UltronForge**! This project focuses on standard GGUF / FP8 open-weight LLM quantization, reproducible 9-suite benchmarking, and local serving.
 
 ## Development Setup
 

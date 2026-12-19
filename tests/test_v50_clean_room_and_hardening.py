@@ -183,10 +183,10 @@ def test_v50_zero_ultron_x_leftovers_across_code_docs_and_banners() -> None:
         + list((root / "notebooks").rglob("*.ipynb"))
         + [
             root / "README.md",
+            root / "CHANGELOG.md",
+            root / "CONTRIBUTING.md",
             root / "pyproject.toml",
             root / "docs" / "WHITEPAPER.md",
-            root / "docs" / "LAUNCH_PLAYBOOK.md",
-            root / "docs" / "assets" / "banner.svg",
             root / "docs" / "assets" / "benchmark_pareto.svg",
         ]
     )
@@ -259,10 +259,9 @@ def test_v50_zero_hype_data_only_hf_and_github_guard() -> None:
     for fp in (
         root / "README.md",
         root / "CHANGELOG.md",
+        root / "CONTRIBUTING.md",
         root / "pyproject.toml",
         root / "docs" / "WHITEPAPER.md",
-        root / "docs" / "LAUNCH_PLAYBOOK.md",
-        root / "docs" / "assets" / "banner.svg",
         root / "docs" / "assets" / "benchmark_pareto.svg",
         root / "src" / "ultronforge" / "compress" / "quantize.py",
         root / "src" / "ultronforge" / "compress" / "gguf_reap.py",

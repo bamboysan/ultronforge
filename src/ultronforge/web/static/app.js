@@ -1,4 +1,4 @@
-/* UltronForge Studio v5.0.0 — HYPERION-GGUF Application Controller */
+/* UltronForge Studio v5.1.0 — HYPERION-GGUF Application Controller */
 
 const FORMAT_CATALOG = {
   gguf: [
@@ -108,7 +108,7 @@ function buildRecipePayload() {
   const targetGbVal = parseFloat(document.getElementById('targetSizeGb')?.value || '0') || 0;
   return {
     name: slug,
-    description: `Quantized build (${state.format}) generated with UltronForge v5.0.`,
+    description: `Quantized build (${state.format}) generated with UltronForge v5.1.`,
     source: {
       input: rawInput,
       trust_remote_code: document.getElementById('trustRemote').checked,

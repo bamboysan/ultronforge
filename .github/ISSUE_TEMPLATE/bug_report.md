@@ -9,7 +9,7 @@ labels: bug
 Briefly describe the issue and expected behavior.
 
 ### Environment
-- UltronForge Version: `0.6.0`
+- UltronForge Version: `5.1.0`
 - OS & Python Version:
 - Execution Mode: Local CLI / Studio UI / Google Colab / Cloud GPU
 - Target Format (`OUTPUT_FORMAT`):

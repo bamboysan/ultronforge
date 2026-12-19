@@ -1,4 +1,4 @@
-"""UltronForge: Universal 1-to-1 High-Fidelity LLM Compression & Hugging Face Hub Publishing Platform."""
+"""UltronForge: Automated GGUF / FP8 LLM quantization pipeline, 9-suite benchmark runner, and Hugging Face Hub publisher."""
 
 __version__ = "5.1.0"
 
