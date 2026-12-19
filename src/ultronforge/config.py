@@ -167,6 +167,14 @@ class QuantizationConfig(BaseModel):
     gpu_quants: list[str] = Field(default_factory=list)
     gguf_quants: list[str] = Field(default_factory=lambda: ["Q4_K_M"])
     use_imatrix: bool = True
+    imatrix_mode: Literal["auto", "gpu_only", "cpu", "off"] = Field(
+        "auto",
+        description=(
+            "Controls llama-imatrix calibration: 'auto' tries GPU then falls back to CPU; "
+            "'gpu_only' runs GPU imatrix and skips slow pure-CPU fallback (falls back cleanly to imatrix-free knapsack); "
+            "'cpu' forces CPU-only imatrix; 'off' skips imatrix."
+        ),
+    )
     gguf_intermediate_type: Literal["bf16", "f16", "q8_0"] = "q8_0"
     gguf_protect_output_type: str = "Q6_K"
     gguf_protect_embed_type: str = "Q6_K"

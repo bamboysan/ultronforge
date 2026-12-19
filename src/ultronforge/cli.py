@@ -319,6 +319,83 @@ def eval_hf(
 
 
 @app.command()
+def compare(
+    baseline_json: Path = typer.Argument(..., exists=True, help="Baseline eval_summary.json produced by `ultronforge eval-hf`."),
+    candidate_json: Path = typer.Argument(..., exists=True, help="Candidate eval_summary.json produced by `ultronforge eval-hf`."),
+    baseline_label: Optional[str] = typer.Option(None, "--baseline-label", "-a", help="Optional display label for baseline."),
+    candidate_label: Optional[str] = typer.Option(None, "--candidate-label", "-b", help="Optional display label for candidate."),
+    output: Optional[Path] = typer.Option(None, "-o", "--output", help="Optional path to save Markdown comparison table."),
+    as_json: bool = typer.Option(False, "--json", help="Emit raw JSON comparison object instead of Rich table."),
+) -> None:
+    """Compare two `eval-hf` summary JSON reports side-by-side (accuracy, weighted items, tok/s, TTFT, VRAM, PPL)."""
+    from ultronforge.eval.compare import compare_eval_reports, render_comparison_markdown
+
+    comp = compare_eval_reports(
+        baseline_json,
+        candidate_json,
+        baseline_label=baseline_label,
+        candidate_label=candidate_label,
+    )
+    if output is not None:
+        md = render_comparison_markdown(comp)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(md, encoding="utf-8")
+
+    if as_json:
+        console.print_json(json.dumps(comp, indent=2))
+        return
+
+    tbl = Table(title=f"Head-to-Head Comparison: {comp['candidate_label']} vs {comp['baseline_label']}")
+    tbl.add_column("Benchmark / Metric", style="cyan")
+    tbl.add_column(comp["baseline_label"], justify="right")
+    tbl.add_column(comp["candidate_label"], justify="right")
+    tbl.add_column("Delta", justify="right", style="bold")
+
+    for row in comp["suites"]:
+        a_s = f"{row['baseline_score']:.2f}% ({row['baseline_correct']}/{row['baseline_total']})" if row["baseline_score"] is not None else "N/A"
+        b_s = f"{row['candidate_score']:.2f}% ({row['candidate_correct']}/{row['candidate_total']})" if row["candidate_score"] is not None else "N/A"
+        if row["delta_pts"] is not None:
+            color = "green" if row["delta_pts"] > 0 else ("red" if row["delta_pts"] < 0 else "dim")
+            sign = "+" if row["delta_pts"] > 0 else ""
+            d_s = f"[{color}]{sign}{row['delta_pts']:.2f}%[/{color}]"
+        else:
+            d_s = "-"
+        tbl.add_row(row["display_name"], a_s, b_s, d_s)
+
+    s = comp["summary"]
+    um = s["unweighted_mean"]
+    if um["baseline"] is not None and um["candidate"] is not None:
+        sign = "+" if (um["delta_pts"] or 0) > 0 else ""
+        tbl.add_row("[bold]Unweighted Mean[/bold]", f"{um['baseline']:.2f}", f"{um['candidate']:.2f}", f"{sign}{um['delta_pts']:.2f} pts")
+
+    wa = s["weighted_accuracy"]
+    if wa["baseline_pct"] is not None and wa["candidate_pct"] is not None:
+        sign_i = "+" if (wa["delta_items"] or 0) > 0 else ""
+        tbl.add_row(
+            "[bold]Weighted Total[/bold]",
+            f"{wa['baseline_correct']}/{wa['baseline_total']} ({wa['baseline_pct']:.2f}%)",
+            f"{wa['candidate_correct']}/{wa['candidate_total']} ({wa['candidate_pct']:.2f}%)",
+            f"{sign_i}{wa['delta_items']} items",
+        )
+
+    dec = s["decode_tok_s_mean"]
+    if dec["baseline"] is not None and dec["candidate"] is not None:
+        sign = "+" if (dec["delta_pct"] or 0) > 0 else ""
+        tbl.add_row("Decode Speed (Mean)", f"{dec['baseline']:.2f} tok/s", f"{dec['candidate']:.2f} tok/s", f"{sign}{dec['delta_pct']:.2f}%")
+
+    ppl = s["wikitext2_ppl"]
+    if ppl["baseline"] is not None or ppl["candidate"] is not None:
+        pa = f"{ppl['baseline']:.3f}" if ppl["baseline"] is not None else "N/A"
+        pb = f"{ppl['candidate']:.3f}" if ppl["candidate"] is not None else "N/A"
+        pd = f"{'+' if (ppl['delta'] or 0) > 0 else ''}{ppl['delta']:.3f}" if ppl["delta"] is not None else "-"
+        tbl.add_row("WikiText-2 PPL ↓", pa, pb, pd)
+
+    console.print(tbl)
+    if output is not None:
+        console.print(f"[green]Markdown comparison saved -> {output}[/green]")
+
+
+@app.command()
 def verify(
     gguf_path: Path = typer.Argument(..., exists=True, help="Path to a .gguf artifact to audit."),
 ) -> None:

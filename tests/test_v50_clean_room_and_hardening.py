@@ -379,3 +379,71 @@ def test_v501_split_gguf_ple_detection_and_url_slug_and_rotation_guards(tmp_path
         allow_hybrid_boundary=True,
     )
     assert compat_hc_mixer.compatible is False
+
+
+def test_v510_compare_cli_and_fast_pipeline_config(tmp_path: Path) -> None:
+    """Verify `ultronforge compare` (JSON + Markdown deltas) and v5.1.0 `imatrix_mode` config."""
+    from ultronforge.config import QuantizationConfig
+    from ultronforge.eval.compare import compare_eval_reports, render_comparison_markdown
+
+    qcfg = QuantizationConfig(target_format="ULTRON_GGUF_DYNAMIC", imatrix_mode="gpu_only")
+    assert qcfg.imatrix_mode == "gpu_only"
+    assert qcfg.use_imatrix is True
+
+    rep_a = {
+        "model_id": "baseline/model-ud",
+        "profile": "standard",
+        "overall_score": 80.0,
+        "suites": {
+            "mmlu_pro": {"display_name": "MMLU-Pro", "score": 74.0, "stderr": 4.39, "correct": 74, "total": 100},
+            "humaneval": {"display_name": "HumanEval+", "score": 86.0, "stderr": 3.47, "correct": 86, "total": 100},
+        },
+        "telemetry": {
+            "decode_tok_s_mean": 40.0,
+            "decode_tok_s_p50": 41.0,
+            "prefill_tok_s_mean": 300.0,
+            "ttft_ms_p50": 360.0,
+            "artifact_size_gb": 28.76,
+            "vram_used_gb": 20.02,
+            "wikitext2_ppl": 6.95,
+        },
+    }
+    rep_b = {
+        "model_id": "candidate/model-uf",
+        "profile": "standard",
+        "overall_score": 81.5,
+        "suites": {
+            "mmlu_pro": {"display_name": "MMLU-Pro", "score": 77.0, "stderr": 4.21, "correct": 77, "total": 100},
+            "humaneval": {"display_name": "HumanEval+", "score": 86.0, "stderr": 3.47, "correct": 86, "total": 100},
+        },
+        "telemetry": {
+            "decode_tok_s_mean": 44.0,
+            "decode_tok_s_p50": 45.1,
+            "prefill_tok_s_mean": 360.0,
+            "ttft_ms_p50": 315.0,
+            "artifact_size_gb": 28.56,
+            "vram_used_gb": 19.85,
+            "wikitext2_ppl": 6.895,
+        },
+    }
+    pa = tmp_path / "a.json"
+    pb = tmp_path / "b.json"
+    out_md = tmp_path / "diff.md"
+    pa.write_text(json.dumps(rep_a), encoding="utf-8")
+    pb.write_text(json.dumps(rep_b), encoding="utf-8")
+
+    comp = compare_eval_reports(pa, pb, baseline_label="UD", candidate_label="UF")
+    assert comp["summary"]["unweighted_mean"]["delta_pts"] == 1.5
+    assert comp["summary"]["weighted_accuracy"]["delta_items"] == 3
+    assert comp["summary"]["decode_tok_s_mean"]["delta_pct"] == 10.0
+    assert comp["summary"]["wikitext2_ppl"]["delta"] == -0.055
+
+    md = render_comparison_markdown(comp)
+    assert "MMLU-Pro" in md and "+3.00% (+3)" in md and "+10.00%" in md
+
+    runner = CliRunner()
+    res = runner.invoke(cli_app, ["compare", str(pa), str(pb), "-a", "UD", "-b", "UF", "-o", str(out_md), "--json"])
+    assert res.exit_code == 0, res.stdout
+    parsed = json.loads(res.stdout)
+    assert parsed["summary"]["weighted_accuracy"]["candidate_correct"] == 163
+    assert out_md.exists() and "Head-to-Head Benchmark Comparison" in out_md.read_text(encoding="utf-8")

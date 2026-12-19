@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Version-5.0.0-0A0A0A?style=for-the-badge" alt="Version 5.0.0" />
+  <img src="https://img.shields.io/badge/Version-5.1.0-0A0A0A?style=for-the-badge" alt="Version 5.1.0" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
   <img src="https://img.shields.io/badge/Format-GGUF_v3_%7C_FP8-0EA5E9?style=for-the-badge" alt="GGUF v3 and FP8" />
@@ -12,10 +12,10 @@
 </p>
 
 <p align="center">
-  <strong>Experimental open-source GGUF / FP8 quantization pipeline, 9-suite benchmark runner, and Hugging Face Hub publisher.</strong>
+  <strong>Automated GGUF / FP8 quantization pipeline, 9-suite benchmark runner, head-to-head comparator, and Hugging Face Hub publisher.</strong>
 </p>
 
-> **Project Status — Active Research & Trial-and-Error:** UltronForge is an experimental research codebase currently under iterative testing. **No real-world multi-billion-parameter accuracy claims are made yet.** Any quality or throughput figures for real LLMs must be measured directly on your target checkpoint and compared against a baseline using `ultronforge eval-hf --profile standard` or `full`.
+> **Empirical Positioning (Data-Only):** UltronForge automates end-to-end GGUF quantization, 9-suite reproducible benchmarking, head-to-head comparison (`ultronforge compare`), and Hugging Face `model-index:` publishing. In real 730-item head-to-head testing on a 56B-parameter hybrid MoE checkpoint (see table below), `ULTRON_GGUF_DYNAMIC` delivered **+9.9% faster mean decode** and **+17.9% faster prefill** at a slightly smaller file size (`28.56 GB` vs `28.76 GB`), while trailing a heavily calibrated third-party dynamic quant (`UD-Q3_K_XL`) by **-1.63 unweighted points** (`-7` of `730` items, concentrated in `LiveCodeBench`). Use `ultronforge eval-hf` and `ultronforge compare` to verify trade-offs on your own target model.
 
 ---
 
@@ -61,7 +61,31 @@ flowchart LR
 
 ## Verification Data
 
-### A. Controlled Synthetic Unit Benchmark (`ultronforge bench --gguf-arena --seed 42`)
+### A. Measured Real-Model Head-to-Head (`ultronforge eval-hf --profile standard`)
+
+Measured on `OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3` (56.8B total / 3B active hybrid Gated-DeltaNet + Full-GQA MoE with 256 experts and PLE) using identical **730 items** (`--profile standard`, `concurrency=2`, `ctx=8192`, `llama-server` on a 24 GB datacenter GPU):
+
+| Suite / Metric | UltronForge v5.0.0 (`28.39 GB`, no imatrix) | UltronForge v5.0.1 (`28.56 GB`, 8-chunk CPU imatrix) | Third-Party `UD-Q3_K_XL` (`28.76 GB`) | Delta (`v5.0.1` vs `UD-Q3_K_XL`) |
+| :--- | ---: | ---: | ---: | ---: |
+| **MMLU-Pro** (`n=100`) | 75.00% (75) | **77.00% (77)** | 74.00% (74) | +3.00% (+3) |
+| **MMLU** (`n=100`) | 88.00% (88) | 85.00% (85) | **88.00% (88)** | -3.00% (-3) |
+| **GSM8K** (`n=100`) | 98.00% (98) | 98.00% (98) | 98.00% (98) | 0.00% (0) |
+| **MATH-500** (`n=100`) | 86.00% (86) | 83.00% (83) | **85.00% (85)** | -2.00% (-2) |
+| **GPQA Diamond** (`n=60`) | 80.00% (48) | 83.33% (50) | **85.00% (51)** | -1.67% (-1) |
+| **HumanEval+** (`n=80`) | 91.25% (73) | **92.50% (74)** | **92.50% (74)** | 0.00% (0) |
+| **LiveCodeBench** (`n=40`) | 47.50% (19) | 47.50% (19) | **57.50% (23)** | -10.00% (-4) |
+| **IFEval** (`n=100`) | 76.00% (76) | **79.00% (79)** | 78.00% (78) | +1.00% (+1) |
+| **BBH + LongCtx + ToolCall** (`n=50`) | **94.00% (47)** | 90.00% (45) | 92.00% (46) | -2.00% (-1) |
+| **Unweighted Mean (9 Suites)** | 81.75 / 100 | **81.70 / 100** | **83.33 / 100** | **-1.63 pts** |
+| **Weighted Total (`n=730`)** | 610 / 730 (83.56%) | 610 / 730 (83.56%) | **617 / 730 (84.52%)** | **-7 items (-0.96%)** |
+| **Decode Speed (Mean / P50)** | 45.85 / 45.92 tok/s | **44.88 / 46.14 tok/s** | 40.83 / 41.86 tok/s | **+9.9% / +10.2%** |
+| **Prefill Speed / TTFT P50** | 354.5 tok/s / 316.6 ms | **378.8 tok/s / 319.1 ms** | 321.2 tok/s / 364.6 ms | **+17.9% / -45.5 ms** |
+| **WikiText-2 PPL** (`32 chunks, ctx=512`) | — | **6.895** | *(not measured)* | — |
+| **File Size / Peak GPU VRAM** | 28.39 GB / 19.68 GB | **28.56 GB / 19.85 GB** | 28.76 GB / 20.02 GB | **-0.20 GB / -0.17 GB** |
+
+**Key takeaway:** On this 56B hybrid MoE checkpoint, UltronForge prioritized faster quantized MoE blocks (`IQ4_XS` / `IQ3_S`), gaining ~10% decode speed and ~18% prefill speed at `-0.20 GB` smaller size, while `UD-Q3_K_XL` (calibrated with a broader multi-domain imatrix and higher-precision `Q4_K`/`Q8_0`/`BF16` allocations on selected tensors) scored `+7` more items out of `730` (`+4` of those on `LiveCodeBench`). Notice also that 8-chunk CPU `imatrix` (`v5.0.1`) did not improve weighted total over the imatrix-free run (`v5.0.0`, both `610/730`), which is why v5.1.0 exposes `--imatrix-mode gpu_only` and `--no-agd` to avoid multi-hour CPU bottlenecks on large checkpoints.
+
+### B. Controlled Synthetic Unit Benchmark (`ultronforge bench --gguf-arena --seed 42`)
 
 The chart and table below come from a **controlled synthetic 3-layer Pre-RMSNorm PyTorch Transformer (`hidden=256`, `inter=512`, `vocab=512`, synthetic heavy-tailed outlier channels)** using identical `ggml` binary block sizes. This verifies numerical behavior of the implemented algorithms; **it is not a multi-billion-parameter LLM benchmark**. Real-world LLM results depend on architecture, target size, and calibration data and must be measured separately via `ultronforge eval-hf`.
 
@@ -80,7 +104,7 @@ The chart and table below come from a **controlled synthetic 3-layer Pre-RMSNorm
 | `HYPERION-GGUF (Dynamic+JSD)` | `3.25` | `4.92x` | `0.00414` | `96.4%` | `100.0%` | `0.9986` |
 | `ULTRON-GGUF v2 (Q4_K)` | `4.50` | `3.56x` | `0.00109` | `95.7%` | `100.0%` | `0.9996` |
 
-### B. 9-Suite Real Model Evaluation (`ultronforge eval-hf`)
+### C. 9-Suite Real Model Evaluation & Head-to-Head Diff (`ultronforge eval-hf`, `ultronforge compare`)
 
 Use `ultronforge eval-hf` to measure real quantized checkpoints directly across:
 - **Multiple-Choice / Knowledge:** `MMLU-Pro`, `MMLU`, `GPQA Diamond`
@@ -128,20 +152,24 @@ ultronforge info
 # Inspect architecture metadata without downloading weights
 ultronforge inspect https://huggingface.co/org/model-name
 
-# Quantize to standard GGUF with a target file size budget
+# Quantize to standard GGUF with a target file size budget (fast GPU-only imatrix mode)
 python -m ultronforge.runner \
   --input "https://huggingface.co/org/model-name" \
   --format ULTRON_GGUF_DYNAMIC \
   --target-size-gb 24.0 \
+  --imatrix-mode gpu_only \
   --storage auto \
   --push-to-hub "username/model-gguf"
 
 # Verify GGUF v2/v3 binary header and per-type quantization histogram
 ultronforge verify ./path/to/model.gguf
 
-# Run 9-suite evaluation and optionally update the HF repo README.md
+# Run 9-suite evaluation (supports --gguf-pattern for multi-GGUF repos) and optionally update HF README.md
 ultronforge eval-hf "https://huggingface.co/username/model-gguf" \
-  --profile standard --concurrency 4 --publish-to-hf
+  --profile standard --concurrency 2 --publish-to-hf
+
+# Compare two eval_summary.json runs side-by-side and export a Markdown H2H table
+ultronforge compare runs/baseline/eval_summary.json runs/candidate/eval_summary.json -o comparison.md
 
 # Serve a GGUF or HF checkpoint via OpenAI/Ollama-compatible HTTP API
 ultronforge serve "https://huggingface.co/username/model-gguf" --port 8000 --tunnel

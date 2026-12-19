@@ -19,6 +19,7 @@ from ultronforge.eval.benchmarks import (
     score_benchmark_outputs,
     score_response,
 )
+from ultronforge.eval.compare import compare_eval_reports, render_comparison_markdown
 
 __all__ = [
     "BenchmarkItem",
@@ -28,8 +29,10 @@ __all__ = [
     "ULTRON_BENCHMARK_SUITE",
     "WIKITEXT_EVAL_PASSAGES",
     "benchmark_live_model",
+    "compare_eval_reports",
     "evaluate_checkpoint_structural_health",
     "extract_numeric_answer",
+    "render_comparison_markdown",
     "render_gguf_arena_markdown",
     "render_gguf_arena_pareto_svg",
     "run_gguf_v2_benchmark",

@@ -1236,7 +1236,10 @@ def run_compression_pipeline(
 
                     has_ple_embd = gguf_has_tensor_name(inter_gguf, "per_layer_token_embd")
                     imatrix_arg = ""
-                    if qcfg.use_imatrix and target_fmt not in ("Q8_0", "Q6_K"):
+                    imat_mode = str(getattr(qcfg, "imatrix_mode", "auto") or "auto").lower()
+                    if not qcfg.use_imatrix:
+                        imat_mode = "off"
+                    if imat_mode != "off" and target_fmt not in ("Q8_0", "Q6_K"):
                         calib_txt = active_root / "ultron_calib.txt"
                         calib_txt.write_text("\n\n".join(list(BALANCED_CALIBRATION_CORPUS) * 10), encoding="utf-8")
                         imat_path = active_root / "imatrix.dat"
@@ -1259,14 +1262,16 @@ def run_compression_pipeline(
                             gpu_pool_gb = inter_gb * (0.62 if has_ple_embd else 1.0)
                             # For giant MoE BF16 intermediates (> VRAM), offload ONLY 3D MoE experts to CPU (`mmap`)
                             # while keeping 100% of Dense/Attention/Shared Experts/Router on GPU (`-ngl 99`)!
-                            # Uses <6 GB VRAM, streams only active top-K experts from RAM, and runs ~5x faster than `-ngl 0`!
                             use_moe_cpu_ot = (
-                                device == "cuda"
+                                imat_mode != "cpu"
+                                and device == "cuda"
                                 and vram_gb > 6.0
                                 and profile.is_moe
                                 and gpu_pool_gb > max(vram_gb - 5.0, 4.0)
                             )
-                            if use_moe_cpu_ot:
+                            if imat_mode == "cpu":
+                                ngl = 0
+                            elif use_moe_cpu_ot:
                                 ot_rules.append(r"\.ffn_(gate|up|down|gate_up)_exps\.=CPU")
                                 ngl = 99
                             elif device == "cuda" and vram_gb > 5.0:
@@ -1279,19 +1284,28 @@ def run_compression_pipeline(
                             imat_chunks = 12 if inter_gb > 50.0 else 24
                             imat_chunks_cpu = 8 if inter_gb > 50.0 else 16
                             batch_arg = "-b 256 -ub 256" if inter_gb > 50.0 else ""
-                            print(
-                                f"[GGUF] Computing Balanced Multi-Domain imatrix (inter={inter_gb:.1f} GB, chunks={imat_chunks}, VRAM={vram_gb:.1f} GB -> -ngl {ngl}"
-                                + (" + MoE-Exps CPU offload" if use_moe_cpu_ot else "")
-                                + (" + PLE CPU offload" if has_ple_embd else "")
-                                + ")...",
-                                flush=True,
-                            )
-                            rc = _run_live_cmd(
-                                f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 {batch_arg} --chunks {imat_chunks} -ngl {ngl} {ot_arg}'.strip(),
-                                check=False,
-                                extra_env=({"CUDA_VISIBLE_DEVICES": ""} if ngl == 0 else None),
-                            )
-                            if rc != 0 and ngl > 0:
+                            if imat_mode == "gpu_only" and ngl == 0:
+                                print(
+                                    "[GGUF] imatrix_mode='gpu_only' and GPU offload unavailable -> skipping CPU imatrix and using fast imatrix-free ladder.",
+                                    flush=True,
+                                )
+                                rc = 1
+                            else:
+                                run_chunks = imat_chunks_cpu if ngl == 0 else imat_chunks
+                                cpu_t_arg = f"-t {max(1, (os.cpu_count() or 4) - 1)}" if ngl == 0 else ""
+                                print(
+                                    f"[GGUF] Computing Balanced Multi-Domain imatrix (mode={imat_mode}, inter={inter_gb:.1f} GB, chunks={run_chunks}, VRAM={vram_gb:.1f} GB -> -ngl {ngl}"
+                                    + (" + MoE-Exps CPU offload" if use_moe_cpu_ot else "")
+                                    + (" + PLE CPU offload" if has_ple_embd else "")
+                                    + ")...",
+                                    flush=True,
+                                )
+                                rc = _run_live_cmd(
+                                    f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 {batch_arg} --chunks {run_chunks} {cpu_t_arg} -ngl {ngl} {ot_arg}'.strip(),
+                                    check=False,
+                                    extra_env=({"CUDA_VISIBLE_DEVICES": ""} if ngl == 0 else None),
+                                )
+                            if rc != 0 and ngl > 0 and imat_mode == "auto":
                                 # Hide CUDA completely on CPU retry so backend bugs (e.g. `collect_imatrix: inconsistent size for CUDA0`)
                                 # cannot hijack `-ngl 0` CPU execution!
                                 cpu_threads = max(1, (os.cpu_count() or 4) - 1)
@@ -1304,6 +1318,11 @@ def run_compression_pipeline(
                                     f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 {batch_arg} --chunks {imat_chunks_cpu} -t {cpu_threads} -ngl 0',
                                     check=False,
                                     extra_env={"CUDA_VISIBLE_DEVICES": ""},
+                                )
+                            elif rc != 0 and ngl > 0 and imat_mode == "gpu_only":
+                                print(
+                                    "[GGUF] GPU imatrix unavailable and imatrix_mode='gpu_only' -> skipping pure-CPU retry; continuing with fast imatrix-free ladder.",
+                                    flush=True,
                                 )
                             if rc == 0 and tmp_imat.exists() and tmp_imat.stat().st_size > 0:
                                 os.replace(str(tmp_imat), str(imat_path))
@@ -1537,6 +1556,10 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser.add_argument("--target-size-gb", type=float, default=None, help="Exact target GGUF size in GB for ULTRON_GGUF_DYNAMIC KL-Knapsack solver.")
     parser.add_argument("--target-bpw", type=float, default=None, help="Optional target average bits-per-weight for ULTRON_GGUF_DYNAMIC.")
     parser.add_argument("--direct-gguf", action="store_true", help="Compile safetensors DIRECTLY to GGUF v3 layer-by-layer (zero intermediate GGUF file!).")
+    parser.add_argument("--imatrix-mode", type=str, default="auto", choices=["auto", "gpu_only", "cpu", "off"], help="llama-imatrix strategy ('gpu_only' skips slow pure-CPU fallback; 'off' disables imatrix).")
+    parser.add_argument("--no-agd", action="store_true", help="Skip pre-quantization AGD gauge transforms / shard copy for faster conversion.")
+    parser.add_argument("--no-brecq", action="store_true", help="Skip Fase 2 in-place BRECQ/OBC/DCD block refiner.")
+    parser.add_argument("--no-jsd", action="store_true", help="Skip Fase 4 in-place JSD scale refinement.")
     parser.add_argument("--storage", type=str, default="auto", choices=["auto", "local_workspace", "external_mount_spillover", "streaming_shard_by_shard"])
     parser.add_argument("--external-dir", type=str, default="/content/drive/MyDrive/UltronForge_Workspace", help="Optional mounted external storage path for large-model spillover.")
     parser.add_argument("--name", type=str, default=None, help="Output model run name.")
@@ -1565,6 +1588,13 @@ def main(argv: Optional[list[str]] = None) -> None:
             target_size_gb=args.target_size_gb,
             target_bpw=args.target_bpw,
             direct_gguf_streaming=bool(args.direct_gguf),
+            use_imatrix=(args.imatrix_mode != "off"),
+            imatrix_mode=args.imatrix_mode,  # type: ignore[arg-type]
+            enable_fusable_rotation=not args.no_agd,
+            enable_intra_vo_mla_rotation=not args.no_agd,
+            enable_swiglu_gauge=not args.no_agd,
+            enable_obc_scale_distill=not args.no_brecq,
+            enable_on_policy_jsd=not args.no_jsd,
         )
     else:
         parser.error("Provide either --recipe <file.yaml> or --input <model_url_or_ollama>.")

@@ -2,6 +2,16 @@
 
 All notable engineering changes to **UltronForge** are recorded here factually without unverified performance claims.
 
+## [5.1.0] - 2026-12-19 (Head-to-Head Comparator, Fast Pipeline Controls & Empirical Benchmark Data)
+### Added
+- **Head-to-Head Benchmark Comparator (`ultronforge compare`, `eval/compare.py`):**
+  - Compares any two `eval_summary.json` outputs produced by `ultronforge eval-hf`, calculating exact per-suite deltas, weighted accuracy across shared items (`correct/total`), unweighted mean deltas, decode/prefill throughput percentages, TTFT, peak VRAM, artifact size, and WikiText-2 perplexity differences, with Rich terminal table, JSON (`--json`), and Markdown (`-o comparison.md`) export.
+- **Fast Pipeline Controls (`config.py`, `runner.py`, `colab/generator.py`):**
+  - Added `imatrix_mode` (`"auto"`, `"gpu_only"`, `"cpu"`, `"off"`) and `--imatrix-mode`, `--no-agd`, `--no-brecq`, `--no-jsd` runner flags so large-model conversions can skip slow pure-CPU `imatrix` fallback or AGD shard duplication when prioritizing conversion speed.
+  - Updated Colab Cell 2 defaults (`IMATRIX_MODE="gpu_only"`, `ENABLE_AGD=True`, `ENABLE_ON_POLICY_JSD=False`) to avoid multi-hour CPU stalls on 30B+ checkpoints.
+- **Empirical Real-Model Head-to-Head Results (`README.md`):**
+  - Documented the complete 730-item `--profile standard` comparison (`v5.0.0` vs `v5.0.1` vs third-party `UD-Q3_K_XL`) on `OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3`, transparently reporting both the `+9.9%` decode / `+17.9%` prefill throughput gain and the `-1.63` unweighted point (`-7/730` items) accuracy trade-off.
+
 ## [5.0.1] - 2026-12-19 (Hybrid/mHC/PLE Knapsack Protection, CPU-Isolated imatrix & Multi-GGUF Eval Fixes)
 ### Fixed & Improved
 - **Hybrid / mHC / Gated DeltaNet / PLE Knapsack Protection (`gguf_knapsack.py`):**

@@ -1,16 +1,16 @@
-# UltronForge v5.0.0 — Release & Verification Checklist
+# UltronForge v5.1.0 — Release & Verification Checklist
 
-This checklist outlines the factual verification steps to complete before publishing **UltronForge v5.0.0** publicly.
+This checklist outlines the factual verification steps to complete before publishing **UltronForge v5.1.0** publicly.
 
 ---
 
 ## 1. Pre-Release Checklist
 
 - [ ] Confirm GitHub Actions CI is green on `main` across Python 3.10, 3.11, and 3.12 (`pytest -v`).
-- [ ] Run end-to-end compression on at least one real open-weight checkpoint and evaluate both the quantized GGUF and a baseline (original or stock `llama.cpp` preset at the same byte size) using `ultronforge eval-hf --profile standard` (not `quick`).
-- [ ] Verify the Hugging Face Model Card (`README.md`), `benchmarks/ultron_scorecard.svg`, `benchmarks/eval_summary.json`, `benchmarks/eval_details.jsonl`, and `model-index:` widget all match the measured run (including exact sample count `n`, `±SE`, `WikiText-2 PPL`, and hardware telemetry).
-- [ ] Add the measured real-model comparison table (with exact commands, model revision hashes, and hardware specs) to `README.md`.
-- [ ] Create Git tag `v5.0.0` and switch repository visibility to **Public** when ready.
+- [x] Run end-to-end compression on at least one real open-weight checkpoint and evaluate both the quantized GGUF and a baseline using `ultronforge eval-hf --profile standard` (730 items on `OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3`).
+- [x] Verify the Hugging Face Model Card (`README.md`), `benchmarks/ultron_scorecard.svg`, `benchmarks/eval_summary.json`, `benchmarks/eval_details.jsonl`, and `model-index:` widget all match the measured run (including exact sample count `n`, `±SE`, `WikiText-2 PPL`, and hardware telemetry).
+- [x] Add the measured real-model comparison table to `README.md`.
+- [ ] Create Git tag `v5.1.0` and switch repository visibility to **Public** when ready.
 
 ---
 

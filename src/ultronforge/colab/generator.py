@@ -136,9 +136,11 @@ import os, re
 MODEL_INPUT = ""  # @param {type:"string"}
 OUTPUT_FORMAT = "ULTRON_GGUF_DYNAMIC"  # @param ["ULTRON_GGUF_DYNAMIC", "Q4_K_M", "IQ4_XS", "IQ4_NL", "Q5_K_M", "Q6_K", "Q8_0", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "FULL_BF16", "AUTO"]
 TARGET_SIZE_GB = 0.0  # @param {type:"number"}
+IMATRIX_MODE = "gpu_only"  # @param ["gpu_only", "auto", "cpu", "off"]
+ENABLE_AGD = True  # @param {type:"boolean"}
 DIRECT_GGUF_STREAMING = False  # @param {type:"boolean"}
 ENABLE_REAP_COMPACTION = True  # @param {type:"boolean"}
-ENABLE_ON_POLICY_JSD = True  # @param {type:"boolean"}
+ENABLE_ON_POLICY_JSD = False  # @param {type:"boolean"}
 STORAGE_MODE = "auto"  # @param ["auto", "external_mount_spillover", "streaming_shard_by_shard", "local_workspace"]
 MOUNT_EXTERNAL_STORAGE = True  # @param {type:"boolean"}
 EXTERNAL_STORAGE_PATH = "/content/drive/MyDrive/UltronForge_Workspace"  # @param {type:"string"}
@@ -194,12 +196,19 @@ recipe = ForgeRecipe(
     publish=PublishConfig(push_to_hub=bool(hub_target), hub_repo_id=hub_target, private=PRIVATE_HF_REPO),
 )
 _target_gb = float(globals().get("TARGET_SIZE_GB", 0.0) or 0.0)
+_imat_mode = str(globals().get("IMATRIX_MODE", "gpu_only") or "gpu_only").strip().lower()
+_enable_agd = bool(globals().get("ENABLE_AGD", True))
 recipe.compress.quantization = QuantizationConfig(
     target_format=OUTPUT_FORMAT,
     target_size_gb=_target_gb if _target_gb > 0.0 else None,
+    use_imatrix=(_imat_mode != "off"),
+    imatrix_mode=_imat_mode,
+    enable_fusable_rotation=_enable_agd,
+    enable_intra_vo_mla_rotation=_enable_agd,
+    enable_swiglu_gauge=_enable_agd,
     direct_gguf_streaming=bool(globals().get("DIRECT_GGUF_STREAMING", False)),
     enable_reap_moe_compaction=bool(globals().get("ENABLE_REAP_COMPACTION", True)),
-    enable_on_policy_jsd=bool(globals().get("ENABLE_ON_POLICY_JSD", True)),
+    enable_on_policy_jsd=bool(globals().get("ENABLE_ON_POLICY_JSD", False)),
 )
 
 summary = run_compression_pipeline(recipe, auto_hessian_calib=bool(globals().get("AUTO_HESSIAN_CALIB", False)))

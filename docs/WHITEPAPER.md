@@ -1,6 +1,6 @@
 # HYPERION-GGUF: Pre-Quantization Gauge Transforms, Budgeted Mixed-Precision Allocation & In-Place Refinement for Standard GGUF
 
-**UltronForge Technical Specification — Version 5.0.0**  
+**UltronForge Technical Specification — Version 5.1.0**  
 *Repository:* <https://github.com/bamboysan/ultronforge> · *License:* MIT
 
 ---
@@ -9,7 +9,7 @@
 
 Standard `.gguf` files executed by `llama.cpp`, Ollama, and LM Studio avoid custom runtime lock-in, but naive uniform quantization degrades accuracy under tight size budgets—particularly when weights or activations exhibit heavy-tailed outlier channels or heterogeneous layer sensitivity.
 
-This document specifies the methods implemented in **UltronForge v5.0** (`ULTRON_GGUF_DYNAMIC`) that operate within standard `ggml` block formats without modifying inference runtimes:
+This document specifies the methods implemented in **UltronForge v5.1** (`ULTRON_GGUF_DYNAMIC`) that operate within standard `ggml` block formats without modifying inference runtimes:
 
 1. **Pre-Quantization Gauge Transforms (AGD):** Offline-fusable Pre-RMSNorm orthogonal rotation ($Q^T Q = I$), Gated-Attention-safe intra-attention $Q_{VO}$ / MLA latent rotation, and $\alpha = 0.5$ SwiGLU scale equalization + salience sorting.
 2. **Budget-Constrained Mixed-Precision Allocation:** Multiple-Choice Knapsack allocation over block-size-legal `ggml` types (`QK_K=256` vs `QK=32`) combined with MoE-offload `llama-imatrix` calibration.
