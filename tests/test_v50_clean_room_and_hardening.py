@@ -275,3 +275,107 @@ def test_v50_zero_hype_data_only_hf_and_github_guard() -> None:
         txt = fp.read_text(encoding="utf-8", errors="ignore")
         m = hype_re.search(txt)
         assert m is None, f"Inflated marketing phrase '{m.group(0)}' found in {fp}"
+
+
+def test_v501_knapsack_protects_hybrid_mhc_ssm_ple_and_blocks_mtp_shadowing(tmp_path: Path) -> None:
+    """Verify Hybrid/mHC/DeltaNet/PLE micro-critical tensors map to Q8_0 and MTP/visual keys never shadow blk.0."""
+    from ultronforge.compress.gguf_knapsack import (
+        hf_key_to_gguf_name,
+        profile_checkpoint_for_knapsack,
+        solve_knapsack_mixed_precision,
+    )
+
+    # MTP & visual keys must NEVER collide with decoder blk.0.*
+    assert hf_key_to_gguf_name("mtp.layers.0.mlp.shared_expert.gate_proj.weight") == "mtp.layers.0.mlp.shared_expert.gate_proj.weight"
+    assert hf_key_to_gguf_name("model.visual.blocks.0.mlp.gate_proj.weight") == "model.visual.blocks.0.mlp.gate_proj.weight"
+
+    # Canonical Hybrid / mHC / DeltaNet / PLE mappings
+    assert hf_key_to_gguf_name("model.language_model.layers.0.attn_hyper_connection.input_mix_weight_up.weight") == "blk.0.hc_attn_up.weight"
+    assert hf_key_to_gguf_name("model.language_model.layers.0.attn_hyper_connection.input_mix_weight_down.weight") == "blk.0.hc_attn_down_inject.weight"
+    assert hf_key_to_gguf_name("model.language_model.layers.0.linear_attn.in_proj_a.weight") == "blk.0.ssm_beta_alpha.weight"
+    assert hf_key_to_gguf_name("model.language_model.layers.0.linear_attn.in_proj_b.weight") == "blk.0.ssm_beta_alpha.weight"
+    assert hf_key_to_gguf_name("model.language_model.layers.1.ple.key_proj.weight") == "blk.1.ple_key.weight"
+    assert hf_key_to_gguf_name("model.language_model.layers.1.ple.value_proj.weight") == "blk.1.ple_value.weight"
+    assert hf_key_to_gguf_name("model.language_model.hyper_connection_mixer.input_mix_weight_down.weight") == "output_hc_down.weight"
+
+    # End-to-end knapsack budget & flag emission on a compact Hybrid+mHC+PLE checkpoint
+    torch.manual_seed(11)
+    d = 256
+    src = tmp_path / "hybrid_src"
+    src.mkdir()
+    (src / "config.json").write_text(json.dumps({"text_config": {"num_hidden_layers": 2, "hidden_size": d}}), encoding="utf-8")
+    sd = {
+        "model.language_model.embed_tokens.weight": torch.randn(512, d),
+        "lm_head.weight": torch.randn(512, d),
+        "model.language_model.hyper_connection_mixer.input_mix_weight_down.weight": torch.randn(64, d * 2),
+        "model.language_model.layers.0.attn_hyper_connection.input_mix_weight_up.weight": torch.randn(d * 2, 64),
+        "model.language_model.layers.0.attn_hyper_connection.input_mix_weight_down.weight": torch.randn(64, d * 2),
+        "model.language_model.layers.0.attn_hyper_connection.block_inject_weight.weight": torch.randn(4, d * 2),
+        "model.language_model.layers.0.linear_attn.in_proj_a.weight": torch.randn(32, d),
+        "model.language_model.layers.0.linear_attn.in_proj_b.weight": torch.randn(32, d),
+        "model.language_model.layers.0.linear_attn.out_proj.weight": torch.randn(d, d),
+        "model.language_model.layers.0.mlp.experts.gate_up_proj": torch.randn(16, d * 2, d),
+        "model.language_model.layers.0.mlp.experts.down_proj": torch.randn(16, d, d),
+        "model.language_model.layers.1.ple.key_proj.weight": torch.randn(d, d),
+        "model.language_model.layers.1.ple.value_proj.weight": torch.randn(d, d),
+        "model.language_model.layers.1.mlp.experts.gate_up_proj": torch.randn(16, d * 2, d),
+        "model.language_model.layers.1.mlp.experts.down_proj": torch.randn(16, d, d),
+    }
+    save_file(sd, str(src / "model.safetensors"))
+    items = profile_checkpoint_for_knapsack(src)
+    plan = solve_knapsack_mixed_precision(items, target_bpw=3.8)
+    assert plan.gguf_assignments["blk.0.ssm_beta_alpha.weight"] == "Q8_0"
+    assert plan.gguf_assignments["blk.0.hc_attn_up.weight"] == "Q8_0"
+    assert plan.gguf_assignments["blk.0.hc_attn_down_inject.weight"] == "Q8_0"
+    assert plan.gguf_assignments["blk.1.ple_key.weight"] == "Q8_0"
+    assert plan.gguf_assignments["blk.1.ple_value.weight"] == "Q8_0"
+    assert plan.gguf_assignments["output_hc_down.weight"] == "Q8_0"
+    flags_joined = " ".join(plan.to_llama_quantize_flags())
+    assert "ssm_beta_alpha" in flags_joined and "Q8_0" in flags_joined
+    assert "hc_attn_down_inject" in flags_joined
+    assert "ple_key" in flags_joined
+    assert "output_hc_down" in flags_joined
+
+
+def test_v501_split_gguf_ple_detection_and_url_slug_and_rotation_guards(tmp_path: Path) -> None:
+    """Verify split-GGUF PLE scanning, `/tree/main` slug extraction, and rotation non-equivariant guards."""
+    from ultronforge.compress.gguf_rotation import check_rotation_compatibility
+    from ultronforge.core.storage import extract_model_slug, gguf_has_tensor_name
+
+    # 1. URL /tree/main and /blob/... slug extraction must never return 'main'
+    assert extract_model_slug("https://huggingface.co/Org/Model-v3/tree/main") == "Model-v3"
+    assert extract_model_slug("https://huggingface.co/Org/Model-v3/blob/main/foo-00001-of-00002.gguf") == "Model-v3"
+    assert extract_model_slug("Org/Model-v3/tree/main/") == "Model-v3"
+    assert extract_model_slug("ollama run qwen3:32b") == "qwen3"
+
+    # 2. Split-GGUF header scan finds `per_layer_token_embd` located in shard 00002-of-00002
+    s1 = tmp_path / "Demo-UD-Q3_K_XL-00001-of-00002.gguf"
+    s2 = tmp_path / "Demo-UD-Q3_K_XL-00002-of-00002.gguf"
+    s1.write_bytes(b"GGUF" + b"\x00" * 64 + b"blk.0.attn_q.weight" + b"\x00" * 64)
+    s2.write_bytes(b"GGUF" + b"\x00" * 64 + b"per_layer_token_embd.weight" + b"\x00" * 64)
+    assert gguf_has_tensor_name(s1, "per_layer_token_embd") is True
+    assert gguf_has_tensor_name(s1, "nonexistent_tensor_xyz") is False
+
+    # 3. Rotation check ignores visual tower norm biases on standard VLM, but blocks PLE key/value residual readers
+    vlm_keys = [
+        "model.visual.merger.norm.bias",
+        "model.language_model.embed_tokens.weight",
+        "model.language_model.norm.weight",
+        "lm_head.weight",
+    ]
+    compat_vlm = check_rotation_compatibility({"text_config": {"model_type": "qwen3", "hidden_size": 2048}}, vlm_keys)
+    assert compat_vlm.compatible is True
+
+    compat_ple_reader = check_rotation_compatibility(
+        {"text_config": {"model_type": "qwen4_moe_text", "hidden_size": 2048}},
+        vlm_keys + ["model.language_model.layers.1.ple.key_proj.weight"],
+        allow_hybrid_boundary=True,
+    )
+    assert compat_ple_reader.compatible is False
+
+    compat_hc_mixer = check_rotation_compatibility(
+        {"text_config": {"model_type": "qwen4_moe_text", "hidden_size": 2048}},
+        vlm_keys + ["model.language_model.hyper_connection_mixer.input_mix_weight_down.weight"],
+        allow_hybrid_boundary=True,
+    )
+    assert compat_hc_mixer.compatible is False

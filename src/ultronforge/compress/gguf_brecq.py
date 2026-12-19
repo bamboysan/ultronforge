@@ -358,7 +358,17 @@ def refine_gguf_inplace_from_checkpoint(
                 for k in f.keys():
                     wmap[k] = sf.name
 
-    gguf_to_hf: dict[str, str] = {hf_key_to_gguf_name(hk): hk for hk in wmap}
+    # Exclude multimodal vision/audio towers and MTP speculative heads so they never shadow decoder `blk.0..N.*`!
+    gguf_to_hf: dict[str, str] = {}
+    for hk in wmap:
+        low_hk = hk.lower()
+        if low_hk.startswith(("mtp.", "visual.", "vision_model.", "vision_tower.", "audio_tower.", "mm_projector.")) or any(
+            m_tok in low_hk for m_tok in (".mtp.", ".visual.", ".vision_model.", ".vision_tower.", ".audio_tower.")
+        ):
+            continue
+        gn = hf_key_to_gguf_name(hk)
+        if gn not in gguf_to_hf:
+            gguf_to_hf[gn] = hk
 
     # Check how many refinable tensors exist in the GGUF file before doing any work
     def _is_refinable(gname: str) -> Optional[str]:

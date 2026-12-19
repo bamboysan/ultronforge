@@ -2,6 +2,23 @@
 
 All notable engineering changes to **UltronForge** are recorded here factually without unverified performance claims.
 
+## [5.0.1] - 2026-12-19 (Hybrid/mHC/PLE Knapsack Protection, CPU-Isolated imatrix & Multi-GGUF Eval Fixes)
+### Fixed & Improved
+- **Hybrid / mHC / Gated DeltaNet / PLE Knapsack Protection (`gguf_knapsack.py`):**
+  - Mapped `attn_hyper_connection`, `mlp_hyper_connection`, `hyper_connection_mixer`, `linear_attn.in_proj_{a,b,ba,qkv,z}`, and `ple.{key,value}_proj` to their canonical `llama.cpp` GGUF names (`hc_attn_*`, `hc_ffn_*`, `output_hc_*`, `ssm_beta_alpha`, `attn_qkv_gate`, `ple_key`, `ple_value`) and protected them at `Q8_0` (`micro_critical` role) instead of dropping them to base `IQ4_XS`.
+  - Prevented `mtp.layers.0.*` and multimodal vision/audio keys (`visual.*`, `vision_tower.*`, `audio_tower.*`) from shadowing decoder `blk.0..N.*` in `hf_key_to_gguf_name` and `gguf_brecq.py`.
+  - Raised `output.weight` (`lm_head`), `attn_vo`, `attn_qk`, and `shared_expert` sensitivity weights so ~4+ bpw budgets keep full attention and output heads at `Q6_K`/`Q8_0`.
+- **`llama-imatrix` Stability (`runner.py`):**
+  - Combined multiple `-ot` tensor offload overrides into a single comma-separated `-ot "rule1=CPU,rule2=CPU"` flag (fixing `llama.cpp` deprecated repeated `-ot` dropping `per_layer_token_embd=CPU`).
+  - Isolated CPU `-ngl 0` fallback with `CUDA_VISIBLE_DEVICES=""` so CUDA backend `collect_imatrix` size-mismatch bugs cannot hijack CPU imatrix retries; added `IQ3_S` to `imatrix_required_quants` when imatrix is unavailable.
+- **Rotation Safety Guard (`gguf_rotation.py`):**
+  - Ignored multimodal vision/audio tower biases when inspecting text-decoder norm equivariance while explicitly blocking global rotation on non-equivariant residual readers (`ple.key_proj`, `ple.value_proj`, `indexer.index_qk_proj`, `hyper_connection_mixer`).
+- **Evaluation, Split-GGUF & Colab Operations (`hf_evaluator.py`, `storage.py`, `server.py`, `cli.py`, `colab/generator.py`):**
+  - Switched WikiText-2 Perplexity loading to namespaced `"Salesforce/wikitext"` with direct Parquet fallback and `CUDA_VISIBLE_DEVICES=""` CPU fallback.
+  - Upgraded `gguf_has_tensor_name` to scan split-GGUF sibling shards (`-00001-of-` + `-00002-of-`) so `per_layer_token_embd=CPU` triggers automatically on split GGUFs.
+  - Added `--gguf-pattern` / `GGUF_FILE_PATTERN` (and automatic `/blob/main/*.gguf` URL extraction) to prevent downloading hundreds of GB from multi-GGUF repositories during `eval-hf`.
+  - Fixed `/tree/main` URL slug extraction via shared `extract_model_slug` helper and bumped `knapsack_version` to `"5.0.1"` so cached `v5.0.0` GGUFs rebuild cleanly while reusing cached source & AGD checkpoints.
+
 ## [5.0.0] - 2026-12-18 (Clean-Room GGUF Focus & Strict Data-Only Reporting)
 ### Removed
 - Removed experimental custom-loader codecs (`ULTRON-X`, `SVQ`, `GGUF-Next` non-standard block IDs), `src/ultronforge/kernels/`, `serve/vllm_plugin.py`, `docs/VLLM_INTEGRATION.md`, `docs/GGUF_NEXT_RFC.md`, `docs/RESEARCH_SUB20GB_GGUF_PARITY.md`, `ninja` dependency, and legacy custom-loader tests.

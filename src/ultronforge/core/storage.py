@@ -218,16 +218,30 @@ def verify_gguf_file(path: str | Path, *, expected_size: Optional[int] = None, m
         return False
 
 
-def gguf_has_tensor_name(path: str | Path, needle: str, *, max_scan_bytes: int = 32 * 1024 * 1024) -> bool:
-    """Fast O(1) GGUF header scan (<5 ms) to detect special tensors (e.g. `per_layer_token_embd`)."""
-    p = Path(path)
-    if not p.exists() or not p.is_file() or not needle:
+def extract_model_slug(raw_input: str) -> str:
+    """Derive a clean, collision-free folder slug from any HF URL (including `/tree/main`, `/blob/...`), Repo ID, Ollama ref, or local path."""
+    s = str(raw_input or "").strip()
+    if s.lower().startswith("ollama run "):
+        s = s[11:].strip()
+    # Strip query strings / fragments & trailing slashes
+    s = re.split(r"[?#]", s, maxsplit=1)[0].rstrip("/\\")
+    m_hf = re.match(r"^https?://(?:www\.)?huggingface\.co/([^/]+/[^/]+)", s, flags=re.IGNORECASE)
+    if m_hf:
+        s = m_hf.group(1)
+    else:
+        # Strip trailing HF branch/file segments if present on bare paths (e.g. org/repo/tree/main)
+        s = re.sub(r"/(?:tree|blob|resolve)/[^/]+(?:/.*)?$", "", s, flags=re.IGNORECASE)
+    tail = s.split("/")[-1].split("\\")[-1].split(":")[0]
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", tail).strip("._-")
+    return slug or "ultron_model"
+
+
+def _gguf_file_contains_bytes(p: Path, needle_b: bytes, max_scan_bytes: int) -> bool:
+    if not p.exists() or not p.is_file():
         return False
-    needle_b = needle.encode("utf-8")
     try:
         with p.open("rb") as fh:
-            magic = fh.read(4)
-            if magic != b"GGUF":
+            if fh.read(4) != b"GGUF":
                 return False
             scanned = 4
             overlap = b""
@@ -243,6 +257,26 @@ def gguf_has_tensor_name(path: str | Path, needle: str, *, max_scan_bytes: int =
         return False
     except OSError:
         return False
+
+
+def gguf_has_tensor_name(path: str | Path, needle: str, *, max_scan_bytes: int = 32 * 1024 * 1024) -> bool:
+    """Fast O(1) GGUF header scan (<5 ms) across single or split GGUF shards to detect special tensors (e.g. `per_layer_token_embd`)."""
+    p = Path(path)
+    if not p.exists() or not p.is_file() or not needle:
+        return False
+    needle_b = needle.encode("utf-8")
+    if _gguf_file_contains_bytes(p, needle_b, max_scan_bytes):
+        return True
+    # Split GGUF files (`*-00001-of-0000N.gguf`) often place `per_layer_token_embd` in shard 00002+
+    low_name = p.name.lower()
+    m_split = re.search(r"-\d{5}-of-\d{5}\.gguf$", low_name)
+    if m_split:
+        prefix = low_name[: m_split.start()]
+        for sib in sorted(p.parent.glob("*.gguf")):
+            if sib != p and sib.name.lower().startswith(prefix):
+                if _gguf_file_contains_bytes(sib, needle_b, max_scan_bytes):
+                    return True
+    return False
 
 
 def cleanup_stale_tmp_files(directory: str | Path) -> int:

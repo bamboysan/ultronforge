@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ultronforge"
-version = "5.0.0"
+version = "5.0.1"
 description = "GGUF & FP8 LLM quantization pipeline, 9-suite benchmark runner, and Hugging Face Hub publisher"
 readme = "README.md"
 requires-python = ">=3.10"

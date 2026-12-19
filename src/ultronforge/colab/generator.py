@@ -181,9 +181,10 @@ from pathlib import Path
 {_colab_bootstrap_snippet(github_repo, github_branch)}
 
 from ultronforge.config import ForgeRecipe, ModelSourceSpec, PublishConfig, QuantizationConfig, StorageConfig
+from ultronforge.core.storage import extract_model_slug
 from ultronforge.runner import run_compression_pipeline
 
-slug = MODEL_INPUT.strip().rstrip("/\\\\").split("/")[-1].split(":")[0].replace(" ", "_").strip("_") or "ultron_model"
+slug = extract_model_slug(MODEL_INPUT)
 hub_target = HF_REPO_ID.strip() or None
 
 recipe = ForgeRecipe(
@@ -225,9 +226,10 @@ import importlib, os, subprocess, sys
 from pathlib import Path
 
 MODEL_TO_EVAL = ""  # @param {{type:"string"}}
+GGUF_FILE_PATTERN = ""  # @param {{type:"string"}}
 EVAL_PROFILE = "standard"  # @param ["quick", "standard", "full"]
 SUITES = "all"  # @param {{type:"string"}}
-CONCURRENCY = 4  # @param {{type:"integer"}}
+CONCURRENCY = 2  # @param {{type:"integer"}}
 CTX_SIZE = 8192  # @param {{type:"integer"}}
 MEASURE_WIKITEXT2_PPL = True  # @param {{type:"boolean"}}
 AUTO_PUBLISH_TO_HF = True  # @param {{type:"boolean"}}
@@ -286,6 +288,7 @@ eval_report = evaluate_hf_repo(
     backend=EVAL_BACKEND,
     trust_remote_code=bool(TRUST_REMOTE_CODE_EVAL or globals().get("TRUST_REMOTE_CODE", False)),
     local_artifact_override=local_eval_override,
+    gguf_pattern=str(globals().get("GGUF_FILE_PATTERN", "") or "").strip() or None,
     hf_token=os.environ.get("HF_TOKEN"),
 )
 

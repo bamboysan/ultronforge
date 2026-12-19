@@ -42,6 +42,8 @@ EXACT_PRERMSNORM_MODEL_TYPES: frozenset[str] = frozenset(
 
 # 2025-2026 Hybrid Architectures where Residual-Boundary Global Rotation commutes with mHC,
 # GatedDeltaNet / Mamba-2 (internal conv1d between in_proj & out_proj), and additive PLE N-Gram!
+# NOTE: Architectures with non-additive residual readers (`ple.key_proj`, `indexer.index_qk_proj`,
+# `hyper_connection_mixer`) are excluded automatically via `always_forbidden`.
 HYBRID_BOUNDARY_MODEL_TYPES: frozenset[str] = frozenset(
     {
         "qwen3_next",
@@ -167,13 +169,17 @@ def check_rotation_compatibility(
             f"Architecture `{mtype}` is not in the strictly verified Pre-RMSNorm rotation set; safely bypassing residual rotation.",
         )
 
-    # Always forbidden: sandwich norms & per-channel elementwise residual gates (break orthogonality!)
+    # Always forbidden: sandwich norms, elementwise residual gates & non-equivariant residual readers
     always_forbidden = (
         "post_feedforward_layernorm",
         "pre_feedforward_layernorm",
         "layer_scale",
         "ple_gate",
         "residual_gate",
+        "ple.key_proj",
+        "ple.value_proj",
+        "indexer.index_qk_proj",
+        "hyper_connection_mixer",
     )
     hybrid_only_substrings = (
         "hyper_connection",
@@ -184,6 +190,11 @@ def check_rotation_compatibility(
     )
     for k in keys:
         low = k.lower()
+        # Ignore multimodal vision/audio tower weights when verifying text-decoder equivariance
+        if low.startswith(("visual.", "vision_model.", "vision_tower.", "audio_tower.", "mm_projector.")) or any(
+            m_tok in low for m_tok in (".visual.", ".vision_model.", ".vision_tower.", ".audio_tower.")
+        ):
+            continue
         if any(f in low for f in always_forbidden):
             return RotationCompatibility(
                 False, mtype, hidden, f"Detected non-equivariant sandwich/elementwise component `{k}`; safely bypassing residual rotation."

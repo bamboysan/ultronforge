@@ -266,6 +266,7 @@ def eval_hf(
     resume_dir: Optional[Path] = typer.Option(None, "--resume-dir", "-o", help="Crash-safe resume directory storing eval_details.jsonl & artifacts."),
     backend: str = typer.Option("native", "--backend", help="Evaluation backend: 'native' (UltronForge 9-suite) or 'lm-eval'."),
     no_ppl: bool = typer.Option(False, "--no-ppl", help="Skip WikiText-2 llama-perplexity check."),
+    gguf_pattern: Optional[str] = typer.Option(None, "--gguf-pattern", help="Optional filename/glob filter for multi-GGUF HF repos (e.g. 'UD-Q3_K_XL')."),
     offline_fixtures: bool = typer.Option(False, "--offline-fixtures", help="Use deterministic built-in smoke fixtures (zero dataset download)."),
     trust_remote_code: bool = typer.Option(False, "--trust-remote-code", help="Explicit opt-in for custom repo Python code."),
 ) -> None:
@@ -288,6 +289,7 @@ def eval_hf(
         backend=backend,
         trust_remote_code=trust_remote_code,
         offline_fixtures=offline_fixtures,
+        gguf_pattern=gguf_pattern,
     )
 
     if "suites" in rep:

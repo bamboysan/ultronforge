@@ -95,6 +95,12 @@ def to_llama_tensor_type_enum(qtype: str) -> str:
 def hf_key_to_gguf_name(key: str) -> str:
     """Map standard Hugging Face tensor names to canonical `llama.cpp` GGUF tensor names."""
     low = key.lower()
+    # Never map multimodal encoder (vision/audio) or MTP sidecar layers onto decoder `blk.0..N.*`!
+    if low.startswith(("mtp.", "visual.", "vision_model.", "vision_tower.", "audio_tower.", "mm_projector.")) or any(
+        marker in low for marker in (".mtp.", ".visual.", ".vision_model.", ".vision_tower.", ".audio_tower.")
+    ):
+        return key
+
     if (
         ("ngram_embedding" in low or low.endswith(("ple_embedding.weight", "per_layer_token_embd.weight")))
         and not any(bad in low for bad in ("norm", "conv", "bias", "scale", "key", "value", "query"))
@@ -109,6 +115,13 @@ def hf_key_to_gguf_name(key: str) -> str:
         or low in ("norm.weight", "output_norm.weight")
     ):
         return "output_norm.weight"
+    if "hyper_connection_mixer" in low or low.startswith("output_hc_"):
+        if "input_mix_weight_down" in low or "output_hc_down" in low:
+            return "output_hc_down.weight"
+        if "input_mix_weight_up" in low or "output_hc_up" in low:
+            return "output_hc_up.weight"
+        if "norm" in low:
+            return "output_hc_norm.weight"
 
     m = _LAYER_RE.search(low)
     if not m:
@@ -119,6 +132,24 @@ def hf_key_to_gguf_name(key: str) -> str:
         return f"blk.{l_idx}.attn_norm.weight"
     if low.endswith("post_attention_layernorm.weight"):
         return f"blk.{l_idx}.ffn_norm.weight"
+    if "attn_hyper_connection" in low or ".hc_attn_" in low:
+        if "input_mix_weight_up" in low or "hc_attn_up" in low:
+            return f"blk.{l_idx}.hc_attn_up.weight"
+        if "input_mix_weight_down" in low or "block_inject_weight" in low or "hc_attn_down_inject" in low:
+            return f"blk.{l_idx}.hc_attn_down_inject.weight"
+        if "norm" in low:
+            return f"blk.{l_idx}.hc_attn_norm.weight"
+    if "mlp_hyper_connection" in low or ".hc_ffn_" in low:
+        if "input_mix_weight_up" in low or "hc_ffn_up" in low:
+            return f"blk.{l_idx}.hc_ffn_up.weight"
+        if "input_mix_weight_down" in low or "block_inject_weight" in low or "hc_ffn_down_inject" in low:
+            return f"blk.{l_idx}.hc_ffn_down_inject.weight"
+        if "norm" in low:
+            return f"blk.{l_idx}.hc_ffn_norm.weight"
+    if ".ple.key_proj.weight" in low or ".ple_key.weight" in low:
+        return f"blk.{l_idx}.ple_key.weight"
+    if ".ple.value_proj.weight" in low or ".ple_value.weight" in low:
+        return f"blk.{l_idx}.ple_value.weight"
     if ".self_attn.q_proj.weight" in low or ".attention.wq.weight" in low:
         return f"blk.{l_idx}.attn_q.weight"
     if ".self_attn.k_proj.weight" in low or ".attention.wk.weight" in low:
@@ -129,6 +160,10 @@ def hf_key_to_gguf_name(key: str) -> str:
         return f"blk.{l_idx}.attn_output.weight"
     if ".self_attn.qkv_proj.weight" in low:
         return f"blk.{l_idx}.attn_qkv.weight"
+    if any(s in low for s in (".linear_attn.in_proj_a.weight", ".linear_attn.in_proj_b.weight", ".linear_attn.in_proj_ba.weight", ".ssm_beta_alpha.weight")):
+        return f"blk.{l_idx}.ssm_beta_alpha.weight"
+    if any(s in low for s in (".linear_attn.in_proj_qkv.weight", ".linear_attn.in_proj_z.weight", ".linear_attn.in_proj_qkvz.weight", ".attn_qkv_gate.weight")):
+        return f"blk.{l_idx}.attn_qkv_gate.weight"
     if ".linear_attn.out_proj.weight" in low or ".ssm_out.weight" in low:
         return f"blk.{l_idx}.ssm_out.weight"
     if low.endswith((".mlp.gate.weight", ".block_sparse_moe.gate.weight", ".ffn_gate_inp.weight")):
@@ -227,10 +262,6 @@ def _infer_tensor_role_and_prior(
     for s in shape:
         numel *= int(s)
 
-    # Only protect 1D/tiny tensors (for 3D fused MoE `(E, M, N)`, check matrix dims `shape[-2:]`, not expert count `E`!)
-    if len(shape) < 2 or min(shape[-2], shape[-1]) < 64 or numel < 4096 or "norm" in low or low.endswith(".bias"):
-        return "protected_small", None, 10.0, "F16", False
-
     m = _LAYER_RE.search(low)
     l_idx = int(m.group(1)) if m else None
     is_boundary = (
@@ -240,10 +271,29 @@ def _infer_tensor_role_and_prior(
     )
     bnd_mult = 2.25 if is_boundary else 1.0
 
+    # Micro-critical Hybrid / mHC / Gated DeltaNet / PLE tensors:
+    # Tiny byte footprint (~0.35 GiB total across a 40-layer model), but quantizing them to 3-4 bit
+    # severely degrades coding/science reasoning. Check BEFORE the `min(shape) < 64` guard because
+    # HF often splits `in_proj_a`/`in_proj_b` ([32, d]) or `block_inject_weight` ([4, 4*d]) before
+    # `convert_hf_to_gguf.py` merges them into quantizable GGUF matrices!
+    if len(shape) == 2 and shape[-1] >= 32 and (shape[-1] % 32 == 0) and not any(b in low for b in ("norm", "bias")):
+        if any(s in low for s in ("in_proj_a.weight", "in_proj_b.weight", "in_proj_ba.weight", "ssm_beta_alpha")):
+            return "micro_critical", l_idx, 20.0 * bnd_mult, "Q8_0", True
+        if any(s in low for s in ("hyper_connection", "hc_attn_", "hc_ffn_", "output_hc_")) and not low.endswith("_norm.weight"):
+            return "micro_critical", l_idx, 18.0 * bnd_mult, "Q8_0", True
+        if any(s in low for s in (".ple.key_proj.", ".ple.value_proj.", ".ple_key.", ".ple_value.")):
+            return "micro_critical", l_idx, 16.0, "Q8_0", True
+        if "indexer." in low and ("proj" in low):
+            return "micro_critical", l_idx, 16.0, "Q8_0", True
+
+    # Only protect 1D/tiny tensors (for 3D fused MoE `(E, M, N)`, check matrix dims `shape[-2:]`, not expert count `E`!)
+    if len(shape) < 2 or min(shape[-2], shape[-1]) < 64 or numel < 4096 or "norm" in low or low.endswith(".bias"):
+        return "protected_small", None, 10.0, "F16", False
+
     if any(s in low for s in ("ffn_gate_inp", ".mlp.gate.weight", ".block_sparse_moe.gate.weight", "router")):
         return "router", l_idx, 15.0 * bnd_mult, "Q8_0", True
     if low.endswith(("lm_head.weight", "output.weight")):
-        return "lm_head", None, 7.5, "Q4_K", True
+        return "lm_head", None, 14.0, "Q4_K", True
     if any(s in low for s in ("embed_tokens", "token_embd")) and "ngram" not in low:
         return "embed", None, 5.5, "Q4_K", True
     if (
@@ -255,11 +305,11 @@ def _infer_tensor_role_and_prior(
         min_ple_q = "IQ2_XXS" if (row_dim > 0 and row_dim % 256 == 0) else ("IQ4_NL" if (row_dim > 0 and row_dim % 32 == 0) else "F16")
         return "ngram", l_idx, 0.65, min_ple_q, (min_ple_q != "F16")
     if any(s in low for s in ("attn_v", "v_proj", "attn_output", "o_proj", "wo.weight", "linear_attn.out_proj", "ssm_out")):
-        return "attn_vo", l_idx, 4.8 * bnd_mult, "IQ4_XS", True
+        return "attn_vo", l_idx, 7.0 * bnd_mult, "IQ4_XS", True
     if any(s in low for s in ("attn_q", "q_proj", "attn_k", "k_proj", "qkv_proj", "wq.weight", "wk.weight", "linear_attn")):
-        return "attn_qk", l_idx, 3.6 * bnd_mult, "IQ4_XS", True
+        return "attn_qk", l_idx, 5.2 * bnd_mult, "IQ4_XS", True
     if "shared_expert" in low or "shexp" in low:
-        return "shared_expert", l_idx, 3.2 * bnd_mult, "IQ4_XS", True
+        return "shared_expert", l_idx, 4.2 * bnd_mult, "IQ4_XS", True
     if any(s in low for s in ("down_proj", "ffn_down", ".w2.")):
         # Down-projections write directly into the residual stream -> higher sensitivity than gate/up!
         return "ffn_down", l_idx, 1.55 * bnd_mult, ("IQ3_XXS" if is_boundary else "IQ2_XXS"), True
@@ -310,9 +360,10 @@ class KnapsackMixedPrecisionPlan:
             if gname in ("output.weight", "token_embd.weight", "output_norm.weight") or q_enum == "F16":
                 continue
             is_ple = gname == "per_layer_token_embd.weight"
+            is_output_hc = gname in ("output_hc_down.weight", "output_hc_up.weight")
             if (not is_ple) and q_enum == base_q:
                 continue
-            if not (gname.startswith("blk.") or is_ple):
+            if not (gname.startswith("blk.") or is_ple or is_output_hc):
                 # Skip unmapped raw HF names (e.g. architecture-specific sidecars) so llama-quantize regexes stay clean
                 continue
             overrides.append((gname, q_enum))
@@ -457,7 +508,18 @@ def solve_knapsack_mixed_precision(
     grouped_map: dict[str, list[TensorSensitivityItem]] = {}
     group_order: list[str] = []
     for it in items:
-        is_canonical = it.gguf_name in ("per_layer_token_embd.weight", "token_embd.weight", "output.weight", "output_norm.weight") or it.gguf_name.startswith("blk.")
+        is_canonical = (
+            it.gguf_name in (
+                "per_layer_token_embd.weight",
+                "token_embd.weight",
+                "output.weight",
+                "output_norm.weight",
+                "output_hc_down.weight",
+                "output_hc_up.weight",
+                "output_hc_norm.weight",
+            )
+            or it.gguf_name.startswith("blk.")
+        )
         # NEVER merge an unquantizable 1D/small tensor with quantizable bulk weight shards!
         gkey = it.gguf_name if (is_canonical and it.quantizable) else f"__raw__:{it.key}"
         if gkey not in grouped_map:
@@ -557,8 +619,8 @@ def solve_knapsack_mixed_precision(
 
     # 2. If safe floor exceeds strict target budget, relax lowest marginal distortion-per-byte tensors first!
     #    Pass 2a: Relax ONLY bulk FFN/MoE/N-gram layers while keeping critical backbone layers
-    #    (`router`, `lm_head`, `embed`, `attn_vo`, `attn_qk`, `shared_expert`) permanently protected at >= IQ4_XS/Q4_K!
-    _PROTECTED_CRITICAL_ROLES = frozenset({"router", "lm_head", "embed", "attn_vo", "attn_qk", "shared_expert"})
+    #    (`router`, `micro_critical`, `lm_head`, `embed`, `attn_vo`, `attn_qk`, `shared_expert`) permanently protected!
+    _PROTECTED_CRITICAL_ROLES = frozenset({"router", "micro_critical", "lm_head", "embed", "attn_vo", "attn_qk", "shared_expert"})
     if cur_bytes > target_bytes:
         def _relax_penalty_per_byte(idx: int) -> float:
             it = solved_items[idx]

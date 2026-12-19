@@ -154,6 +154,7 @@ def _ensure_local_model_dir(
     *,
     hf_token: Optional[str] = None,
     cache_root: Optional[str | Path] = None,
+    allow_patterns: Optional[list[str]] = None,
 ) -> Path:
     """Resolve a local path or crash-resumable download of a Hugging Face URL / Repo ID with integrity verification."""
     norm = normalize_hf_target(model_path_or_repo)
@@ -166,6 +167,10 @@ def _ensure_local_model_dir(
 
     token = hf_token or os.environ.get("HF_TOKEN")
     slug = norm.replace("/", "__")
+    if allow_patterns:
+        pat_key = re.sub(r"[^A-Za-z0-9._-]+", "_", "_".join(allow_patterns)).strip("._-")[:48]
+        if pat_key:
+            slug = f"{slug}__{pat_key}"
     if cache_root is not None:
         cache_dir = Path(cache_root)
     elif Path("/content/drive/MyDrive").exists():
@@ -182,18 +187,26 @@ def _ensure_local_model_dir(
 
     dest = cache_dir / slug
     dest.mkdir(parents=True, exist_ok=True)
-    print(f"[UltronForge Download] Fetching (resumable) '{norm}' from Hugging Face Hub -> {dest}...", flush=True)
+    print(
+        f"[UltronForge Download] Fetching (resumable) '{norm}'"
+        + (f" (filter={allow_patterns})" if allow_patterns else "")
+        + f" from Hugging Face Hub -> {dest}...",
+        flush=True,
+    )
     os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "0")
     os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
 
     for attempt in range(1, 6):
         try:
-            snapshot_download(
-                repo_id=norm,
-                local_dir=str(dest),
-                token=token,
-                max_workers=2,
-            )
+            dl_kwargs: dict[str, Any] = {
+                "repo_id": norm,
+                "local_dir": str(dest),
+                "token": token,
+                "max_workers": 2,
+            }
+            if allow_patterns:
+                dl_kwargs["allow_patterns"] = allow_patterns
+            snapshot_download(**dl_kwargs)
             bad = []
             for sf in sorted(dest.glob("*.safetensors")):
                 ok, _, why = verify_safetensors_file(sf, check_safe_open=False)

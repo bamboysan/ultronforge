@@ -59,10 +59,17 @@ def _purge_file_and_blob(path: Path) -> None:
                 pass
 
 
-def _run_live_cmd(cmd: str, *, check: bool = True) -> int:
+def _run_live_cmd(
+    cmd: str,
+    *,
+    check: bool = True,
+    extra_env: Optional[dict[str, str]] = None,
+) -> int:
     """Run a shell command while streaming stdout/stderr live line-by-line (visible in Jupyter/Colab)."""
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
+    if extra_env:
+        env.update(extra_env)
     proc = subprocess.Popen(
         cmd,
         shell=True,
@@ -820,6 +827,11 @@ def run_compression_pipeline(
                 and _prev_tgt is not None
                 and abs(float(qcfg.target_size_gb) - float(_prev_tgt)) > 0.25
             )
+            _stale_pre_v501_knapsack = (
+                target_fmt == "ULTRON_GGUF_DYNAMIC"
+                and state.is_stage_done(gguf_out_stage)
+                and str(out_stage_meta.get("knapsack_version", "")) != "5.0.1"
+            )
             if _target_size_changed and state.is_stage_done(gguf_out_stage):
                 print(
                     f"[GGUF Target Change] TARGET_SIZE_GB changed ({float(_prev_tgt):.2f} GB -> {float(qcfg.target_size_gb):.2f} GB) -> "
@@ -827,8 +839,15 @@ def run_compression_pipeline(
                     flush=True,
                 )
                 state.unmark_stage_done(gguf_out_stage)
+            elif _stale_pre_v501_knapsack:
+                print(
+                    "[Upgrade Guard v5.0.1] Re-quantizing cached GGUF with v5.0.1 Hybrid/mHC/PLE protection & "
+                    "CPU-isolated imatrix (reusing cached source_checkpoint & AGD checkpoint!).",
+                    flush=True,
+                )
+                state.unmark_stage_done(gguf_out_stage)
 
-            if (not _stale_pre_v423_vo) and (not _target_size_changed) and state.is_stage_done(gguf_out_stage) and verify_gguf_file(out_gguf, expected_size=out_stage_meta.get("size_bytes")):
+            if (not _stale_pre_v423_vo) and (not _target_size_changed) and (not _stale_pre_v501_knapsack) and state.is_stage_done(gguf_out_stage) and verify_gguf_file(out_gguf, expected_size=out_stage_meta.get("size_bytes")):
                 rotation_report = out_stage_meta.get("rotation_report")
                 knapsack_summary = out_stage_meta.get("knapsack_plan")
                 brecq_report = out_stage_meta.get("brecq_refiner")
@@ -1166,6 +1185,7 @@ def run_compression_pipeline(
                         str(out_gguf),
                         meta={
                             "agd_version": "2.2",
+                            "knapsack_version": "5.0.1",
                             "target_size_gb": qcfg.target_size_gb,
                             "size_bytes": out_gguf.stat().st_size,
                             "rotation_report": rotation_report,
@@ -1233,9 +1253,9 @@ def run_compression_pipeline(
                                 if _old.exists():
                                     _old.unlink()
                             inter_gb = inter_gguf.stat().st_size / (1024**3)
-                            ot_parts: list[str] = []
+                            ot_rules: list[str] = []
                             if has_ple_embd:
-                                ot_parts.append('-ot "per_layer_token_embd=CPU"')
+                                ot_rules.append("per_layer_token_embd=CPU")
                             gpu_pool_gb = inter_gb * (0.62 if has_ple_embd else 1.0)
                             # For giant MoE BF16 intermediates (> VRAM), offload ONLY 3D MoE experts to CPU (`mmap`)
                             # while keeping 100% of Dense/Attention/Shared Experts/Router on GPU (`-ngl 99`)!
@@ -1247,14 +1267,15 @@ def run_compression_pipeline(
                                 and gpu_pool_gb > max(vram_gb - 5.0, 4.0)
                             )
                             if use_moe_cpu_ot:
-                                ot_parts.append(r'-ot "\.ffn_(gate|up|down|gate_up)_exps\.=CPU"')
+                                ot_rules.append(r"\.ffn_(gate|up|down|gate_up)_exps\.=CPU")
                                 ngl = 99
                             elif device == "cuda" and vram_gb > 5.0:
                                 safe_ratio = min(1.0, max(0.0, (vram_gb - 5.0) / max(gpu_pool_gb * 1.25, 1.0)))
                                 ngl = 99 if safe_ratio >= 0.98 else max(0, int(profile.num_layers * safe_ratio))
                             else:
                                 ngl = 0
-                            ot_arg = " ".join(ot_parts)
+                            # llama.cpp deprecates repeated `-ot` flags (keeping only the last one); join rules with commas!
+                            ot_arg = f'-ot "{",".join(ot_rules)}"' if ot_rules else ""
                             imat_chunks = 12 if inter_gb > 50.0 else 24
                             imat_chunks_cpu = 8 if inter_gb > 50.0 else 16
                             batch_arg = "-b 256 -ub 256" if inter_gb > 50.0 else ""
@@ -1268,12 +1289,21 @@ def run_compression_pipeline(
                             rc = _run_live_cmd(
                                 f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 {batch_arg} --chunks {imat_chunks} -ngl {ngl} {ot_arg}'.strip(),
                                 check=False,
+                                extra_env=({"CUDA_VISIBLE_DEVICES": ""} if ngl == 0 else None),
                             )
                             if rc != 0 and ngl > 0:
-                                print("[GGUF] GPU imatrix hit memory/op limit; retrying safely with -ngl 0 (CPU)...", flush=True)
+                                # Hide CUDA completely on CPU retry so backend bugs (e.g. `collect_imatrix: inconsistent size for CUDA0`)
+                                # cannot hijack `-ngl 0` CPU execution!
+                                cpu_threads = max(1, (os.cpu_count() or 4) - 1)
+                                print(
+                                    f"[GGUF] GPU imatrix hit memory/op limit; retrying cleanly on pure CPU "
+                                    f"(CUDA_VISIBLE_DEVICES='', -ngl 0, -t {cpu_threads}, chunks={imat_chunks_cpu})...",
+                                    flush=True,
+                                )
                                 rc = _run_live_cmd(
-                                    f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 {batch_arg} --chunks {imat_chunks_cpu} -ngl 0',
+                                    f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 {batch_arg} --chunks {imat_chunks_cpu} -t {cpu_threads} -ngl 0',
                                     check=False,
+                                    extra_env={"CUDA_VISIBLE_DEVICES": ""},
                                 )
                             if rc == 0 and tmp_imat.exists() and tmp_imat.stat().st_size > 0:
                                 os.replace(str(tmp_imat), str(imat_path))
@@ -1288,8 +1318,9 @@ def run_compression_pipeline(
                         if imat_ok and imat_path.exists():
                             imatrix_arg = f'--imatrix "{imat_path}"'
 
-                    # If imatrix was unavailable, re-solve knapsack using strictly imatrix-free ggml types so llama-quantize never rejects IQ1/IQ2!
-                    imatrix_required_quants = {"IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M", "IQ3_XXS", "IQ3_XS"}
+                    # If imatrix was unavailable, re-solve knapsack using strictly imatrix-free ggml types so
+                    # llama-quantize never rejects IQ1/IQ2 or emits severely degraded uncalibrated IQ3_S!
+                    imatrix_required_quants = {"IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M", "IQ3_XXS", "IQ3_XS", "IQ3_S"}
                     if knapsack_plan is not None and not imatrix_arg:
                         has_iq_dep = (knapsack_plan.dominant_base_quant in imatrix_required_quants) or any(
                             qt in imatrix_required_quants for qt in knapsack_plan.assignments.values()
@@ -1422,6 +1453,7 @@ def run_compression_pipeline(
                         str(out_gguf),
                         meta={
                             "agd_version": "2.2",
+                            "knapsack_version": "5.0.1",
                             "target_size_gb": qcfg.target_size_gb,
                             "size_bytes": out_gguf.stat().st_size,
                             "rotation_report": rotation_report,
@@ -1519,9 +1551,9 @@ def main(argv: Optional[list[str]] = None) -> None:
     if args.recipe:
         recipe = ForgeRecipe.from_yaml(args.recipe)
     elif args.input:
-        cleaned_in = args.input.strip().rstrip("/\\")
-        raw_slug = args.name or cleaned_in.split("/")[-1].split("\\")[-1].split(":")[0]
-        slug = raw_slug.replace(" ", "_").strip("_") or "ultron_model"
+        from ultronforge.core.storage import extract_model_slug
+
+        slug = args.name or extract_model_slug(args.input)
         recipe = ForgeRecipe(
             name=slug,
             source=ModelSourceSpec(input=args.input, trust_remote_code=args.trust_remote_code),

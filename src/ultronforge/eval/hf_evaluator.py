@@ -119,16 +119,35 @@ def measure_gguf_wikitext2_ppl(
         return None
 
     wiki_txt = ""
+    tok_use = hf_token or os.environ.get("HF_TOKEN")
+    last_exc: Optional[Exception] = None
     try:
         from datasets import load_dataset
 
-        ds = load_dataset("wikitext", "wikitext-2-raw-v1", split="test", token=hf_token or os.environ.get("HF_TOKEN"))
-        wiki_txt = "\n\n".join(str(x["text"]) for x in ds if str(x.get("text", "")).strip())[:160_000]
-    except Exception as exc:
-        print(f"[Eval:PPL] Could not load WikiText-2 dataset ({exc}); skipping PPL measurement.", flush=True)
-        return None
+        for ds_id in ("Salesforce/wikitext", "wikitext"):
+            try:
+                ds = load_dataset(ds_id, "wikitext-2-raw-v1", split="test", token=tok_use)
+                wiki_txt = "\n\n".join(str(x["text"]) for x in ds if str(x.get("text", "")).strip())[:160_000]
+                if len(wiki_txt) >= 2000:
+                    break
+            except Exception as exc_inner:
+                last_exc = exc_inner
+        if len(wiki_txt) < 2000:
+            # Direct parquet fallback immune to HF dataset-script/URI changes
+            from huggingface_hub import hf_hub_download
 
+            pq = hf_hub_download(
+                repo_id="Salesforce/wikitext",
+                filename="wikitext-2-raw-v1/test-00000-of-00001.parquet",
+                repo_type="dataset",
+                token=tok_use,
+            )
+            ds = load_dataset("parquet", data_files=pq, split="train")
+            wiki_txt = "\n\n".join(str(x["text"]) for x in ds if str(x.get("text", "")).strip())[:160_000]
+    except Exception as exc:
+        last_exc = exc
     if len(wiki_txt) < 2000:
+        print(f"[Eval:PPL] Could not load WikiText-2 dataset ({last_exc}); skipping PPL measurement.", flush=True)
         return None
 
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tf:
@@ -159,7 +178,10 @@ def measure_gguf_wikitext2_ppl(
                 cmd.extend(["-fa", "on"])
             if has_ple:
                 cmd.extend(["-ot", "per_layer_token_embd=CPU"])
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False)
+            run_env = os.environ.copy()
+            if ngl_val == 0:
+                run_env["CUDA_VISIBLE_DEVICES"] = ""
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False, env=run_env)
             return proc.returncode, (proc.stdout or "") + "\n" + (proc.stderr or "")
 
         def _parse_ppl(out_text: str) -> Optional[float]:
@@ -216,12 +238,30 @@ def evaluate_hf_repo(
     offline_fixtures: bool = False,
     base_scores: Optional[dict[str, float]] = None,
     local_artifact_override: Optional[str | Path] = None,
+    gguf_pattern: Optional[str] = None,
     seed: int = 42,
 ) -> dict[str, Any]:
     """Download, boot, benchmark across 9 frontier suites, and optionally auto-update the HF Repo README.md!"""
-    norm_id = normalize_hf_target(model_repo_or_path)
+    raw_target = str(model_repo_or_path).strip()
+    eff_pattern = (gguf_pattern or "").strip() or None
+    if eff_pattern is None:
+        # Auto-extract specific GGUF filename/prefix if user pasted a direct HF `/blob/<rev>/...gguf` URL!
+        m_blob = re.match(
+            r"^https?://(?:www\.)?huggingface\.co/[^/?#]+/[^/?#]+/(?:blob|resolve)/[^/?#]+/(.+\.gguf)$",
+            raw_target,
+            flags=re.IGNORECASE,
+        )
+        if m_blob:
+            blob_file = m_blob.group(1)
+            m_sp = re.search(r"-\d{5}-of-\d{5}\.gguf$", blob_file, flags=re.IGNORECASE)
+            eff_pattern = (blob_file[: m_sp.start()] + "-*.gguf") if m_sp else blob_file
+
+    norm_id = normalize_hf_target(raw_target)
     is_remote_hf = not Path(norm_id).exists() and "/" in norm_id
     slug = norm_id.replace("/", "__").replace("\\", "_").replace(":", "_")
+    if eff_pattern:
+        pat_tag = re.sub(r"[^A-Za-z0-9._-]+", "_", eff_pattern).strip("._-")[:48]
+        slug = f"{slug}__{pat_tag}" if pat_tag else slug
 
     if resume_dir is not None:
         out_dir = Path(resume_dir)
@@ -259,7 +299,12 @@ def evaluate_hf_repo(
             local_dir = Path(local_artifact_override)
             print(f"[Eval-HF] Reusing freshly compressed local artifact -> {local_dir} (0 GB re-download!)", flush=True)
         else:
-            local_dir = ensure_local_model_dir(norm_id, hf_token=hf_token)
+            allow_pats = None
+            if eff_pattern:
+                # Accept either a glob (`*UD-Q3_K_XL*.gguf`) or a concise token (`UD-Q3_K_XL`)
+                pat_glob = eff_pattern if ("*" in eff_pattern or eff_pattern.lower().endswith(".gguf")) else f"*{eff_pattern}*.gguf"
+                allow_pats = [pat_glob]
+            local_dir = ensure_local_model_dir(norm_id, hf_token=hf_token, allow_patterns=allow_pats)
         gguf_file = find_gguf_file(local_dir)
         is_gguf = gguf_file is not None
         artifact_size_gb = _compute_artifact_size_gb(local_dir, gguf_file)
