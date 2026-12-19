@@ -2,6 +2,15 @@
 
 All notable engineering changes to **UltronForge** are recorded here factually without unverified performance claims.
 
+## [5.1.1] - 2026-12-19 (Security Hardening)
+### Security & Fixed
+- **Eliminated `shell=True` in `runner.py` (`_run_live_cmd`):** Converted all `git`, `cmake`, `convert_hf_to_gguf.py`, `llama-imatrix`, and `llama-quantize` invocations (via new `KnapsackMixedPrecisionPlan.to_llama_quantize_argv()`) to explicit `list[str]` argv calls with `shell=False` and `stdin=subprocess.DEVNULL`.
+- **Enforced strict opt-in `trust_remote_code=False` & removed untrusted auto-`pip install` (`runner.py`):** `_run_convert_hf_to_gguf` no longer silently enables `trust_remote_code=True` when custom `auto_map` / `.py` files are detected, and no longer runs `pip install` on package names parsed from untrusted checkpoint stderr/stdout.
+- **Hardened coding evaluation (`anti_lobotomy.py`):** Replaced in-process `exec()` with AST dunder-attribute/dunder-name blocking plus isolated `python -I` subprocess execution with a 5-second wall-clock timeout.
+- **Added SSRF metadata guard (`web/app.py`):** Blocked cloud metadata hostnames and link-local IPs (`169.254.0.0/16`, `fe80::/10`) on `/api/chat/proxy` and `/api/chat/stream`.
+- **Cleaned `requirements.txt`:** Removed local editable filesystem path and replaced with portable dependency specs.
+- **Updated `SECURITY.md`:** Documented subprocess isolation, strict `trust_remote_code`, local-only Studio guidance, and code-execution benchmark sandbox recommendations.
+
 ## [5.1.0] - 2026-12-19 (Head-to-Head Comparator, Fast Pipeline Controls & Empirical Benchmark Data)
 ### Added
 - **Head-to-Head Benchmark Comparator (`ultronforge compare`, `eval/compare.py`):**

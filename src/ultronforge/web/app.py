@@ -565,14 +565,33 @@ class ChatProxyRequest(BaseModel):
     max_tokens: int = 512
 
 
+def _validate_proxy_base_url(raw_url: str) -> str:
+    """Validate chat proxy URL scheme and block cloud metadata / link-local SSRF targets."""
+    import ipaddress
+    from urllib.parse import urlparse
+
+    base = raw_url.strip().rstrip("/")
+    parsed = urlparse(base)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="base_url must be a valid http:// or https:// URL")
+    host_low = parsed.hostname.lower().strip(".")
+    if host_low in ("metadata.google.internal", "metadata.goog", "instance-data"):
+        raise HTTPException(status_code=403, detail="Requests to cloud metadata endpoints are blocked.")
+    try:
+        ip_obj = ipaddress.ip_address(host_low)
+        if ip_obj.is_link_local or ip_obj.is_multicast:
+            raise HTTPException(status_code=403, detail="Requests to link-local or metadata IPs are blocked.")
+    except ValueError:
+        pass
+    return base
+
+
 @app.post("/api/chat/proxy")
 def api_chat_proxy(req: ChatProxyRequest) -> dict[str, Any]:
-    """Forward Studio Chat Playground prompts to any OpenAI-compatible UltronForge / vLLM / llama-server endpoint."""
+    """Forward Studio Chat Playground prompts to any OpenAI-compatible inference endpoint."""
     import httpx
 
-    base = req.base_url.strip().rstrip("/")
-    if not (base.startswith("http://") or base.startswith("https://")):
-        raise HTTPException(status_code=400, detail="base_url must start with http:// or https://")
+    base = _validate_proxy_base_url(req.base_url)
     url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
     headers = {"Content-Type": "application/json"}
     if req.api_key.strip():
@@ -612,9 +631,7 @@ def api_chat_stream(req: ChatProxyRequest) -> Any:
     import httpx
     from fastapi.responses import StreamingResponse
 
-    base = req.base_url.strip().rstrip("/")
-    if not (base.startswith("http://") or base.startswith("https://")):
-        raise HTTPException(status_code=400, detail="base_url must start with http:// or https://")
+    base = _validate_proxy_base_url(req.base_url)
     url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
     if req.api_key.strip():

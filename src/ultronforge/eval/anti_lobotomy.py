@@ -363,11 +363,8 @@ def score_agentic_tool_coding_gate(
             tool_passed += 1
         tool_details.append({"id": item["id"], "passed": ok, "reason": reason})
 
-    safe_builtins = {
-        "len": len, "range": range, "sorted": sorted, "min": min, "max": max,
-        "list": list, "tuple": tuple, "dict": dict, "set": set, "str": str,
-        "int": int, "bool": bool, "enumerate": enumerate, "zip": zip, "all": all, "any": any,
-    }
+    from ultronforge.eval.frontier_suite import run_python_code_sandbox
+
     code_passed = 0
     code_details: list[dict[str, Any]] = []
     for item in CODING_EXEC_ITEMS:
@@ -376,26 +373,28 @@ def score_agentic_tool_coding_gate(
         reason = "syntax_error"
         try:
             tree = ast.parse(src_code)
-            # Disallow imports / dangerous calls inside sandboxed unit test evaluation
+            # Disallow imports, dunder/private attribute traversal, and dunder builtins (prevents sandbox escapes)
             for node in ast.walk(tree):
                 if isinstance(node, (ast.Import, ast.ImportFrom)):
                     raise ValueError("imports_not_allowed")
-            ns: dict[str, Any] = {"__builtins__": safe_builtins}
-            exec(compile(tree, "<anti_lobotomy_code>", "exec"), ns, ns)  # noqa: S102
-            fn = ns.get(item["fn_name"])
-            if callable(fn):
-                all_t = True
-                for args_in, expected_out in item["tests"]:
-                    got = fn(*args_in)
-                    if got != expected_out:
-                        all_t = False
-                        reason = f"assertion_failed:got={got!r}"
-                        break
-                if all_t:
-                    ok = True
-                    reason = "ok"
+                if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+                    raise ValueError("dunder_attribute_not_allowed")
+                if isinstance(node, ast.Name) and node.id.startswith("__"):
+                    raise ValueError("dunder_name_not_allowed")
+            harness = (
+                f"{src_code}\n\n"
+                f"_fn = globals().get({repr(item['fn_name'])})\n"
+                f"assert callable(_fn), 'missing_fn'\n"
+                f"for _args_in, _exp in {repr(item['tests'])}:\n"
+                f"    _got = _fn(*_args_in)\n"
+                f"    assert _got == _exp, f'assertion_failed:got={{_got!r}}'\n"
+            )
+            sub_ok, _, sub_err = run_python_code_sandbox(harness, timeout_sec=5.0)
+            if sub_ok:
+                ok = True
+                reason = "ok"
             else:
-                reason = f"missing_fn:{item['fn_name']}"
+                reason = (sub_err.strip().splitlines()[-1] if sub_err.strip() else "execution_failed")[:160]
         except Exception as exc:
             reason = f"error:{type(exc).__name__}:{exc}"
         if ok:

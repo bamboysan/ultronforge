@@ -1,4 +1,4 @@
-/* UltronForge Studio v5.1.0 — HYPERION-GGUF Application Controller */
+/* UltronForge Studio v5.1.1 — HYPERION-GGUF Application Controller */
 
 const FORMAT_CATALOG = {
   gguf: [

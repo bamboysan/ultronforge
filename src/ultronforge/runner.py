@@ -12,6 +12,7 @@ import gc
 import json
 import math
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -60,19 +61,21 @@ def _purge_file_and_blob(path: Path) -> None:
 
 
 def _run_live_cmd(
-    cmd: str,
+    cmd: list[str] | str,
     *,
     check: bool = True,
     extra_env: Optional[dict[str, str]] = None,
 ) -> int:
-    """Run a shell command while streaming stdout/stderr live line-by-line (visible in Jupyter/Colab)."""
+    """Run an external command without shell=True while streaming stdout/stderr live line-by-line."""
+    argv = list(cmd) if isinstance(cmd, (list, tuple)) else shlex.split(str(cmd))
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
     if extra_env:
         env.update(extra_env)
     proc = subprocess.Popen(
-        cmd,
-        shell=True,
+        argv,
+        shell=False,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -84,8 +87,20 @@ def _run_live_cmd(
         print(line, end="", flush=True)
     rc = proc.wait()
     if check and rc != 0:
-        raise subprocess.CalledProcessError(rc, cmd)
+        raise subprocess.CalledProcessError(rc, argv)
     return rc
+
+
+def _checkpoint_has_custom_code(src_dir: Path) -> bool:
+    for cfg_name in ("config.json", "tokenizer_config.json"):
+        cp = src_dir / cfg_name
+        if cp.exists():
+            try:
+                if '"auto_map"' in cp.read_text(encoding="utf-8", errors="ignore"):
+                    return True
+            except OSError:
+                pass
+    return any(src_dir.glob("*.py"))
 
 
 def _run_convert_hf_to_gguf(
@@ -96,25 +111,22 @@ def _run_convert_hf_to_gguf(
     *,
     trust_remote_code: bool = False,
 ) -> None:
-    """Run `llama.cpp/convert_hf_to_gguf.py` cleanly without interactive `trust_remote_code` EOF crashes."""
-    needs_remote_code = bool(trust_remote_code)
-    if not needs_remote_code:
-        for cfg_name in ("config.json", "tokenizer_config.json"):
-            cp = src_dir / cfg_name
-            if cp.exists():
-                try:
-                    if '"auto_map"' in cp.read_text(encoding="utf-8", errors="ignore"):
-                        needs_remote_code = True
-                        break
-                except OSError:
-                    pass
-    if not needs_remote_code and any(src_dir.glob("*.py")):
-        needs_remote_code = True
-
+    """Run `llama.cpp/convert_hf_to_gguf.py` cleanly while strictly respecting opt-in `trust_remote_code`."""
     conv_script = llama_dir / "convert_hf_to_gguf.py"
-    if not needs_remote_code:
-        _run_live_cmd(f'"{sys.executable}" "{conv_script}" "{src_dir}" --outfile "{outfile}" --outtype {outtype}')
-        return
+    if not trust_remote_code:
+        rc = _run_live_cmd(
+            [sys.executable, str(conv_script), str(src_dir), "--outfile", str(outfile), "--outtype", str(outtype)],
+            check=False,
+        )
+        if rc == 0:
+            return
+        if _checkpoint_has_custom_code(src_dir):
+            raise PermissionError(
+                f"Checkpoint '{src_dir.name}' contains custom Python/auto_map code that failed to convert with "
+                "trust_remote_code=False. Inspect the checkpoint code first and re-run with explicit "
+                "--trust-remote-code (TRUST_REMOTE_CODE=True) only if you trust the model author."
+            )
+        raise subprocess.CalledProcessError(rc, [sys.executable, str(conv_script)])
 
     def _build_shim(*, allow_fast_tok_fallback: bool, force_fast_tok: bool) -> str:
         norm_tok_code = (
@@ -199,18 +211,15 @@ def _run_convert_hf_to_gguf(
             "runpy.run_path(script, run_name='__main__')\n"
         )
 
-    import re as _re
-
     print(
-        "[GGUF] Custom checkpoint code detected -> enabling non-interactive trust_remote_code shim for convert_hf_to_gguf.py...",
+        "[GGUF] Opt-in trust_remote_code=True active -> enabling non-interactive shim for convert_hf_to_gguf.py...",
         flush=True,
     )
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
-    installed_pkgs: set[str] = set()
     force_fast_next = False
 
-    for attempt in range(3):
+    for attempt in range(2):
         use_fast_fb = attempt >= 1
         cmd_list = [
             sys.executable,
@@ -225,6 +234,8 @@ def _run_convert_hf_to_gguf(
         ]
         proc = subprocess.Popen(
             cmd_list,
+            shell=False,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -243,33 +254,18 @@ def _run_convert_hf_to_gguf(
             return
 
         joined = "".join(tail_buf)
-        missing_pkgs: list[str] = []
-        m_req = _re.search(r"packages that were not found in your environment:\s*([^\n.]+)", joined)
-        if m_req:
-            for tok in _re.split(r"[,\s]+", m_req.group(1).strip()):
-                pkg = tok.strip("`'\".,;")
-                if pkg and _re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", pkg) and pkg not in installed_pkgs:
-                    missing_pkgs.append(pkg)
-        if not missing_pkgs:
-            m_mod = _re.search(r"No module named ['\"]([A-Za-z0-9_.-]+)['\"]", joined)
-            if m_mod:
-                pkg = m_mod.group(1).split(".")[0]
-                if pkg and pkg not in installed_pkgs:
-                    missing_pkgs.append(pkg)
-
         is_tok_attr_err = (
             ("AttributeError" in joined or "has no attribute" in joined)
             and any(mk in joined for mk in ("get_vocab_base", "set_vocab", "Tokenizer", "tokenizer"))
         )
-        if attempt < 2 and (missing_pkgs or "ImportError" in joined or "ModuleNotFoundError" in joined or is_tok_attr_err):
-            if missing_pkgs:
-                print(f"[GGUF] Custom checkpoint requested missing package(s): {missing_pkgs} -> auto-installing...", flush=True)
-                for pkg in missing_pkgs:
-                    installed_pkgs.add(pkg)
-                subprocess.run([sys.executable, "-m", "pip", "install", "-q", *missing_pkgs], check=False)
+        if attempt < 1 and ("ImportError" in joined or "ModuleNotFoundError" in joined or is_tok_attr_err):
             if is_tok_attr_err:
                 force_fast_next = True
-            print("[GGUF] Retrying convert_hf_to_gguf.py (with tokenizer compatibility fallback)...", flush=True)
+            print(
+                "[GGUF] Retrying convert_hf_to_gguf.py with PreTrainedTokenizerFast fallback "
+                "(auto-installing arbitrary PyPI packages from checkpoint errors is disabled for security)...",
+                flush=True,
+            )
             if outfile.exists():
                 try:
                     outfile.unlink()
@@ -777,12 +773,24 @@ def run_compression_pipeline(
             if not qcfg.direct_gguf_streaming and not quant_bin.exists():
                 print("[GGUF] Cloning and building llama.cpp (quantize + imatrix + server + perplexity)...", flush=True)
                 if not llama_dir.exists():
-                    _run_live_cmd(f'git clone --depth 1 https://github.com/ggerganov/llama.cpp "{llama_dir}"')
+                    _run_live_cmd(["git", "clone", "--depth", "1", "https://github.com/ggerganov/llama.cpp", str(llama_dir)])
                 cuda_flag = "-DGGML_CUDA=ON" if device == "cuda" else "-DGGML_CUDA=OFF"
-                _run_live_cmd(f'cmake -S "{llama_dir}" -B "{llama_dir}/build" {cuda_flag} -DLLAMA_CURL=OFF')
+                _run_live_cmd(["cmake", "-S", str(llama_dir), "-B", str(llama_dir / "build"), cuda_flag, "-DLLAMA_CURL=OFF"])
                 _run_live_cmd(
-                    f'cmake --build "{llama_dir}/build" --config Release -j 4 '
-                    "--target llama-quantize llama-imatrix llama-server llama-perplexity"
+                    [
+                        "cmake",
+                        "--build",
+                        str(llama_dir / "build"),
+                        "--config",
+                        "Release",
+                        "-j",
+                        "4",
+                        "--target",
+                        "llama-quantize",
+                        "llama-imatrix",
+                        "llama-server",
+                        "llama-perplexity",
+                    ]
                 )
 
             out_gguf = staging_dir / f"{recipe.name}-{target_fmt}.gguf"
@@ -1235,7 +1243,7 @@ def run_compression_pipeline(
                         print(f"[GGUF Resume] Reusing ALREADY VERIFIED intermediate -> {inter_gguf.name} ({inter_gguf.stat().st_size/(1024**3):.2f} GB, 0 min convert!)", flush=True)
 
                     has_ple_embd = gguf_has_tensor_name(inter_gguf, "per_layer_token_embd")
-                    imatrix_arg = ""
+                    imatrix_argv: list[str] = []
                     imat_mode = str(getattr(qcfg, "imatrix_mode", "auto") or "auto").lower()
                     if not qcfg.use_imatrix:
                         imat_mode = "off"
@@ -1280,10 +1288,10 @@ def run_compression_pipeline(
                             else:
                                 ngl = 0
                             # llama.cpp deprecates repeated `-ot` flags (keeping only the last one); join rules with commas!
-                            ot_arg = f'-ot "{",".join(ot_rules)}"' if ot_rules else ""
+                            ot_argv = ["-ot", ",".join(ot_rules)] if ot_rules else []
                             imat_chunks = 12 if inter_gb > 50.0 else 24
                             imat_chunks_cpu = 8 if inter_gb > 50.0 else 16
-                            batch_arg = "-b 256 -ub 256" if inter_gb > 50.0 else ""
+                            batch_argv = ["-b", "256", "-ub", "256"] if inter_gb > 50.0 else []
                             if imat_mode == "gpu_only" and ngl == 0:
                                 print(
                                     "[GGUF] imatrix_mode='gpu_only' and GPU offload unavailable -> skipping CPU imatrix and using fast imatrix-free ladder.",
@@ -1292,7 +1300,7 @@ def run_compression_pipeline(
                                 rc = 1
                             else:
                                 run_chunks = imat_chunks_cpu if ngl == 0 else imat_chunks
-                                cpu_t_arg = f"-t {max(1, (os.cpu_count() or 4) - 1)}" if ngl == 0 else ""
+                                cpu_t_argv = ["-t", str(max(1, (os.cpu_count() or 4) - 1))] if ngl == 0 else []
                                 print(
                                     f"[GGUF] Computing Balanced Multi-Domain imatrix (mode={imat_mode}, inter={inter_gb:.1f} GB, chunks={run_chunks}, VRAM={vram_gb:.1f} GB -> -ngl {ngl}"
                                     + (" + MoE-Exps CPU offload" if use_moe_cpu_ot else "")
@@ -1301,7 +1309,18 @@ def run_compression_pipeline(
                                     flush=True,
                                 )
                                 rc = _run_live_cmd(
-                                    f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 {batch_arg} --chunks {run_chunks} {cpu_t_arg} -ngl {ngl} {ot_arg}'.strip(),
+                                    [
+                                        str(imat_bin),
+                                        "-m", str(inter_gguf),
+                                        "-f", str(calib_txt),
+                                        "-o", str(tmp_imat),
+                                        "-c", "512",
+                                        *batch_argv,
+                                        "--chunks", str(run_chunks),
+                                        *cpu_t_argv,
+                                        "-ngl", str(ngl),
+                                        *ot_argv,
+                                    ],
                                     check=False,
                                     extra_env=({"CUDA_VISIBLE_DEVICES": ""} if ngl == 0 else None),
                                 )
@@ -1315,7 +1334,17 @@ def run_compression_pipeline(
                                     flush=True,
                                 )
                                 rc = _run_live_cmd(
-                                    f'"{imat_bin}" -m "{inter_gguf}" -f "{calib_txt}" -o "{tmp_imat}" -c 512 {batch_arg} --chunks {imat_chunks_cpu} -t {cpu_threads} -ngl 0',
+                                    [
+                                        str(imat_bin),
+                                        "-m", str(inter_gguf),
+                                        "-f", str(calib_txt),
+                                        "-o", str(tmp_imat),
+                                        "-c", "512",
+                                        *batch_argv,
+                                        "--chunks", str(imat_chunks_cpu),
+                                        "-t", str(cpu_threads),
+                                        "-ngl", "0",
+                                    ],
                                     check=False,
                                     extra_env={"CUDA_VISIBLE_DEVICES": ""},
                                 )
@@ -1335,12 +1364,12 @@ def run_compression_pipeline(
                         else:
                             print(f"[GGUF Resume] Reusing verified imatrix.dat ({imat_path.stat().st_size} bytes)", flush=True)
                         if imat_ok and imat_path.exists():
-                            imatrix_arg = f'--imatrix "{imat_path}"'
+                            imatrix_argv = ["--imatrix", str(imat_path)]
 
                     # If imatrix was unavailable, re-solve knapsack using strictly imatrix-free ggml types so
                     # llama-quantize never rejects IQ1/IQ2 or emits severely degraded uncalibrated IQ3_S!
                     imatrix_required_quants = {"IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M", "IQ3_XXS", "IQ3_XS", "IQ3_S"}
-                    if knapsack_plan is not None and not imatrix_arg:
+                    if knapsack_plan is not None and not imatrix_argv:
                         has_iq_dep = (knapsack_plan.dominant_base_quant in imatrix_required_quants) or any(
                             qt in imatrix_required_quants for qt in knapsack_plan.assignments.values()
                         )
@@ -1372,41 +1401,44 @@ def run_compression_pipeline(
                     llama_quant_target = to_llama_quantize_preset(
                         knapsack_plan.dominant_base_quant if knapsack_plan is not None else target_fmt
                     )
-                    if (not imatrix_arg) and llama_quant_target in imatrix_required_quants:
+                    if (not imatrix_argv) and llama_quant_target in imatrix_required_quants:
                         llama_quant_target = "Q2_K" if ("2" in llama_quant_target or "1" in llama_quant_target) else "Q3_K_S"
 
-                    mix_flags = ""
+                    mix_argv: list[str] = []
                     if knapsack_plan is not None:
-                        mix_flags = " ".join(knapsack_plan.to_llama_quantize_flags())
+                        mix_argv = knapsack_plan.to_llama_quantize_argv()
                     elif recipe.compress.sensitivity_mixed_precision and target_fmt not in ("Q8_0", "Q6_K"):
-                        mix_flags = (
-                            f"--output-tensor-type {qcfg.gguf_protect_output_type} "
-                            f"--token-embedding-type {qcfg.gguf_protect_embed_type} "
-                            f'--tensor-type "attn_v\\.weight={qcfg.gguf_protect_output_type}"'
-                        )
+                        mix_argv = [
+                            "--output-tensor-type", str(qcfg.gguf_protect_output_type),
+                            "--token-embedding-type", str(qcfg.gguf_protect_embed_type),
+                            "--tensor-type", f"attn_v\\.weight={qcfg.gguf_protect_output_type}",
+                        ]
                     tmp_out = out_gguf.with_name(f".{out_gguf.name}.ultron.tmp")
                     if tmp_out.exists():
                         tmp_out.unlink()
                     print(f"[GGUF] Quantizing -> {out_gguf.name} (base={llama_quant_target}, live output)...", flush=True)
                     q_rc = _run_live_cmd(
-                        f'"{quant_bin}" {imatrix_arg} {mix_flags} "{inter_gguf}" "{tmp_out}" {llama_quant_target}',
+                        [str(quant_bin), *imatrix_argv, *mix_argv, str(inter_gguf), str(tmp_out), str(llama_quant_target)],
                         check=False,
                     )
-                    if q_rc != 0 and mix_flags:
+                    if q_rc != 0 and mix_argv:
                         print("[GGUF] Retrying llama-quantize with protected output/embed fallback flags (architecture tensor-type guard)...", flush=True)
                         if tmp_out.exists():
                             tmp_out.unlink()
-                        safe_flags = f"--output-tensor-type {qcfg.gguf_protect_output_type} --token-embedding-type {qcfg.gguf_protect_embed_type}"
+                        safe_argv = [
+                            "--output-tensor-type", str(qcfg.gguf_protect_output_type),
+                            "--token-embedding-type", str(qcfg.gguf_protect_embed_type),
+                        ]
                         if has_ple_embd:
-                            safe_flags += ' --tensor-type "^per_layer_token_embd\\.weight$=IQ4_NL"'
+                            safe_argv.extend(["--tensor-type", r"^per_layer_token_embd\.weight$=IQ4_NL"])
                         q_rc = _run_live_cmd(
-                            f'"{quant_bin}" {imatrix_arg} {safe_flags} "{inter_gguf}" "{tmp_out}" {llama_quant_target}',
+                            [str(quant_bin), *imatrix_argv, *safe_argv, str(inter_gguf), str(tmp_out), str(llama_quant_target)],
                             check=False,
                         )
                     if q_rc != 0:
                         if tmp_out.exists():
                             tmp_out.unlink()
-                        _run_live_cmd(f'"{quant_bin}" {imatrix_arg} "{inter_gguf}" "{tmp_out}" {llama_quant_target}')
+                        _run_live_cmd([str(quant_bin), *imatrix_argv, str(inter_gguf), str(tmp_out), str(llama_quant_target)])
                     if not verify_gguf_file(tmp_out, min_bytes=1024):
                         raise IOError(f"Quantized GGUF failed verification: {tmp_out}")
                     os.replace(str(tmp_out), str(out_gguf))

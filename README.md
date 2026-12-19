@@ -5,7 +5,7 @@
 **Automated GGUF / FP8 quantization pipeline, 9-suite benchmark runner, head-to-head comparator, and Hugging Face Hub publisher.**
 
 <p>
-  <a href="https://github.com/bamboysan/ultronforge/releases/tag/v5.1.0"><img src="https://img.shields.io/badge/Release-v5.1.0-111827?style=for-the-badge&logo=github&logoColor=white" alt="Release v5.1.0" /></a>
+  <a href="https://github.com/bamboysan/ultronforge/releases/tag/v5.1.1"><img src="https://img.shields.io/badge/Release-v5.1.1-111827?style=for-the-badge&logo=github&logoColor=white" alt="Release v5.1.1" /></a>
   <a href="https://github.com/bamboysan/ultronforge/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/bamboysan/ultronforge/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-16A34A?style=for-the-badge" alt="MIT License" /></a>
 </p>

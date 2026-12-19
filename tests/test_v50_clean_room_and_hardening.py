@@ -446,3 +446,55 @@ def test_v510_compare_cli_and_fast_pipeline_config(tmp_path: Path) -> None:
     parsed = json.loads(res.stdout)
     assert parsed["summary"]["weighted_accuracy"]["candidate_correct"] == 163
     assert out_md.exists() and "Head-to-Head Benchmark Comparison" in out_md.read_text(encoding="utf-8")
+
+
+def test_v511_security_hardening_guards(tmp_path: Path) -> None:
+    """Verify zero shell=True in src/, strict trust_remote_code opt-in, dunder sandbox guard, SSRF block, and clean requirements.txt."""
+    import pytest
+    from fastapi.testclient import TestClient
+
+    from ultronforge.eval.anti_lobotomy import score_agentic_tool_coding_gate
+    from ultronforge.runner import _run_convert_hf_to_gguf
+    from ultronforge.web.app import app as studio_app
+
+    root = Path(__file__).resolve().parents[1]
+
+    # 1. Zero `shell=True` keyword calls anywhere in src/ultronforge/ (AST-verified)
+    import ast
+
+    for py_file in (root / "src" / "ultronforge").rglob("*.py"):
+        tree = ast.parse(py_file.read_text(encoding="utf-8", errors="ignore"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                        raise AssertionError(f"Unsafe shell=True call found in {py_file}:{node.lineno}")
+
+    # 2. Portable requirements.txt (no local machine path leaks)
+    req_txt = (root / "requirements.txt").read_text(encoding="utf-8").lower()
+    assert "c:\\users" not in req_txt and "/users/" not in req_txt
+
+    # 3. Strict trust_remote_code=False enforcement on custom auto_map checkpoints
+    src_dir = tmp_path / "untrusted_ckpt"
+    src_dir.mkdir()
+    (src_dir / "config.json").write_text('{"auto_map": {"AutoTokenizer": "evil.Tok"}}', encoding="utf-8")
+    llama_dir = tmp_path / "llama"
+    llama_dir.mkdir()
+    (llama_dir / "convert_hf_to_gguf.py").write_text("import sys; sys.exit(1)\n", encoding="utf-8")
+    with pytest.raises(PermissionError, match="trust_remote_code=False"):
+        _run_convert_hf_to_gguf(llama_dir, src_dir, tmp_path / "out.gguf", "bf16", trust_remote_code=False)
+
+    # 4. Anti-lobotomy coding gate blocks dunder attribute sandbox escape payloads
+    escape_payload = "```python\ndef is_palindrome(s):\n    return ().__class__.__base__.__subclasses__()\n```"
+    gate = score_agentic_tool_coding_gate({}, {"code_01": escape_payload})
+    assert gate["coding_pass_pct"] == 0.0
+    assert any("dunder_attribute_not_allowed" in c["reason"] for c in gate["coding"])
+
+    # 5. Studio chat proxy blocks cloud metadata / link-local SSRF targets
+    client = TestClient(studio_app)
+    for bad_url in ("http://169.254.169.254/latest/meta-data", "http://metadata.google.internal/computeMetadata/v1"):
+        r = client.post(
+            "/api/chat/proxy",
+            json={"base_url": bad_url, "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert r.status_code == 403, f"Expected 403 SSRF block for {bad_url}, got {r.status_code}"

@@ -338,22 +338,18 @@ class KnapsackMixedPrecisionPlan:
     def predicted_gb(self) -> float:
         return round(self.predicted_bytes / (1024**3), 3)
 
-    def to_llama_quantize_flags(self, *, max_overrides: int = 48) -> list[str]:
-        """Generate exact `llama-quantize` `--output-tensor-type`, `--token-embedding-type` & `--tensor-type` flags."""
-        flags: list[str] = []
+    def to_llama_quantize_argv(self, *, max_overrides: int = 48) -> list[str]:
+        """Generate unquoted `llama-quantize` CLI argv tokens safe for `subprocess.Popen(..., shell=False)`."""
+        argv: list[str] = []
         base_q = to_llama_tensor_type_enum(self.dominant_base_quant)
 
         out_q = self.gguf_assignments.get("output.weight")
         if out_q and out_q != "F16":
-            flags.append(f"--output-tensor-type {to_llama_tensor_type_enum(out_q)}")
+            argv.extend(["--output-tensor-type", to_llama_tensor_type_enum(out_q)])
         emb_q = self.gguf_assignments.get("token_embd.weight")
         if emb_q and emb_q != "F16":
-            flags.append(f"--token-embedding-type {to_llama_tensor_type_enum(emb_q)}")
+            argv.extend(["--token-embedding-type", to_llama_tensor_type_enum(emb_q)])
 
-        # Emit per-tensor overrides ONLY for canonical GGUF tensor names (`blk.*` or `per_layer_token_embd.weight`).
-        # IMPORTANT: `llama-quantize` treats `per_layer_token_embd.weight` as TENSOR_CATEGORY_TOKEN_EMBD,
-        # so it MUST ALWAYS receive an explicit `--tensor-type` override whenever `--token-embedding-type` is set
-        # (even if `q_enum == base_q`) so `--token-embedding-type` never overrides its block-size-legal quant!
         overrides: list[tuple[str, str]] = []
         for gname, qtype in sorted(self.gguf_assignments.items()):
             q_enum = to_llama_tensor_type_enum(qtype)
@@ -364,13 +360,10 @@ class KnapsackMixedPrecisionPlan:
             if (not is_ple) and q_enum == base_q:
                 continue
             if not (gname.startswith("blk.") or is_ple or is_output_hc):
-                # Skip unmapped raw HF names (e.g. architecture-specific sidecars) so llama-quantize regexes stay clean
                 continue
             overrides.append((gname, q_enum))
 
         def _suffix_regex(suf: str) -> str:
-            # Architectures storing fused `experts.gate_up_proj` in HF are split by llama.cpp into
-            # `ffn_gate_exps.weight` + `ffn_up_exps.weight` (e.g. Qwen3-MoE, Qwen4, Llama-4) or kept fused.
             if suf == "ffn_gate_up_exps.weight":
                 return r"ffn_(gate|up|gate_up)_exps\.weight"
             return re.escape(suf)
@@ -379,21 +372,35 @@ class KnapsackMixedPrecisionPlan:
             for gname, qtype in overrides:
                 m_single = re.match(r"^blk\.(\d+)\.(.+)$", gname)
                 if m_single:
-                    flags.append(f'--tensor-type "^blk\\.{m_single.group(1)}\\.{_suffix_regex(m_single.group(2))}$={qtype}"')
+                    argv.extend(["--tensor-type", f"^blk\\.{m_single.group(1)}\\.{_suffix_regex(m_single.group(2))}$={qtype}"])
                 else:
-                    flags.append(f'--tensor-type "^{re.escape(gname)}$={qtype}"')
+                    argv.extend(["--tensor-type", f"^{re.escape(gname)}$={qtype}"])
         else:
-            # Group by (suffix, qtype) regex to stay compact on 2,000+ tensor MoE models
             grouped: dict[tuple[str, str], list[int]] = {}
             for gname, qtype in overrides:
                 m = re.match(r"^blk\.(\d+)\.(.+)$", gname)
                 if m:
                     grouped.setdefault((m.group(2), qtype), []).append(int(m.group(1)))
                 else:
-                    flags.append(f'--tensor-type "^{re.escape(gname)}$={qtype}"')
+                    argv.extend(["--tensor-type", f"^{re.escape(gname)}$={qtype}"])
             for (suf, qtype), l_ids in sorted(grouped.items()):
                 l_expr = "|".join(str(x) for x in sorted(set(l_ids)))
-                flags.append(f'--tensor-type "^blk\\.({l_expr})\\.{_suffix_regex(suf)}$={qtype}"')
+                argv.extend(["--tensor-type", f"^blk\\.({l_expr})\\.{_suffix_regex(suf)}$={qtype}"])
+        return argv
+
+    def to_llama_quantize_flags(self, *, max_overrides: int = 48) -> list[str]:
+        """Generate display/JSON `llama-quantize` flag strings."""
+        argv = self.to_llama_quantize_argv(max_overrides=max_overrides)
+        flags: list[str] = []
+        i = 0
+        while i < len(argv):
+            flag = argv[i]
+            val = argv[i + 1] if i + 1 < len(argv) else ""
+            if flag == "--tensor-type":
+                flags.append(f'{flag} "{val}"')
+            else:
+                flags.append(f"{flag} {val}")
+            i += 2
         return flags
 
     def to_dict(self) -> dict[str, Any]:
