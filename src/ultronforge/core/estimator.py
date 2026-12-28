@@ -252,14 +252,28 @@ def estimate_recipe_resources(recipe: ForgeRecipe) -> ResourceEstimate:
             artifact_sizes[key] = (out_b * bpp) / 8.0 + 0.15
         for gg in qcfg.gguf_quants:
             key = gg.upper()
-            if key == "ULTRON_GGUF_DYNAMIC" and qcfg.target_size_gb is not None:
-                artifact_sizes[key] = float(qcfg.target_size_gb)
+            from ultronforge.compress.gguf_knapsack import resolve_tier_target_gb
+
+            tier_target_gb, tier_target_bpw = resolve_tier_target_gb(
+                recipe.compress.tier,
+                out_b,
+                explicit_target_gb=qcfg.target_size_gb,
+                explicit_target_bpw=qcfg.target_bpw,
+            )
+            if key == "ULTRON_GGUF_DYNAMIC" and tier_target_gb is not None:
+                artifact_sizes[key] = float(tier_target_gb)
+                tier_tag = f" (tier={recipe.compress.tier})" if qcfg.target_size_gb is None else ""
                 notes.append(
-                    f"ULTRON-GGUF v2 Dynamic Knapsack targeting {qcfg.target_size_gb:.2f} GB "
+                    f"ULTRON-GGUF v2 Dynamic Knapsack targeting {tier_target_gb:.2f} GB{tier_tag} "
                     "(Offline-Fusable Orthogonal Rotation + KL-Knapsack + Native Ollama GGUF)."
                 )
             else:
-                bpp = float(qcfg.target_bpw) if (key == "ULTRON_GGUF_DYNAMIC" and qcfg.target_bpw is not None) else QUANT_BITS_PER_PARAM.get(key, 4.85)
+                if key == "ULTRON_GGUF_DYNAMIC" and qcfg.target_bpw is not None:
+                    bpp = float(qcfg.target_bpw)
+                elif key == "ULTRON_GGUF_DYNAMIC" and recipe.compress.tier == "ultra_fidelity" and tier_target_bpw is not None:
+                    bpp = float(tier_target_bpw)
+                else:
+                    bpp = QUANT_BITS_PER_PARAM.get(key, 4.85)
                 # Mixed-precision protection adds ~4-6% overhead on embed/lm_head/sensitive tensors
                 mix_overhead = 1.05 if (recipe.compress.sensitivity_mixed_precision and bpp < 6.0 and key != "ULTRON_GGUF_DYNAMIC") else 1.0
                 artifact_sizes[key] = (out_b * bpp * mix_overhead) / 8.0 + 0.12

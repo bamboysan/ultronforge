@@ -47,12 +47,19 @@ class ChatCompletionRequest(BaseModel):
     messages: list[ChatMessage]
     temperature: float = Field(0.7, ge=0.0, le=2.0)
     top_p: float = Field(0.95, ge=0.0, le=1.0)
-    max_tokens: int = Field(1024, ge=1, le=32768)
+    top_k: Optional[int] = Field(None, ge=0)
+    min_p: Optional[float] = Field(None, ge=0.0, le=1.0)
+    repeat_penalty: Optional[float] = Field(None, ge=0.0, le=5.0)
+    presence_penalty: Optional[float] = Field(None, ge=-2.0, le=2.0)
+    max_tokens: Optional[int] = Field(None, ge=1, le=262144)
     stream: bool = False
     stop: Optional[str | list[str]] = None
     stream_options: Optional[dict[str, Any]] = None
     tools: Optional[list[dict[str, Any]]] = None
     tool_choice: Optional[Any] = None
+    reasoning_effort: Optional[str] = None
+    think: Optional[bool] = None
+    chat_template_kwargs: Optional[dict[str, Any]] = None
 
 
 class CompletionRequest(BaseModel):
@@ -60,7 +67,7 @@ class CompletionRequest(BaseModel):
     prompt: str
     temperature: float = Field(0.7, ge=0.0, le=2.0)
     top_p: float = Field(0.95, ge=0.0, le=1.0)
-    max_tokens: int = Field(512, ge=1, le=32768)
+    max_tokens: Optional[int] = Field(None, ge=1, le=262144)
     stream: bool = False
 
 
@@ -96,19 +103,65 @@ def _flatten_content(content: Any) -> str:
 # Backend Adapter (Transformers / Safetensors / Mockable for tests)
 # ---------------------------------------------------------------------------
 
+def _extract_reasoning_and_content(text: str) -> tuple[str, Optional[str]]:
+    """Split `<think>...</think>` or `<thought>...</thought>` into `(content, reasoning_content)`."""
+    if not text:
+        return "", None
+    low = text.lower()
+    if "<think>" not in low and "</think>" not in low and "<thought>" not in low and "</thought>" not in low:
+        return text, None
+    reasoning_parts: list[str] = []
+    for tag in ("think", "thought"):
+        for m in re.finditer(rf"<{tag}>(.*?)</{tag}>", text, flags=re.DOTALL | re.IGNORECASE):
+            reasoning_parts.append(m.group(1).strip())
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    cleaned = re.sub(r"<thought>.*?</thought>", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    for tag in ("think", "thought"):
+        close_tok = f"</{tag}>"
+        if close_tok in cleaned.lower():
+            parts = re.split(close_tok, cleaned, flags=re.IGNORECASE)
+            reasoning_parts.extend(p.strip() for p in parts[:-1] if p.strip())
+            cleaned = parts[-1]
+    for tag in ("think", "thought"):
+        open_tok = f"<{tag}>"
+        if open_tok in cleaned.lower():
+            parts = re.split(open_tok, cleaned, maxsplit=1, flags=re.IGNORECASE)
+            cleaned = parts[0]
+            if parts[1].strip():
+                reasoning_parts.append(parts[1].strip())
+    reasoning = "\n".join(p for p in reasoning_parts if p) or None
+    return cleaned.strip(), reasoning
+
+
 class InferenceBackend:
     """Thread-safe text generation adapter backing OpenAI and Ollama endpoints."""
 
     def __init__(
         self,
         model_id: str,
-        generate_fn: Callable[[list[dict[str, str]], float, float, int], tuple[str, int, int]],
-        stream_fn: Optional[Callable[[list[dict[str, str]], float, float, int], Iterator[str]]] = None,
+        generate_fn: Callable[..., tuple[str, int, int]],
+        stream_fn: Optional[Callable[..., Iterator[str]]] = None,
     ) -> None:
+        import inspect
+
         self.model_id = model_id
         self._generate_fn = generate_fn
         self._stream_fn = stream_fn
         self._lock = threading.Lock()
+        try:
+            sig_g = inspect.signature(generate_fn)
+            self._gen_accepts_kwargs = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_g.parameters.values()
+            )
+        except Exception:
+            self._gen_accepts_kwargs = False
+        try:
+            sig_s = inspect.signature(stream_fn) if stream_fn is not None else None
+            self._stream_accepts_kwargs = bool(
+                sig_s and any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_s.parameters.values())
+            )
+        except Exception:
+            self._stream_accepts_kwargs = False
 
     def generate(
         self,
@@ -116,10 +169,14 @@ class InferenceBackend:
         *,
         temperature: float = 0.7,
         top_p: float = 0.95,
-        max_tokens: int = 512,
+        max_tokens: Optional[int] = None,
+        extra_params: Optional[dict[str, Any]] = None,
     ) -> tuple[str, int, int]:
         with self._lock:
-            return self._generate_fn(messages, temperature, top_p, max_tokens)
+            if self._gen_accepts_kwargs:
+                return self._generate_fn(messages, temperature, top_p, max_tokens, **(extra_params or {}))
+            eff_max = int(max_tokens) if max_tokens is not None else 4096
+            return self._generate_fn(messages, temperature, top_p, eff_max)
 
     def stream_tokens(
         self,
@@ -127,13 +184,24 @@ class InferenceBackend:
         *,
         temperature: float = 0.7,
         top_p: float = 0.95,
-        max_tokens: int = 512,
+        max_tokens: Optional[int] = None,
+        extra_params: Optional[dict[str, Any]] = None,
     ) -> Iterator[str]:
         if self._stream_fn is not None:
             with self._lock:
-                yield from self._stream_fn(messages, temperature, top_p, max_tokens)
+                if self._stream_accepts_kwargs:
+                    yield from self._stream_fn(messages, temperature, top_p, max_tokens, **(extra_params or {}))
+                else:
+                    eff_max = int(max_tokens) if max_tokens is not None else 4096
+                    yield from self._stream_fn(messages, temperature, top_p, eff_max)
         else:
-            text, _, _ = self.generate(messages, temperature=temperature, top_p=top_p, max_tokens=max_tokens)
+            text, _, _ = self.generate(
+                messages,
+                temperature=temperature,
+                top_p=top_p,
+                max_tokens=max_tokens,
+                extra_params=extra_params,
+            )
             for tok in re.findall(r"\S+\s*|\n", text) or [text]:
                 yield tok
 
@@ -303,13 +371,31 @@ def build_torch_backend(
     eos = gen_eos if gen_eos is not None else tokenizer.eos_token_id
     pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else (eos[0] if isinstance(eos, list) else eos)
 
-    def _prepare_inputs(messages: list[dict[str, str]]) -> tuple[dict[str, Any], int]:
+    max_pos_ctx = int(getattr(cfg, "max_position_embeddings", None) or getattr(getattr(cfg, "text_config", None), "max_position_embeddings", None) or 32768)
+
+    def _prepare_inputs(messages: list[dict[str, str]], extra_kwargs: Optional[dict[str, Any]] = None) -> tuple[dict[str, Any], int]:
         prompt_text = None
+        ex = extra_kwargs or {}
+        tmpl_kwargs = dict(ex.get("chat_template_kwargs") or {})
+        if ex.get("think") is not None and "enable_thinking" not in tmpl_kwargs:
+            tmpl_kwargs["enable_thinking"] = bool(ex["think"])
         if hasattr(tokenizer, "apply_chat_template"):
             try:
-                cand = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+                cand = tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                    **tmpl_kwargs,
+                )
                 if isinstance(cand, str) and cand.strip():
                     prompt_text = cand
+            except TypeError:
+                try:
+                    cand = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+                    if isinstance(cand, str) and cand.strip():
+                        prompt_text = cand
+                except Exception:
+                    pass
             except Exception:
                 pass
         if not prompt_text:
@@ -330,11 +416,17 @@ def build_torch_backend(
         prompt_len = int(inp["input_ids"].shape[1])
         return {k: v.to(dev) for k, v in inp.items()}, prompt_len
 
-    def _gen_fn(messages: list[dict[str, str]], temperature: float, top_p: float, max_tokens: int) -> tuple[str, int, int]:
-        inp, p_len = _prepare_inputs(messages)
+    def _build_gen_kwargs(
+        p_len: int,
+        temperature: float,
+        top_p: float,
+        max_tokens: Optional[int],
+        extra_kwargs: dict[str, Any],
+    ) -> dict[str, Any]:
+        eff_max_new = int(max_tokens) if max_tokens is not None else max(512, min(max_pos_ctx - p_len - 32, 32768))
         do_sample = temperature > 1e-4
         gen_kwargs: dict[str, Any] = {
-            "max_new_tokens": max_tokens,
+            "max_new_tokens": eff_max_new,
             "do_sample": do_sample,
             "eos_token_id": eos,
             "pad_token_id": pad_id,
@@ -342,27 +434,43 @@ def build_torch_backend(
         if do_sample:
             gen_kwargs["temperature"] = temperature
             gen_kwargs["top_p"] = top_p
+            if extra_kwargs.get("top_k") is not None:
+                gen_kwargs["top_k"] = int(extra_kwargs["top_k"])
+            if extra_kwargs.get("min_p") is not None and float(extra_kwargs["min_p"]) > 0.0:
+                gen_kwargs["min_p"] = float(extra_kwargs["min_p"])
+        if extra_kwargs.get("repeat_penalty") is not None and float(extra_kwargs["repeat_penalty"]) != 1.0:
+            gen_kwargs["repetition_penalty"] = float(extra_kwargs["repeat_penalty"])
+        return gen_kwargs
+
+    def _gen_fn(
+        messages: list[dict[str, str]],
+        temperature: float,
+        top_p: float,
+        max_tokens: Optional[int],
+        **extra_kwargs: Any,
+    ) -> tuple[str, int, int]:
+        inp, p_len = _prepare_inputs(messages, extra_kwargs)
+        gen_kwargs = _build_gen_kwargs(p_len, temperature, top_p, max_tokens, extra_kwargs)
         with torch.no_grad():
             out_ids = model.generate(**inp, **gen_kwargs)
         gen_tokens = out_ids[0][p_len:]
         text = tokenizer.decode(gen_tokens, skip_special_tokens=True)
         return text, p_len, int(gen_tokens.numel())
 
-    def _stream_fn(messages: list[dict[str, str]], temperature: float, top_p: float, max_tokens: int) -> Iterator[str]:
-        inp, _ = _prepare_inputs(messages)
+    def _stream_fn(
+        messages: list[dict[str, str]],
+        temperature: float,
+        top_p: float,
+        max_tokens: Optional[int],
+        **extra_kwargs: Any,
+    ) -> Iterator[str]:
+        inp, p_len = _prepare_inputs(messages, extra_kwargs)
         streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
-        do_sample = temperature > 1e-4
-        gen_kwargs: dict[str, Any] = {
+        gen_kwargs = {
             **inp,
-            "max_new_tokens": max_tokens,
-            "do_sample": do_sample,
-            "eos_token_id": eos,
-            "pad_token_id": pad_id,
+            **_build_gen_kwargs(p_len, temperature, top_p, max_tokens, extra_kwargs),
             "streamer": streamer,
         }
-        if do_sample:
-            gen_kwargs["temperature"] = temperature
-            gen_kwargs["top_p"] = top_p
         th = threading.Thread(target=lambda: _run_no_grad(model.generate, gen_kwargs), daemon=True)
         th.start()
         for piece in streamer:
@@ -427,10 +535,18 @@ def create_openai_app(backend: InferenceBackend, *, api_key: Optional[str] = Non
         stop_seqs = [req.stop] if isinstance(req.stop, str) else (list(req.stop) if req.stop else [])
         stop_seqs = [s for s in stop_seqs if s]
         include_usage = bool(isinstance(req.stream_options, dict) and req.stream_options.get("include_usage"))
+        extra_params = {
+            "top_k": req.top_k,
+            "min_p": req.min_p,
+            "repeat_penalty": req.repeat_penalty,
+            "presence_penalty": req.presence_penalty,
+            "reasoning_effort": req.reasoning_effort,
+            "think": req.think,
+            "chat_template_kwargs": req.chat_template_kwargs,
+        }
 
         if req.stream:
             def _sse() -> Iterator[str]:
-                # Emit role chunk immediately so reverse proxies / Cloudflare tunnels never hit idle read timeout during prefill
                 open_chunk = {
                     "id": cid,
                     "object": "chat.completion.chunk",
@@ -441,7 +557,14 @@ def create_openai_app(backend: InferenceBackend, *, api_key: Optional[str] = Non
                 yield f"data: {json.dumps(open_chunk)}\n\n"
                 accum = ""
                 c_toks_est = 0
-                for tok in backend.stream_tokens(msgs, temperature=req.temperature, top_p=req.top_p, max_tokens=req.max_tokens):
+                in_think = False
+                for tok in backend.stream_tokens(
+                    msgs,
+                    temperature=req.temperature,
+                    top_p=req.top_p,
+                    max_tokens=req.max_tokens,
+                    extra_params=extra_params,
+                ):
                     emit_tok = tok
                     hit_stop = False
                     if stop_seqs:
@@ -455,14 +578,39 @@ def create_openai_app(backend: InferenceBackend, *, api_key: Optional[str] = Non
                     accum += emit_tok
                     if emit_tok:
                         c_toks_est += 1
-                        chunk = {
-                            "id": cid,
-                            "object": "chat.completion.chunk",
-                            "created": created,
-                            "model": model_name,
-                            "choices": [{"index": 0, "delta": {"content": emit_tok}, "finish_reason": None}],
-                        }
-                        yield f"data: {json.dumps(chunk)}\n\n"
+                        low_t = emit_tok.lower()
+                        delta_obj: dict[str, str] = {}
+                        if "<think>" in low_t and "</think>" in low_t:
+                            c_part, r_part = _extract_reasoning_and_content(emit_tok)
+                            if r_part:
+                                delta_obj["reasoning_content"] = r_part
+                            if c_part:
+                                delta_obj["content"] = c_part
+                        elif "<think>" in low_t:
+                            in_think = True
+                            after = re.split(r"<think>", emit_tok, maxsplit=1, flags=re.IGNORECASE)[-1]
+                            if after:
+                                delta_obj["reasoning_content"] = after
+                        elif "</think>" in low_t:
+                            in_think = False
+                            before, after = re.split(r"</think>", emit_tok, maxsplit=1, flags=re.IGNORECASE)
+                            if before:
+                                delta_obj["reasoning_content"] = before
+                            if after:
+                                delta_obj["content"] = after
+                        elif in_think:
+                            delta_obj["reasoning_content"] = emit_tok
+                        else:
+                            delta_obj["content"] = emit_tok
+                        if delta_obj:
+                            chunk = {
+                                "id": cid,
+                                "object": "chat.completion.chunk",
+                                "created": created,
+                                "model": model_name,
+                                "choices": [{"index": 0, "delta": delta_obj, "finish_reason": None}],
+                            }
+                            yield f"data: {json.dumps(chunk)}\n\n"
                     if hit_stop:
                         break
                 end_chunk = {
@@ -492,18 +640,28 @@ def create_openai_app(backend: InferenceBackend, *, api_key: Optional[str] = Non
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
 
-        text, p_toks, c_toks = backend.generate(msgs, temperature=req.temperature, top_p=req.top_p, max_tokens=req.max_tokens)
+        text, p_toks, c_toks = backend.generate(
+            msgs,
+            temperature=req.temperature,
+            top_p=req.top_p,
+            max_tokens=req.max_tokens,
+            extra_params=extra_params,
+        )
         if stop_seqs:
             for st in stop_seqs:
                 pos = text.find(st)
                 if pos != -1:
                     text = text[:pos]
+        clean_content, reasoning_content = _extract_reasoning_and_content(text)
+        msg_payload: dict[str, Any] = {"role": "assistant", "content": clean_content}
+        if reasoning_content:
+            msg_payload["reasoning_content"] = reasoning_content
         return {
             "id": cid,
             "object": "chat.completion",
             "created": created,
             "model": model_name,
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+            "choices": [{"index": 0, "message": msg_payload, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": p_toks, "completion_tokens": c_toks, "total_tokens": p_toks + c_toks},
         }
 
@@ -893,6 +1051,7 @@ class ManagedLlamaServer:
         n_gpu_layers: int = 99,
         parallel: int = 4,
         flash_attn: bool = True,
+        kv_cache_type: Optional[str] = "q8_0",
         jinja: bool = True,
         metrics: bool = True,
         api_key: Optional[str] = None,
@@ -907,7 +1066,7 @@ class ManagedLlamaServer:
         self.n_gpu_layers = int(n_gpu_layers)
         self.parallel = max(1, int(parallel))
         self.flash_attn = flash_attn
-        self.kv_cache_type = "q8_0" if flash_attn else None
+        self.kv_cache_type = kv_cache_type if flash_attn else None
         self.jinja = jinja
         self.metrics = metrics
         self.api_key = api_key

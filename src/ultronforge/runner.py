@@ -287,6 +287,53 @@ def _download_with_retry(fn: Any, *args: Any, max_retries: int = 5, **kwargs: An
             time.sleep(wait_s)
 
 
+def _make_stage_report(
+    *,
+    enabled: bool,
+    applied: bool,
+    reason: str,
+    error: Optional[str] = None,
+    patched_tensors: int = 0,
+    extra: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Build a structured, non-silent Fase 2 (BRECQ) or Fase 4 (JSD) telemetry dict."""
+    report: dict[str, Any] = {
+        "enabled": bool(enabled),
+        "applied": bool(applied),
+        "reason": str(reason),
+        "error": str(error) if error is not None else None,
+        "patched_tensors": int(patched_tensors),
+    }
+    if isinstance(extra, dict):
+        for k, v in extra.items():
+            if k not in report:
+                report[k] = v
+    return report
+
+
+def _normalize_stage_report(
+    raw: Any,
+    *,
+    enabled: bool,
+    default_reason: str,
+) -> dict[str, Any]:
+    """Ensure persisted Fase 2 / Fase 4 stage telemetry always contains structured status fields."""
+    if not isinstance(raw, dict) or not raw:
+        return _make_stage_report(enabled=enabled, applied=False, reason=default_reason)
+    patched = int(raw.get("patched_tensors", 0) or 0)
+    applied = bool(raw["applied"]) if "applied" in raw else (patched > 0)
+    err = raw.get("error")
+    reason = str(raw.get("reason") or ("patched" if applied else default_reason))
+    return _make_stage_report(
+        enabled=bool(raw.get("enabled", enabled)),
+        applied=applied,
+        reason=reason,
+        error=str(err) if err is not None else None,
+        patched_tensors=patched,
+        extra=raw,
+    )
+
+
 def _dequant_fp8_torch(w: Any, scale_inv: Any) -> Any:
     wf = w.float()
     sf = scale_inv.float()
@@ -414,9 +461,24 @@ def run_compression_pipeline(
         except Exception:
             free_ext_init = 0.0
 
+    from ultronforge.compress.gguf_knapsack import resolve_tier_target_gb
+
+    effective_target_gb, effective_target_bpw = resolve_tier_target_gb(
+        recipe.compress.tier,
+        profile.estimated_params_b,
+        explicit_target_gb=qcfg.target_size_gb,
+        explicit_target_bpw=qcfg.target_bpw,
+    )
+    if effective_target_gb is not None and qcfg.target_size_gb is None:
+        print(
+            f"[Tier] Compression tier '{recipe.compress.tier}' -> auto-targeting {effective_target_gb:.2f} GB "
+            "(24 GB GPU fit with Q8_0 KV cache headroom)",
+            flush=True,
+        )
+
     needs_full_copy = target_fmt not in ("FP8_E4M3", "FP8_E5M2", "FULL_BF16", "FULL_FP16")
     need_src_gb = max(profile.source_disk_gb * 1.05, 2.0)
-    need_out_gb = max((float(qcfg.target_size_gb) if qcfg.target_size_gb else profile.source_disk_gb * 0.30) + 2.5, 4.0)
+    need_out_gb = max((float(effective_target_gb) if effective_target_gb else profile.source_disk_gb * 0.30) + 2.5, 4.0)
     need_inter_gb = max(profile.source_disk_gb * 0.56, 20.0) if (needs_full_copy and not qcfg.direct_gguf_streaming and target_fmt not in ("F16", "BF16")) else 0.0
 
     use_ext_persistent = False
@@ -798,9 +860,18 @@ def run_compression_pipeline(
             out_stage_meta = state.get_stage_meta(gguf_out_stage)
             rotation_report: Optional[dict[str, Any]] = None
             knapsack_summary: Optional[dict[str, Any]] = None
-            brecq_report: Optional[dict[str, Any]] = None
+            brecq_report: dict[str, Any] = _make_stage_report(
+                enabled=bool(qcfg.enable_obc_scale_distill),
+                applied=False,
+                reason="disabled_by_config" if not qcfg.enable_obc_scale_distill else "not_run",
+            )
             reap_report: Optional[dict[str, Any]] = None
-            jsd_report: Optional[dict[str, Any]] = None
+            jsd_enabled_cfg = bool(qcfg.enable_on_policy_jsd and int(qcfg.jsd_steps) > 0)
+            jsd_report: dict[str, Any] = _make_stage_report(
+                enabled=jsd_enabled_cfg,
+                applied=False,
+                reason="disabled_by_config" if not jsd_enabled_cfg else "not_run",
+            )
             direct_gguf_report: Optional[dict[str, Any]] = None
             _is_gated_attn_arch = any(
                 fam in str(profile.model_type).lower()
@@ -831,9 +902,9 @@ def run_compression_pipeline(
             if _prev_tgt is None and isinstance(out_stage_meta.get("knapsack_plan"), dict):
                 _prev_tgt = out_stage_meta["knapsack_plan"].get("target_gb")
             _target_size_changed = (
-                qcfg.target_size_gb is not None
+                effective_target_gb is not None
                 and _prev_tgt is not None
-                and abs(float(qcfg.target_size_gb) - float(_prev_tgt)) > 0.25
+                and abs(float(effective_target_gb) - float(_prev_tgt)) > 0.25
             )
             _stale_pre_v501_knapsack = (
                 target_fmt == "ULTRON_GGUF_DYNAMIC"
@@ -842,7 +913,7 @@ def run_compression_pipeline(
             )
             if _target_size_changed and state.is_stage_done(gguf_out_stage):
                 print(
-                    f"[GGUF Target Change] TARGET_SIZE_GB changed ({float(_prev_tgt):.2f} GB -> {float(qcfg.target_size_gb):.2f} GB) -> "
+                    f"[GGUF Target Change] TARGET_SIZE_GB changed ({float(_prev_tgt):.2f} GB -> {float(effective_target_gb):.2f} GB) -> "
                     "re-quantizing to new target (reusing cached source_checkpoint & AGD checkpoint!).",
                     flush=True,
                 )
@@ -858,9 +929,17 @@ def run_compression_pipeline(
             if (not _stale_pre_v423_vo) and (not _target_size_changed) and (not _stale_pre_v501_knapsack) and state.is_stage_done(gguf_out_stage) and verify_gguf_file(out_gguf, expected_size=out_stage_meta.get("size_bytes")):
                 rotation_report = out_stage_meta.get("rotation_report")
                 knapsack_summary = out_stage_meta.get("knapsack_plan")
-                brecq_report = out_stage_meta.get("brecq_refiner")
+                brecq_report = _normalize_stage_report(
+                    out_stage_meta.get("brecq_refiner"),
+                    enabled=bool(qcfg.enable_obc_scale_distill),
+                    default_reason="resumed_verified_artifact",
+                )
                 reap_report = out_stage_meta.get("reap_compaction")
-                jsd_report = out_stage_meta.get("jsd_distillation")
+                jsd_report = _normalize_stage_report(
+                    out_stage_meta.get("jsd_distillation"),
+                    enabled=jsd_enabled_cfg,
+                    default_reason="resumed_verified_artifact",
+                )
                 direct_gguf_report = out_stage_meta.get("direct_gguf")
                 print(
                     f"[GGUF Resume] Reusing ALREADY VERIFIED final output -> {out_gguf.name} "
@@ -881,7 +960,7 @@ def run_compression_pipeline(
                     and target_fmt not in ("F16", "BF16")
                     and profile.is_moe
                     and profile.num_experts > max(2, profile.num_active_experts)
-                    and qcfg.target_size_gb is not None
+                    and effective_target_gb is not None
                 ):
                     reap_meta = state.get_stage_meta("gguf_reap_done")
                     if state.is_stage_done("gguf_reap_done") and (reap_dir / "config.json").exists():
@@ -898,7 +977,7 @@ def run_compression_pipeline(
                         ks_pre = profile_checkpoint_for_knapsack(source_dir)
                         joint_plan = solve_joint_reap_knapsack_budget(
                             ks_pre,
-                            target_gb=float(qcfg.target_size_gb),
+                            target_gb=float(effective_target_gb),
                             num_experts=int(profile.num_experts),
                             top_k=int(profile.num_active_experts or 2),
                             min_bpw_trigger=float(qcfg.reap_min_bpw_trigger),
@@ -1058,7 +1137,7 @@ def run_compression_pipeline(
                 # --- ULTRON-GGUF v2 Stage 2: Automated KL-Divergence Knapsack Mixed-Precision Allocation ---
                 knapsack_plan = None
                 use_knapsack = (target_fmt == "ULTRON_GGUF_DYNAMIC") or (
-                    qcfg.enable_kl_knapsack and (qcfg.target_size_gb is not None or qcfg.target_bpw is not None)
+                    qcfg.enable_kl_knapsack and (effective_target_gb is not None or qcfg.target_bpw is not None)
                 )
                 if use_knapsack and target_fmt not in ("F16", "BF16"):
                     from ultronforge.compress.gguf_knapsack import (
@@ -1068,10 +1147,10 @@ def run_compression_pipeline(
 
                     print("[ULTRON-GGUF v2] Profiling tensor sensitivity & solving KL-Knapsack mixed-precision budget...", flush=True)
                     ks_items = ks_pre if (ks_pre is not None and gguf_src_dir == source_dir) else profile_checkpoint_for_knapsack(gguf_src_dir)
-                    ks_bpw = qcfg.target_bpw if qcfg.target_bpw is not None else (None if qcfg.target_size_gb is not None else 2.85)
+                    ks_bpw = effective_target_bpw if effective_target_gb is None else None
                     knapsack_plan = solve_knapsack_mixed_precision(
                         ks_items,
-                        target_gb=qcfg.target_size_gb,
+                        target_gb=effective_target_gb,
                         target_bpw=ks_bpw,
                     )
                     knapsack_summary = knapsack_plan.to_dict()
@@ -1178,8 +1257,8 @@ def run_compression_pipeline(
                         gguf_src_dir,
                         out_gguf,
                         default_qtype=direct_qtype,
-                        target_size_gb=qcfg.target_size_gb,
-                        target_bpw=qcfg.target_bpw,
+                        target_size_gb=effective_target_gb,
+                        target_bpw=(effective_target_bpw if effective_target_gb is None else None),
                         knapsack_assignments=(knapsack_plan.assignments if knapsack_plan is not None else None),
                         dcd_sweeps=int(qcfg.dcd_sweeps),
                         enable_on_policy_jsd=bool(qcfg.enable_on_policy_jsd),
@@ -1187,17 +1266,28 @@ def run_compression_pipeline(
                         resume_state_path=active_root / f"{out_gguf.stem}.direct_resume.json",
                         device=device,
                     )
-                    jsd_report = direct_gguf_report.get("jsd_distillation")
+                    brecq_report = _make_stage_report(
+                        enabled=bool(qcfg.enable_obc_scale_distill),
+                        applied=True,
+                        reason="inline_direct_gguf_brecq",
+                        patched_tensors=int(direct_gguf_report.get("tensors_written", 0) or 0),
+                    )
+                    jsd_report = _normalize_stage_report(
+                        direct_gguf_report.get("jsd_distillation"),
+                        enabled=jsd_enabled_cfg,
+                        default_reason="disabled_by_config" if not jsd_enabled_cfg else "not_applied",
+                    )
                     state.mark_stage_done(
                         gguf_out_stage,
                         str(out_gguf),
                         meta={
                             "agd_version": "2.2",
                             "knapsack_version": "5.0.1",
-                            "target_size_gb": qcfg.target_size_gb,
+                            "target_size_gb": effective_target_gb,
                             "size_bytes": out_gguf.stat().st_size,
                             "rotation_report": rotation_report,
                             "knapsack_plan": knapsack_summary or direct_gguf_report.get("knapsack_plan"),
+                            "brecq_refiner": brecq_report,
                             "reap_compaction": reap_report,
                             "jsd_distillation": jsd_report,
                             "direct_gguf": direct_gguf_report,
@@ -1222,7 +1312,25 @@ def run_compression_pipeline(
                     if not verify_gguf_file(tmp_out, min_bytes=1024):
                         raise IOError(f"Converted GGUF failed verification: {tmp_out}")
                     os.replace(str(tmp_out), str(out_gguf))
-                    state.mark_stage_done(gguf_out_stage, str(out_gguf), meta={"size_bytes": out_gguf.stat().st_size})
+                    brecq_report = _make_stage_report(
+                        enabled=bool(qcfg.enable_obc_scale_distill),
+                        applied=False,
+                        reason="skipped_full_precision_target",
+                    )
+                    jsd_report = _make_stage_report(
+                        enabled=jsd_enabled_cfg,
+                        applied=False,
+                        reason="skipped_full_precision_target",
+                    )
+                    state.mark_stage_done(
+                        gguf_out_stage,
+                        str(out_gguf),
+                        meta={
+                            "size_bytes": out_gguf.stat().st_size,
+                            "brecq_refiner": brecq_report,
+                            "jsd_distillation": jsd_report,
+                        },
+                    )
                 else:
                     if not inter_ready:
                         if source_dir is not None and gguf_src_dir != source_dir:
@@ -1377,10 +1485,10 @@ def run_compression_pipeline(
                             from ultronforge.compress.gguf_knapsack import solve_knapsack_mixed_precision
 
                             print("[GGUF] imatrix unavailable -> re-solving KL-Knapsack with imatrix-free native ggml ladder...", flush=True)
-                            ks_bpw_fb = qcfg.target_bpw if qcfg.target_bpw is not None else (None if qcfg.target_size_gb is not None else 2.85)
+                            ks_bpw_fb = effective_target_bpw if effective_target_gb is None else None
                             knapsack_plan = solve_knapsack_mixed_precision(
                                 ks_items,
-                                target_gb=qcfg.target_size_gb,
+                                target_gb=effective_target_gb,
                                 target_bpw=ks_bpw_fb,
                                 allowed_types=("Q2_K", "Q3_K", "IQ4_XS", "IQ4_NL", "Q4_K", "Q5_K", "Q6_K", "Q8_0"),
                             )
@@ -1453,25 +1561,50 @@ def run_compression_pipeline(
                                 f"(Coupled BRECQ + Sub-Block Cholesky OBC + Exact DCD sweeps={qcfg.dcd_sweeps} + Zero-Overhead Scale Distill)...",
                                 flush=True,
                             )
-                            brecq_report = refine_gguf_inplace_from_checkpoint(
+                            raw_brecq = refine_gguf_inplace_from_checkpoint(
                                 out_gguf,
                                 gguf_src_dir,
                                 dcd_sweeps=int(qcfg.dcd_sweeps),
                                 device=device,
                             )
+                            brecq_patched = int(raw_brecq.get("patched_tensors", 0) or 0)
+                            brecq_report = _make_stage_report(
+                                enabled=True,
+                                applied=(brecq_patched > 0),
+                                reason=str(raw_brecq.get("reason") or ("patched" if brecq_patched > 0 else "no_improving_blocks")),
+                                error=None,
+                                patched_tensors=brecq_patched,
+                                extra=raw_brecq,
+                            )
                             print(
                                 f"[HYPERION-GGUF Fase 2] In-Place Patch Complete -> "
                                 f"{brecq_report['patched_tensors']} tensors refined "
-                                f"({brecq_report['total_dcd_flips']} DCD flips, "
-                                f"{brecq_report['mean_mse_reduction_ratio']}x lower MSE / +{brecq_report['mean_sqnr_gain_db']} dB, "
+                                f"({brecq_report.get('total_dcd_flips', 0)} DCD flips, "
+                                f"{brecq_report.get('mean_mse_reduction_ratio', 1.0)}x lower MSE / +{brecq_report.get('mean_sqnr_gain_db', 0.0)} dB, "
                                 "0 extra bytes, 0% Ollama overhead)!",
                                 flush=True,
                             )
                         except Exception as _ref_err:
-                            print(f"[HYPERION-GGUF Fase 2] In-place refiner bypassed cleanly ({_ref_err}); keeping verified GGUF.", flush=True)
+                            brecq_report = _make_stage_report(
+                                enabled=True,
+                                applied=False,
+                                reason="exception",
+                                error=f"{type(_ref_err).__name__}: {_ref_err}",
+                                patched_tensors=0,
+                            )
+                            print(
+                                f"[HYPERION-GGUF Fase 2] In-place refiner error recorded ({brecq_report['error']}); keeping verified GGUF.",
+                                flush=True,
+                            )
+                    else:
+                        brecq_report = _make_stage_report(
+                            enabled=False,
+                            applied=False,
+                            reason="disabled_by_config",
+                        )
 
                     # --- HYPERION-GGUF Fase 4: On-Policy Self-Generated HYPERION-JSD-CG Continuous Patcher (0 extra bytes!) ---
-                    if qcfg.enable_on_policy_jsd and qcfg.jsd_steps > 0:
+                    if jsd_enabled_cfg:
                         try:
                             from ultronforge.compress.gguf_jsd import distill_gguf_file_inplace
 
@@ -1480,24 +1613,50 @@ def run_compression_pipeline(
                                 f"(Zero-DC TensorGain + FP32 RMSNorm, steps={qcfg.jsd_steps})...",
                                 flush=True,
                             )
-                            jsd_report = distill_gguf_file_inplace(
+                            raw_jsd = distill_gguf_file_inplace(
                                 out_gguf,
                                 gguf_src_dir,
                                 steps=int(qcfg.jsd_steps),
                                 device=device,
                             )
-                            if jsd_report.get("applied"):
+                            jsd_applied = bool(raw_jsd.get("applied", False))
+                            jsd_patched = int(raw_jsd.get("patched_tensors", 0) or 0)
+                            jsd_report = _make_stage_report(
+                                enabled=True,
+                                applied=jsd_applied,
+                                reason=str(raw_jsd.get("reason") or ("patched" if jsd_applied else "step_0_optimal")),
+                                error=None,
+                                patched_tensors=jsd_patched,
+                                extra=raw_jsd,
+                            )
+                            if jsd_report["applied"]:
                                 print(
                                     f"[HYPERION-GGUF Fase 4] In-Place JSD Complete -> "
                                     f"{jsd_report['patched_tensors']} continuous tensors patched "
-                                    f"(Val KL {jsd_report['val_kl_before']} -> {jsd_report['val_kl_after']} "
-                                    f"[{jsd_report['val_kl_reduction_ratio']}x lower!], 0 extra bytes, 0% Ollama overhead)!",
+                                    f"(Val KL {jsd_report.get('val_kl_before')} -> {jsd_report.get('val_kl_after')} "
+                                    f"[{jsd_report.get('val_kl_reduction_ratio')}x lower!], 0 extra bytes, 0% Ollama overhead)!",
                                     flush=True,
                                 )
                             else:
-                                print(f"[HYPERION-GGUF Fase 4] JSD bypassed cleanly ({jsd_report.get('reason', 'step-0 optimal')}).", flush=True)
+                                print(f"[HYPERION-GGUF Fase 4] JSD bypassed cleanly ({jsd_report['reason']}).", flush=True)
                         except Exception as _jsd_err:
-                            print(f"[HYPERION-GGUF Fase 4] JSD bypassed cleanly ({_jsd_err}); keeping verified GGUF.", flush=True)
+                            jsd_report = _make_stage_report(
+                                enabled=True,
+                                applied=False,
+                                reason="exception",
+                                error=f"{type(_jsd_err).__name__}: {_jsd_err}",
+                                patched_tensors=0,
+                            )
+                            print(
+                                f"[HYPERION-GGUF Fase 4] JSD error recorded ({jsd_report['error']}); keeping verified GGUF.",
+                                flush=True,
+                            )
+                    else:
+                        jsd_report = _make_stage_report(
+                            enabled=False,
+                            applied=False,
+                            reason="disabled_by_config",
+                        )
 
                     state.mark_stage_done(
                         gguf_out_stage,
@@ -1505,7 +1664,7 @@ def run_compression_pipeline(
                         meta={
                             "agd_version": "2.2",
                             "knapsack_version": "5.0.1",
-                            "target_size_gb": qcfg.target_size_gb,
+                            "target_size_gb": effective_target_gb,
                             "size_bytes": out_gguf.stat().st_size,
                             "rotation_report": rotation_report,
                             "knapsack_plan": knapsack_summary,
@@ -1529,7 +1688,14 @@ def run_compression_pipeline(
 
             tok_cfg_p = source_dir / "tokenizer_config.json"
             tok_cfg_dict = json.loads(tok_cfg_p.read_text(encoding="utf-8")) if tok_cfg_p.exists() else None
-            modelfile_txt = generate_ollama_modelfile(out_gguf.name, raw_cfg=raw_cfg, tokenizer_cfg=tok_cfg_dict)
+            gen_cfg_p = source_dir / "generation_config.json"
+            gen_cfg_dict = json.loads(gen_cfg_p.read_text(encoding="utf-8")) if gen_cfg_p.exists() else None
+            modelfile_txt = generate_ollama_modelfile(
+                out_gguf.name,
+                raw_cfg=raw_cfg,
+                tokenizer_cfg=tok_cfg_dict,
+                generation_cfg=gen_cfg_dict,
+            )
             (staging_dir / "Modelfile").write_text(modelfile_txt, encoding="utf-8")
 
             sz_gb = out_gguf.stat().st_size / (1024**3)
@@ -1585,6 +1751,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser.add_argument("--recipe", type=str, default=None, help="Path to ForgeRecipe YAML.")
     parser.add_argument("--input", type=str, default=None, help="HF URL, Repo ID, 'ollama run ...', or local path.")
     parser.add_argument("--format", type=str, default="ULTRON_GGUF_DYNAMIC", help="Single target output format (e.g. ULTRON_GGUF_DYNAMIC, Q4_K_M, IQ4_XS, FP8_E4M3).")
+    parser.add_argument("--tier", type=str, default="balanced_parity", choices=["balanced_parity", "ultra_fidelity", "vram_24gb_fit"], help="Compression tier preset ('vram_24gb_fit' targets ~21 GB for 24 GB GPUs + Q8_0 KV cache).")
     parser.add_argument("--target-size-gb", type=float, default=None, help="Exact target GGUF size in GB for ULTRON_GGUF_DYNAMIC KL-Knapsack solver.")
     parser.add_argument("--target-bpw", type=float, default=None, help="Optional target average bits-per-weight for ULTRON_GGUF_DYNAMIC.")
     parser.add_argument("--direct-gguf", action="store_true", help="Compile safetensors DIRECTLY to GGUF v3 layer-by-layer (zero intermediate GGUF file!).")
@@ -1615,6 +1782,7 @@ def main(argv: Optional[list[str]] = None) -> None:
             storage=StorageConfig(mode=args.storage, external_mount_path=args.external_dir),  # type: ignore[arg-type]
             publish=PublishConfig(push_to_hub=bool(args.push_to_hub), hub_repo_id=args.push_to_hub, private=args.private),
         )
+        recipe.compress.tier = args.tier  # type: ignore[assignment]
         recipe.compress.quantization = QuantizationConfig(
             target_format=args.format,
             target_size_gb=args.target_size_gb,

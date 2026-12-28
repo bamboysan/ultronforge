@@ -9,7 +9,7 @@ Elevates native `llama.cpp` / Ollama `.gguf` quantization beyond independent lay
      quantizes `down_proj` directly against clean teacher output `Y_mlp`!
   3. **Automatic Post-Quantize In-Place GGUF v3 Refiner (`refine_gguf_inplace_from_checkpoint`)**:
      Streams layer-by-layer (`O(1 layer)` peak RAM!) through any `.gguf` produced by `llama-quantize`, refines
-     all `Q2_K`, `IQ4_XS`, `Q4_K`, and `Q8_0` blocks via Coupled BRECQ + OBC + DCD + Scale Self-Distillation,
+     all `Q2_K`, `IQ4_NL`, `IQ4_XS`, `Q4_K`, `Q6_K`, and `Q8_0` blocks via Coupled BRECQ + OBC + DCD + Scale Self-Distillation,
      strictly checks that every patch lowers calibration MSE vs existing `.gguf` bytes, and patches winning binary
      blocks **directly in-place** with **0 extra bytes & 0% runtime overhead in unmodified Ollama**!
 """
@@ -24,6 +24,7 @@ from typing import Any, Optional
 
 from ultronforge.compress.gguf_knapsack import hf_key_to_gguf_name
 from ultronforge.compress.gguf_obc import (
+    GGML_TYPE_IQ4_NL,
     GGML_TYPE_IQ4_XS,
     GGML_TYPE_Q2_K,
     GGML_TYPE_Q4_K,
@@ -42,6 +43,7 @@ SUPPORTED_REFINER_ID_TO_NAME: dict[int, str] = {
     GGML_TYPE_Q6_K: "Q6_K",
     GGML_TYPE_Q2_K: "Q2_K",
     GGML_TYPE_Q4_K: "Q4_K",
+    GGML_TYPE_IQ4_NL: "IQ4_NL",
     GGML_TYPE_IQ4_XS: "IQ4_XS",
 }
 
@@ -50,6 +52,7 @@ _BLOCK_SIZE_BY_NAME: dict[str, int] = {
     "Q6_K": 256,
     "Q2_K": 256,
     "Q4_K": 256,
+    "IQ4_NL": 32,
     "IQ4_XS": 256,
 }
 
@@ -400,7 +403,7 @@ def refine_gguf_inplace_from_checkpoint(
     def _read_existing_gguf_tensor(gname: str, qt: str, shape_2d: tuple[int, int]) -> torch.Tensor:
         ent = entries[gname]
         blk_sz = _BLOCK_SIZE_BY_NAME[qt]
-        bpb = {"Q8_0": 34, "Q6_K": 210, "Q2_K": 84, "IQ4_XS": 136, "Q4_K": 144}[qt]
+        bpb = {"Q8_0": 34, "Q6_K": 210, "Q2_K": 84, "IQ4_NL": 18, "IQ4_XS": 136, "Q4_K": 144}[qt]
         n_bytes = (shape_2d[0] * shape_2d[1] // blk_sz) * bpb
         if n_bytes > spans[gname]:
             raise ValueError(f"Span mismatch for {gname}")

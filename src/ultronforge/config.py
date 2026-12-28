@@ -275,7 +275,7 @@ class QuantizationConfig(BaseModel):
 class CompressionConfig(BaseModel):
     """Highest-fidelity surgical compression & quantization configuration."""
 
-    tier: Literal["ultra_fidelity", "balanced_parity", "max_compression", "custom"] = "balanced_parity"
+    tier: Literal["ultra_fidelity", "balanced_parity", "vram_24gb_fit", "max_compression", "custom"] = "balanced_parity"
     rotation_mode: Literal["offline_fusable", "online_quarot_experimental", "none"] = "offline_fusable"
     sensitivity_mixed_precision: bool = True
     kl_quality_gate: float = Field(

@@ -265,6 +265,46 @@ def unpack_q4_k_blocks(raw: bytes, shape: tuple[int, ...], *, device: str = "cpu
     return torch.from_numpy(out.reshape(shape)).to(device)
 
 
+def pack_iq4_nl_blocks(w: Any) -> bytes:
+    """Pack tensor (numel divisible by 32) into exact `GGML_TYPE_IQ4_NL` binary bytes (18B / 32 weights).
+
+    Exact `llama.cpp` `block_iq4_nl` layout (`QK4_NL = 32`):
+      - bytes [0..2): IEEE-754 FP16 scale `d`
+      - bytes [2..18): 16 nibble-packed bytes where low nibble = element `j` (`0..15`)
+        and high nibble = element `j + 16` (`16..31`), indexing `KVALUES_IQ4NL`.
+    """
+    import torch
+
+    arr = w.detach().float().cpu().reshape(-1, 32)
+    n_blk = arr.shape[0]
+    kv = torch.from_numpy(KVALUES_IQ4NL)  # (16,)
+
+    amax = arr.abs().amax(dim=1).clamp(min=1e-12)
+    d_fp16 = (amax / 120.0).clamp(min=1e-12).to(torch.float16)
+    d_f32 = d_fp16.float().clamp(min=1e-12)
+
+    normed = arr / d_f32.unsqueeze(1)  # (n_blk, 32)
+    idx = (normed.unsqueeze(-1) - kv.view(1, 1, 16)).abs().argmin(dim=-1).to(torch.uint8)  # (n_blk, 32)
+    idx_np = idx.numpy()
+    qs_16 = (idx_np[:, 0:16] & 0x0F) | ((idx_np[:, 16:32] & 0x0F) << 4)
+    d_bytes = d_fp16.numpy().view(np.uint8).reshape(n_blk, 2)
+    return np.concatenate([d_bytes, qs_16], axis=1).tobytes()
+
+
+def unpack_iq4_nl_blocks(raw: bytes, shape: tuple[int, ...], *, device: str = "cpu") -> Any:
+    """Bit-exact `GGML_TYPE_IQ4_NL` dequantizer matching `dequantize_row_iq4_nl` in `llama.cpp`."""
+    import torch
+
+    n_blk = len(raw) // 18
+    buf = np.frombuffer(raw, dtype=np.uint8).reshape(n_blk, 18)
+    d = buf[:, 0:2].copy().view(np.float16).astype(np.float32)  # (n_blk, 1)
+    qs = buf[:, 2:18]
+    out = np.empty((n_blk, 32), dtype=np.float32)
+    out[:, 0:16] = d * KVALUES_IQ4NL[qs & 0x0F]
+    out[:, 16:32] = d * KVALUES_IQ4NL[qs >> 4]
+    return torch.from_numpy(out.reshape(shape)).to(device)
+
+
 def pack_iq4_xs_blocks(w: Any) -> bytes:
     """Pack tensor (numel divisible by 256) into exact `GGML_TYPE_IQ4_XS` binary bytes (136B / 256 weights)."""
     import torch
@@ -497,6 +537,7 @@ _PACKERS = {
     "Q6_K": (pack_q6_k_blocks, unpack_q6_k_blocks, 256, 210),
     "Q4_K": (pack_q4_k_blocks, unpack_q4_k_blocks, 256, 144),
     "Q4_K_M": (pack_q4_k_blocks, unpack_q4_k_blocks, 256, 144),
+    "IQ4_NL": (pack_iq4_nl_blocks, unpack_iq4_nl_blocks, 32, 18),
     "IQ4_XS": (pack_iq4_xs_blocks, unpack_iq4_xs_blocks, 256, 136),
     "Q2_K": (pack_q2_k_blocks, unpack_q2_k_blocks, 256, 84),
 }
@@ -632,6 +673,19 @@ def dcd_refine_ggml_blocks(
                 off_arr[:, c, 2 * sh, :] = -dmin * mn[:, ib0 : ib0 + 1]
                 off_arr[:, c, 2 * sh + 1, :] = -dmin * mn[:, ib1 : ib1 + 1]
         q_min, q_max = 0, 3
+    elif qt == "IQ4_NL":
+        is_lut = True
+        n_blk = len(raw_ggml) // 18
+        buf = np.frombuffer(raw_ggml, dtype=np.uint8).reshape(n_blk, 18).copy()
+        d = buf[:, 0:2].copy().view(np.float16).astype(np.float32)  # (n_blk, 1)
+        qs = buf[:, 2:18]
+        q_arr = np.empty((n_blk, 32), dtype=np.int32)
+        q_arr[:, 0:16] = qs & 0x0F
+        q_arr[:, 16:32] = qs >> 4
+        st_arr = np.broadcast_to(d, (n_blk, 32)).copy()
+        off_arr = None
+        lut_t = torch.tensor(KVALUES_IQ4NL, device=dev, dtype=torch.float32)
+        q_min, q_max = 0, 15
     elif qt == "IQ4_XS":
         is_lut = True
         n_sb = len(raw_ggml) // 136
@@ -750,6 +804,9 @@ def dcd_refine_ggml_blocks(
             qs_64[:, :, 0:16] |= (q2[:, :, 2 * sh, :] & 0x03) << (2 * sh)
             qs_64[:, :, 16:32] |= (q2[:, :, 2 * sh + 1, :] & 0x03) << (2 * sh)
         buf[:, 16:80] = qs_64.reshape(n_sb, 64)
+    elif qt == "IQ4_NL":
+        q4 = q_np.astype(np.uint8).reshape(n_blk, 32)
+        buf[:, 2:18] = (q4[:, 0:16] & 0x0F) | ((q4[:, 16:32] & 0x0F) << 4)
     elif qt == "IQ4_XS":
         q4 = q_np.astype(np.uint8).reshape(n_sb, 8, 2, 16)
         buf[:, 8:136] = ((q4[:, :, 0, :] & 0x0F) | ((q4[:, :, 1, :] & 0x0F) << 4)).reshape(n_sb, 128)
@@ -1071,6 +1128,28 @@ def distill_ggml_scales_zero_overhead(
         raw_out = buf.tobytes()
         return raw_out, unpack_q2_k_blocks(raw_out, (m, n), device=str(dev))
 
+    if qt == "IQ4_NL":
+        n_blk = len(raw_ggml) // 18
+        buf = np.frombuffer(raw_ggml, dtype=np.uint8).reshape(n_blk, 18).copy()
+        d_init = buf[:, 0:2].copy().view(np.float16).astype(np.float32).reshape(n_blk)
+        qs = buf[:, 2:18]
+        unit_w = np.empty((n_blk, 32), dtype=np.float32)
+        unit_w[:, 0:16] = KVALUES_IQ4NL[qs & 0x0F]
+        unit_w[:, 16:32] = KVALUES_IQ4NL[qs >> 4]
+        unit_t = torch.from_numpy(unit_w).to(dev)
+        d0 = torch.tensor(d_init, device=dev, dtype=torch.float32)
+        ad = torch.ones((n_blk,), device=dev, dtype=torch.float32, requires_grad=True)
+        opt = torch.optim.Adam([ad], lr=lr)
+        for _ in range(steps):
+            opt.zero_grad(set_to_none=True)
+            w_hat = ((d0 * ad).unsqueeze(1) * unit_t).reshape(m, n)
+            loss = ((y_ref - x @ w_hat.T) ** 2).mean()
+            loss.backward()
+            opt.step()
+        buf[:, 0:2] = (d0 * ad).detach().cpu().to(torch.float16).numpy().view(np.uint8).reshape(n_blk, 2)
+        raw_out = buf.tobytes()
+        return raw_out, unpack_iq4_nl_blocks(raw_out, (m, n), device=str(dev))
+
     if qt == "IQ4_XS":
         n_sb = len(raw_ggml) // 136
         buf = np.frombuffer(raw_ggml, dtype=np.uint8).reshape(n_sb, 136).copy()
@@ -1209,6 +1288,59 @@ def _skip_gguf_val(f, vtype: int) -> Any:
             return struct.unpack("<I", raw)[0]
         return raw
     raise ValueError(f"Unknown GGUF metadata value type: {vtype}")
+
+
+_GGUF_SCALAR_UNPACK: dict[int, tuple[int, str]] = {
+    0: (1, "<B"),   # UINT8
+    1: (1, "<b"),   # INT8
+    2: (2, "<H"),   # UINT16
+    3: (2, "<h"),   # INT16
+    4: (4, "<I"),   # UINT32
+    5: (4, "<i"),   # INT32
+    6: (4, "<f"),   # FLOAT32
+    7: (1, "<?"),   # BOOL
+    10: (8, "<Q"),  # UINT64
+    11: (8, "<q"),  # INT64
+    12: (8, "<d"),  # FLOAT64
+}
+
+
+def _read_gguf_scalar_or_str(f, vtype: int) -> Any:
+    if vtype == 8:
+        return _read_gguf_str(f)
+    if vtype == 9:
+        return _skip_gguf_val(f, vtype)
+    if vtype in _GGUF_SCALAR_UNPACK:
+        sz, fmt = _GGUF_SCALAR_UNPACK[vtype]
+        return struct.unpack(fmt, f.read(sz))[0]
+    raise ValueError(f"Unknown GGUF metadata value type: {vtype}")
+
+
+def read_gguf_metadata(
+    gguf_path: str | Path,
+    *,
+    wanted_keys: Optional[set[str]] = None,
+) -> dict[str, Any]:
+    """Read scalar & string KV metadata from a GGUF v2/v3 header (0-decode skips large token arrays)."""
+    p = Path(gguf_path)
+    meta: dict[str, Any] = {}
+    with p.open("rb", buffering=1024 * 1024) as f:
+        magic = f.read(4)
+        if magic != b"GGUF":
+            raise ValueError(f"Not a valid GGUF file (bad magic {magic!r}): {p}")
+        version, _, n_kv = struct.unpack("<IQQ", f.read(20))
+        if version not in (2, 3):
+            raise ValueError(f"Unsupported GGUF version {version} in {p}")
+        for _ in range(n_kv):
+            key = _read_gguf_str(f)
+            vtype = struct.unpack("<I", f.read(4))[0]
+            if wanted_keys is not None and key not in wanted_keys:
+                _skip_gguf_val(f, vtype)
+                continue
+            val = _read_gguf_scalar_or_str(f, vtype)
+            if val is not None:
+                meta[key] = val
+    return meta
 
 
 def inspect_gguf_tensors(gguf_path: str | Path) -> tuple[int, dict[str, GGUFTensorEntry]]:

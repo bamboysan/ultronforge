@@ -26,6 +26,7 @@ from typing import Any, Optional
 
 from ultronforge.eval.frontier_suite import (
     FRONTIER_SUITE_CATALOG,
+    resolve_model_eval_params,
     run_frontier_benchmark_suite,
     run_lm_eval_harness_bridge,
 )
@@ -219,6 +220,121 @@ def measure_gguf_wikitext2_ppl(
             pass
 
 
+_KV_BYTES_PER_ELEM: dict[str, float] = {
+    "f16": 2.0,
+    "bf16": 2.0,
+    "q8_0": 1.0625,
+    "q4_0": 0.5625,
+}
+
+
+def resolve_vram_aware_ctx_and_concurrency(
+    *,
+    ctx_size: str | int = "auto",
+    requested_concurrency: Optional[int] = None,
+    kv_cache: str = "q8_0",
+    artifact_size_gb: float = 0.0,
+    vram_total_gb: float = 0.0,
+    native_ctx: Optional[int] = None,
+    gguf_meta: Optional[dict[str, Any]] = None,
+    has_ple_offload: bool = False,
+) -> dict[str, Any]:
+    """Compute VRAM-safe per-slot context, server total `-c`, and concurrency without ever cramping slots to 4K."""
+    kv_key = str(kv_cache or "q8_0").strip().lower()
+    bpe = _KV_BYTES_PER_ELEM.get(kv_key, 1.0625)
+    gmeta = gguf_meta or {}
+
+    # Estimate KV cache bytes per token from GGUF metadata when present
+    n_layers = 0
+    n_kv_heads = 0
+    k_dim = 128
+    v_dim = 128
+    for k, v in gmeta.items():
+        if not isinstance(v, (int, float)):
+            continue
+        iv = int(v)
+        if k.endswith(".block_count") and iv > 0:
+            n_layers = iv
+        elif k.endswith(".attention.head_count_kv") and iv > 0:
+            n_kv_heads = iv
+        elif k.endswith(".attention.key_length") and iv > 0:
+            k_dim = iv
+        elif k.endswith(".attention.value_length") and iv > 0:
+            v_dim = iv
+    if n_layers > 0 and n_kv_heads > 0:
+        kv_bytes_per_tok = float(n_layers * n_kv_heads * (k_dim + v_dim)) * bpe
+    else:
+        # Conservative fallback (~32 layers, 8 KV heads, 128 dim K+V -> 65536 elems * bpe)
+        kv_bytes_per_tok = 65536.0 * bpe
+
+    # Model VRAM footprint estimate (PLE tables offload to CPU via `-ot per_layer_token_embd=CPU`)
+    gpu_model_gb = artifact_size_gb * (0.62 if has_ple_offload else 1.0)
+    has_vram_info = vram_total_gb > 0.5
+    avail_kv_gb = max(0.0, vram_total_gb - gpu_model_gb - 1.5) if has_vram_info else 0.0
+    max_total_tokens_vram = int((avail_kv_gb * (1024.0**3)) / max(kv_bytes_per_tok, 1.0)) if has_vram_info else 0
+
+    req_par = max(1, int(requested_concurrency)) if requested_concurrency is not None else 2
+    eff_native = int(native_ctx) if (native_ctx and int(native_ctx) > 0) else 32768
+    warnings: list[str] = []
+
+    ctx_policy = str(ctx_size).strip().lower() if not isinstance(ctx_size, int) else ctx_size
+    if isinstance(ctx_policy, int) or (isinstance(ctx_policy, str) and ctx_policy.isdigit()):
+        per_slot_ctx = max(1024, int(ctx_policy))
+        eff_par = req_par
+        if has_vram_info and max_total_tokens_vram > 0:
+            while eff_par > 1 and (per_slot_ctx * eff_par) > max_total_tokens_vram:
+                eff_par -= 1
+            if eff_par < req_par:
+                warnings.append(
+                    f"Reduced concurrency {req_par} -> {eff_par} to preserve full per-slot ctx={per_slot_ctx} within {vram_total_gb:.1f} GB VRAM."
+                )
+    elif ctx_policy == "native":
+        per_slot_ctx = eff_native
+        eff_par = 1 if requested_concurrency is None else req_par
+        if has_vram_info:
+            while eff_par > 1 and (per_slot_ctx * eff_par) > max_total_tokens_vram:
+                eff_par -= 1
+            if max_total_tokens_vram < per_slot_ctx:
+                safe_cap = max(8192, (max_total_tokens_vram // 4096) * 4096)
+                safe_cap = min(per_slot_ctx, safe_cap)
+                warnings.append(
+                    f"Requested native ctx={eff_native} exceeds available KV VRAM (~{avail_kv_gb:.2f} GB on {vram_total_gb:.1f} GB GPU); "
+                    f"safely falling back to per-slot ctx={safe_cap} (concurrency=1)."
+                )
+                per_slot_ctx = safe_cap
+                eff_par = 1
+    else:
+        # "auto": target full >= 32768 per slot (or higher on >=40GB GPUs), scaling concurrency down before shrinking ctx!
+        base_target = min(eff_native, 65536 if (vram_total_gb >= 40.0 and eff_native >= 65536) else 32768)
+        per_slot_ctx = max(min(eff_native, 8192), base_target)
+        eff_par = req_par
+        if has_vram_info:
+            # First scale concurrency down to 1 to protect full per-slot context (NEVER secretly cramp to 4K!)
+            while eff_par > 1 and (per_slot_ctx * eff_par) > max_total_tokens_vram:
+                eff_par -= 1
+            if max_total_tokens_vram > 0 and per_slot_ctx > max_total_tokens_vram:
+                # Gracefully step down in 4K increments, never below 8192 unless native_ctx < 8192
+                floor_ctx = min(eff_native, 8192)
+                fitted = max(floor_ctx, (max_total_tokens_vram // 4096) * 4096)
+                per_slot_ctx = min(per_slot_ctx, fitted)
+                if per_slot_ctx < base_target:
+                    warnings.append(
+                        f"Tight GPU VRAM (~{avail_kv_gb:.2f} GB free for KV cache) -> auto-selected per-slot ctx={per_slot_ctx}, concurrency={eff_par}."
+                    )
+
+    total_server_ctx = int(per_slot_ctx * eff_par)
+    est_kv_gb = round((total_server_ctx * kv_bytes_per_tok) / (1024.0**3), 3)
+    return {
+        "per_slot_ctx": int(per_slot_ctx),
+        "total_server_ctx": int(total_server_ctx),
+        "concurrency": int(eff_par),
+        "kv_cache_type": kv_key,
+        "est_kv_gb": est_kv_gb,
+        "native_ctx": eff_native,
+        "warnings": warnings,
+    }
+
+
 def evaluate_hf_repo(
     model_repo_or_path: str | Path,
     *,
@@ -226,10 +342,18 @@ def evaluate_hf_repo(
     suites: Optional[list[str]] = None,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    api_model: Optional[str] = None,
     publish_to_hf: bool = False,
     resume_dir: Optional[str | Path] = None,
-    concurrency: int = 4,
-    ctx_size: int = 8192,
+    concurrency: Optional[int] = None,
+    ctx_size: str | int = "auto",
+    kv_cache: str = "q8_0",
+    eval_mode: str = "full",
+    thinking: str = "auto",
+    sampling: str = "native",
+    max_tokens: str | int = "unlimited",
+    reasoning_budget: str | int = "unlimited",
+    longctx_depths: Optional[list[int]] = None,
     port: int = 8091,
     measure_ppl: bool = True,
     backend: str = "native",
@@ -241,11 +365,10 @@ def evaluate_hf_repo(
     gguf_pattern: Optional[str] = None,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Download, boot, benchmark across 9 frontier suites, and optionally auto-update the HF Repo README.md!"""
+    """Download, boot, benchmark across 9 suites at full native capability, and optionally auto-update HF README.md."""
     raw_target = str(model_repo_or_path).strip()
     eff_pattern = (gguf_pattern or "").strip() or None
     if eff_pattern is None:
-        # Auto-extract specific GGUF filename/prefix if user pasted a direct HF `/blob/<rev>/...gguf` URL!
         m_blob = re.match(
             r"^https?://(?:www\.)?huggingface\.co/[^/?#]+/[^/?#]+/(?:blob|resolve)/[^/?#]+/(.+\.gguf)$",
             raw_target,
@@ -257,6 +380,7 @@ def evaluate_hf_repo(
             eff_pattern = (blob_file[: m_sp.start()] + "-*.gguf") if m_sp else blob_file
 
     norm_id = normalize_hf_target(raw_target)
+    eff_api_model = (api_model or "").strip() or norm_id
     is_remote_hf = not Path(norm_id).exists() and "/" in norm_id
     slug = norm_id.replace("/", "__").replace("\\", "_").replace(":", "_")
     if eff_pattern:
@@ -278,20 +402,44 @@ def evaluate_hf_repo(
 
     if api_url:
         hw = get_gpu_telemetry()
-        extra_tel = {**hw, "artifact_size_gb": 0.0, "wikitext2_ppl": None, "eval_backend": backend}
+        resolved_params = resolve_model_eval_params(
+            model_id=eff_api_model,
+            model_dir_or_gguf=Path(norm_id) if Path(norm_id).exists() else None,
+            eval_mode=eval_mode,
+            thinking=thinking,
+            sampling=sampling,
+            max_tokens=max_tokens,
+            reasoning_budget=reasoning_budget,
+            ctx_size=ctx_size,
+            kv_cache=kv_cache,
+        )
+        remote_slot_ctx = int(ctx_size) if isinstance(ctx_size, int) else (int(ctx_size) if str(ctx_size).isdigit() else None)
+        eff_conc = max(1, int(concurrency)) if concurrency is not None else 2
+        extra_tel = {
+            **hw,
+            "artifact_size_gb": 0.0,
+            "wikitext2_ppl": None,
+            "eval_backend": backend,
+            "api_url": api_url,
+            "api_model": eff_api_model,
+        }
         if backend == "lm-eval":
-            return run_lm_eval_harness_bridge(api_base_url=api_url, model_id=norm_id, output_dir=out_dir)
+            return run_lm_eval_harness_bridge(api_base_url=api_url, model_id=eff_api_model, output_dir=out_dir)
         report = run_frontier_benchmark_suite(
             model_id=norm_id,
             api_base_url=api_url,
             api_key=api_key,
+            api_model=eff_api_model,
             profile=profile,
             suites=active_suites,
-            concurrency=concurrency,
+            concurrency=eff_conc,
             resume_dir=out_dir,
             offline_fixtures=offline_fixtures,
             hf_token=hf_token,
             extra_telemetry=extra_tel,
+            eval_params=resolved_params,
+            slot_ctx=remote_slot_ctx,
+            longctx_depths=longctx_depths,
             seed=seed,
         )
     else:
@@ -301,7 +449,6 @@ def evaluate_hf_repo(
         else:
             allow_pats = None
             if eff_pattern:
-                # Accept either a glob (`*UD-Q3_K_XL*.gguf`) or a concise token (`UD-Q3_K_XL`)
                 pat_glob = eff_pattern if ("*" in eff_pattern or eff_pattern.lower().endswith(".gguf")) else f"*{eff_pattern}*.gguf"
                 allow_pats = [pat_glob]
             local_dir = ensure_local_model_dir(norm_id, hf_token=hf_token, allow_patterns=allow_pats)
@@ -310,12 +457,54 @@ def evaluate_hf_repo(
         artifact_size_gb = _compute_artifact_size_gb(local_dir, gguf_file)
         _sync_eval_resume_fingerprint(out_dir, _compute_artifact_fingerprint(gguf_file, local_dir))
 
+        gguf_meta: dict[str, Any] = {}
         if gguf_file is not None:
-            print(f"[Eval-HF] Detected GGUF artifact: {gguf_file.name} ({artifact_size_gb:.2f} GB)", flush=True)
-            # In llama-server, `-c` is TOTAL KV-cache shared across `--parallel` slots!
-            # Ensure every concurrent slot gets at least 4,096 tokens (prevents HTTP 400 on LongCtx/MATH-500!)
-            par_slots = max(1, int(concurrency))
-            total_server_ctx = max(int(ctx_size), 4096 * par_slots)
+            try:
+                from ultronforge.compress.gguf_obc import read_gguf_metadata
+
+                gguf_meta = read_gguf_metadata(gguf_file)
+            except Exception:
+                gguf_meta = {}
+
+        resolved_params = resolve_model_eval_params(
+            model_id=norm_id,
+            model_dir_or_gguf=gguf_file if gguf_file is not None else local_dir,
+            eval_mode=eval_mode,
+            thinking=thinking,
+            sampling=sampling,
+            max_tokens=max_tokens,
+            reasoning_budget=reasoning_budget,
+            ctx_size=ctx_size,
+            kv_cache=kv_cache,
+            gguf_meta=gguf_meta,
+        )
+
+        if gguf_file is not None:
+            from ultronforge.core.storage import gguf_has_tensor_name
+
+            hw_pre = get_gpu_telemetry()
+            has_ple = gguf_has_tensor_name(gguf_file, "per_layer_token_embd")
+            ctx_plan = resolve_vram_aware_ctx_and_concurrency(
+                ctx_size=ctx_size,
+                requested_concurrency=concurrency,
+                kv_cache=resolved_params.kv_cache_type,
+                artifact_size_gb=artifact_size_gb,
+                vram_total_gb=float(hw_pre.get("vram_total_gb") or 0.0),
+                native_ctx=resolved_params.native_ctx,
+                gguf_meta=gguf_meta,
+                has_ple_offload=has_ple,
+            )
+            for wmsg in ctx_plan["warnings"]:
+                print(f"[Eval-HF] Warning: {wmsg}", flush=True)
+            par_slots = ctx_plan["concurrency"]
+            per_slot_ctx = ctx_plan["per_slot_ctx"]
+            total_server_ctx = ctx_plan["total_server_ctx"]
+            print(
+                f"[Eval-HF] Detected GGUF artifact: {gguf_file.name} ({artifact_size_gb:.2f} GB) | "
+                f"mode={resolved_params.eval_mode} | thinking={resolved_params.thinking_enabled} | "
+                f"ctx/slot={per_slot_ctx} (total -c {total_server_ctx}, parallel={par_slots}, kv={resolved_params.kv_cache_type})",
+                flush=True,
+            )
             with ManagedLlamaServer(
                 gguf_file,
                 host="127.0.0.1",
@@ -324,6 +513,7 @@ def evaluate_hf_repo(
                 n_gpu_layers=99,
                 parallel=par_slots,
                 flash_attn=True,
+                kv_cache_type=resolved_params.kv_cache_type,
                 jinja=True,
                 metrics=True,
                 echo_logs=False,
@@ -336,6 +526,10 @@ def evaluate_hf_repo(
                     "artifact_format": "GGUF",
                     "wikitext2_ppl": None,
                     "eval_backend": backend,
+                    "ctx_per_slot": per_slot_ctx,
+                    "server_total_ctx": total_server_ctx,
+                    "concurrency": par_slots,
+                    "kv_cache_type": resolved_params.kv_cache_type,
                 }
                 if backend == "lm-eval":
                     report = run_lm_eval_harness_bridge(api_base_url=srv.base_url, model_id=norm_id, output_dir=out_dir)
@@ -345,11 +539,14 @@ def evaluate_hf_repo(
                         api_base_url=srv.base_url,
                         profile=profile,
                         suites=active_suites,
-                        concurrency=concurrency,
+                        concurrency=par_slots,
                         resume_dir=out_dir,
                         offline_fixtures=offline_fixtures,
                         hf_token=hf_token,
                         extra_telemetry=extra_tel,
+                        eval_params=resolved_params,
+                        slot_ctx=per_slot_ctx,
+                        longctx_depths=longctx_depths,
                         seed=seed,
                     )
 
@@ -358,7 +555,6 @@ def evaluate_hf_repo(
                 ppl_val = measure_gguf_wikitext2_ppl(gguf_file, hf_token=hf_token)
                 if ppl_val is not None:
                     report["telemetry"]["wikitext2_ppl"] = ppl_val
-                    # Re-write summary JSON & SVG with WikiText-2 PPL included!
                     from ultronforge.eval.frontier_suite import render_enterprise_scorecard_svg
                     import json
 
@@ -384,12 +580,14 @@ def evaluate_hf_repo(
             try:
                 wait_for_server_health(f"http://127.0.0.1:{port}", timeout_sec=60.0)
                 hw = get_gpu_telemetry()
+                sf_slot_ctx = int(ctx_size) if isinstance(ctx_size, int) else (resolved_params.native_ctx or 32768)
                 extra_tel = {
                     **hw,
                     "artifact_size_gb": artifact_size_gb,
                     "artifact_format": "Safetensors",
                     "wikitext2_ppl": None,
                     "eval_backend": backend,
+                    "ctx_per_slot": sf_slot_ctx,
                 }
                 if backend == "lm-eval":
                     report = run_lm_eval_harness_bridge(
@@ -403,11 +601,14 @@ def evaluate_hf_repo(
                         api_base_url=f"http://127.0.0.1:{port}/v1",
                         profile=profile,
                         suites=active_suites,
-                        concurrency=1,  # PyTorch single-process backend serializes generation safely
+                        concurrency=1,
                         resume_dir=out_dir,
                         offline_fixtures=offline_fixtures,
                         hf_token=hf_token,
                         extra_telemetry=extra_tel,
+                        eval_params=resolved_params,
+                        slot_ctx=sf_slot_ctx,
+                        longctx_depths=longctx_depths,
                         seed=seed,
                     )
             finally:

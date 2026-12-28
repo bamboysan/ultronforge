@@ -44,7 +44,7 @@ from ultronforge.compress.gguf_obc import (
 )
 from ultronforge.core.storage import verify_gguf_file
 
-_UNPACKABLE_TYPES = {"F32", "F16", "Q8_0", "Q6_K", "Q4_K", "IQ4_XS", "Q2_K"}
+_UNPACKABLE_TYPES = {"F32", "F16", "Q8_0", "Q6_K", "Q4_K", "IQ4_NL", "IQ4_XS", "Q2_K"}
 
 
 # ---------------------------------------------------------------------------

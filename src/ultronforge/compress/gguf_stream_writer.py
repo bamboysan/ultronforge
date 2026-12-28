@@ -40,6 +40,7 @@ from ultronforge.compress.gguf_obc import (
     GGML_NAME_TO_ID,
     GGML_TYPE_F16,
     GGML_TYPE_F32,
+    GGML_TYPE_IQ4_NL,
     GGML_TYPE_IQ4_XS,
     GGML_TYPE_Q2_K,
     GGML_TYPE_Q4_K,
@@ -67,13 +68,14 @@ GGUF_TYPE_UINT64 = 10
 GGUF_TYPE_INT64 = 11
 GGUF_TYPE_FLOAT64 = 12
 
-DIRECT_GGML_TYPES: tuple[str, ...] = ("Q2_K", "IQ4_XS", "Q4_K", "Q6_K", "Q8_0")
+DIRECT_GGML_TYPES: tuple[str, ...] = ("Q2_K", "IQ4_NL", "IQ4_XS", "Q4_K", "Q6_K", "Q8_0")
 _BLOCK_DIVISOR: dict[int, int] = {
     GGML_TYPE_F32: 1,
     GGML_TYPE_F16: 1,
     GGML_TYPE_Q8_0: 32,
     GGML_TYPE_Q6_K: 256,
     GGML_TYPE_Q4_K: 256,
+    GGML_TYPE_IQ4_NL: 32,
     GGML_TYPE_IQ4_XS: 256,
     GGML_TYPE_Q2_K: 256,
 }

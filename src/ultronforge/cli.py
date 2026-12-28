@@ -257,12 +257,20 @@ def bench(
 def eval_hf(
     model_repo: str = typer.Argument(..., help="Hugging Face Repo URL/ID or local GGUF / safetensors path."),
     profile: str = typer.Option("standard", "--profile", "-p", help="Benchmark profile: 'quick' (~3m), 'standard' (~20m), or 'full' (leaderboard)."),
-    suites: Optional[str] = typer.Option(None, "--suites", help="Comma-separated suite subset (default: all 9 frontier suites)."),
+    suites: Optional[str] = typer.Option(None, "--suites", help="Comma-separated suite subset (default: all 9 suites)."),
     api_url: Optional[str] = typer.Option(None, "--api-url", help="Optional existing OpenAI API base URL (skips local server launch)."),
     api_key: Optional[str] = typer.Option(None, "--api-key", help="Optional Bearer API key for --api-url."),
+    api_model: Optional[str] = typer.Option(None, "--api-model", help="Optional explicit model ID/tag to send to --api-url (e.g. Ollama tag)."),
     publish_to_hf: bool = typer.Option(False, "--publish-to-hf", help="Auto-upload benchmarks/ & update HF Repo README.md with official model-index YAML."),
-    concurrency: int = typer.Option(4, "--concurrency", "-c", min=1, max=32, help="Concurrent request slots (matches llama-server --parallel)."),
-    ctx_size: int = typer.Option(8192, "--ctx-size", help="Context window for GGUF llama-server."),
+    eval_mode: str = typer.Option("full", "--eval-mode", help="Evaluation mode: 'full' (DEFAULT: uncapped native capability) or 'legacy_capped'."),
+    thinking: str = typer.Option("auto", "--thinking", help="Reasoning/thinking toggle: 'auto' (model-native), 'on', or 'off'."),
+    sampling: str = typer.Option("native", "--sampling", help="Sampling policy: 'native' (generation_config.json / official defaults) or 'deterministic' (temp=0.0)."),
+    max_tokens: str = typer.Option("unlimited", "--max-tokens", help="Output token budget: 'unlimited' (DEFAULT in full mode) or explicit positive integer."),
+    reasoning_budget: str = typer.Option("unlimited", "--reasoning-budget", help="Reasoning token budget: 'unlimited' (DEFAULT: no 65% throttle) or explicit integer."),
+    concurrency: Optional[int] = typer.Option(None, "--concurrency", "-c", min=1, max=32, help="Concurrent request slots (default: VRAM-aware auto, scales down to preserve full per-slot ctx)."),
+    ctx_size: str = typer.Option("auto", "--ctx-size", help="Per-slot context window: 'auto' (VRAM-aware >=32K), 'native' (full model max_position_embeddings), or explicit integer."),
+    kv_cache: str = typer.Option("q8_0", "--kv-cache", help="KV cache precision for llama-server: 'q8_0' (default with flash-attn), 'f16', or 'q4_0'."),
+    longctx_depths: Optional[str] = typer.Option(None, "--longctx-depths", help="Optional comma-separated LongCtx probe token depths (e.g. '4096,16384,32768', capped to per-slot ctx)."),
     resume_dir: Optional[Path] = typer.Option(None, "--resume-dir", "-o", help="Crash-safe resume directory storing eval_details.jsonl & artifacts."),
     backend: str = typer.Option("native", "--backend", help="Evaluation backend: 'native' (UltronForge 9-suite) or 'lm-eval'."),
     no_ppl: bool = typer.Option(False, "--no-ppl", help="Skip WikiText-2 llama-perplexity check."),
@@ -270,21 +278,37 @@ def eval_hf(
     offline_fixtures: bool = typer.Option(False, "--offline-fixtures", help="Use deterministic built-in smoke fixtures (zero dataset download)."),
     trust_remote_code: bool = typer.Option(False, "--trust-remote-code", help="Explicit opt-in for custom repo Python code."),
 ) -> None:
-    """Benchmark any HF Repo (GGUF / Safetensors) across 9 suites and optionally update HF README.md."""
+    """Benchmark any HF Repo or OpenAI API (GGUF / Safetensors) across 9 suites at full native capability."""
     from ultronforge.eval.hf_evaluator import evaluate_hf_repo
 
     suite_list = [s.strip() for s in suites.split(",") if s.strip()] if suites else None
-    console.print(f"[bold cyan]UltronForge v{__version__} 9-Suite Evaluation -> {model_repo} (profile={profile})[/bold cyan]")
+    depth_list = [int(x.strip()) for x in longctx_depths.split(",") if x.strip().isdigit()] if longctx_depths else None
+    ctx_arg: str | int = int(ctx_size) if str(ctx_size).strip().isdigit() else str(ctx_size).strip().lower()
+    mt_arg: str | int = int(max_tokens) if str(max_tokens).strip().isdigit() else str(max_tokens).strip().lower()
+    rb_arg: str | int = int(reasoning_budget) if str(reasoning_budget).strip().isdigit() else str(reasoning_budget).strip().lower()
+
+    console.print(
+        f"[bold cyan]UltronForge v{__version__} 9-Suite Evaluation -> {model_repo} "
+        f"(profile={profile}, eval_mode={eval_mode}, thinking={thinking}, sampling={sampling}, ctx={ctx_arg})[/bold cyan]"
+    )
     rep = evaluate_hf_repo(
         model_repo,
         profile=profile,
         suites=suite_list,
         api_url=api_url,
         api_key=api_key,
+        api_model=api_model,
         publish_to_hf=publish_to_hf,
         resume_dir=resume_dir,
         concurrency=concurrency,
-        ctx_size=ctx_size,
+        ctx_size=ctx_arg,
+        kv_cache=kv_cache,
+        eval_mode=eval_mode,
+        thinking=thinking,
+        sampling=sampling,
+        max_tokens=mt_arg,
+        reasoning_budget=rb_arg,
+        longctx_depths=depth_list,
         measure_ppl=not no_ppl,
         backend=backend,
         trust_remote_code=trust_remote_code,
@@ -311,8 +335,10 @@ def eval_hf(
         tel = rep.get("telemetry") or {}
         console.print(
             f"[bold]Telemetry:[/bold] Decode {tel.get('decode_tok_s_mean', 0):.1f} tok/s (P50 {tel.get('decode_tok_s_p50', 0):.1f}) | "
-            f"Prefill {tel.get('prefill_tok_s_mean', 0):.0f} tok/s | VRAM {tel.get('vram_used_gb', 0):.2f} GB | "
-            f"Size {tel.get('artifact_size_gb', 0):.2f} GB | PPL {tel.get('wikitext2_ppl', 'N/A')}"
+            f"Prefill {tel.get('prefill_tok_s_mean', 0):.0f} tok/s | TTFT {tel.get('ttft_ms_p50', 0):.0f} ms "
+            f"(Answer {tel.get('ttft_answer_ms_p50', 0):.0f} ms) | VRAM {tel.get('vram_used_gb', 0):.2f} GB | "
+            f"Size {tel.get('artifact_size_gb', 0):.2f} GB | PPL {tel.get('wikitext2_ppl', 'N/A')} | "
+            f"Trunc {tel.get('truncation_count', 0)} ({tel.get('truncation_rate_pct', 0):.1f}%) | Loops {tel.get('loop_detected_count', 0)}"
         )
         if rep.get("hf_publish"):
             console.print(f"[bold green]Published to Hugging Face ->[/bold green] {rep['hf_publish']['repo_url']}")

@@ -72,11 +72,29 @@ def render_frontier_benchmark_markdown(
     dec_p50 = float(tel.get("decode_tok_s_p50", 0.0))
     pre_mean = float(tel.get("prefill_tok_s_mean", 0.0))
     ttft_p50 = float(tel.get("ttft_ms_p50", 0.0))
+    ttft_ans_p50 = float(tel.get("ttft_answer_ms_p50", 0.0))
     vram_gb = float(tel.get("vram_used_gb", 0.0))
     size_gb = float(tel.get("artifact_size_gb", 0.0))
     gpu_name = str(tel.get("gpu_name", "N/A"))
     ppl_val = tel.get("wikitext2_ppl")
     ppl_str = f"`{ppl_val:.3f}`" if isinstance(ppl_val, (int, float)) else "`N/A`"
+
+    ecfg = frontier_report.get("eval_config") or {}
+    eval_mode_str = str(tel.get("eval_mode") or ecfg.get("eval_mode") or "full")
+    think_str = str(tel.get("thinking_mode") or ecfg.get("thinking_mode") or "auto")
+    if tel.get("thinking_enabled") is not None:
+        think_str = f"{think_str} ({'ON' if tel.get('thinking_enabled') else 'OFF'})"
+    samp_d = tel.get("sampling_params") or ecfg.get("sampling_params") or {}
+    samp_str = ", ".join(f"{k}={v}" for k, v in samp_d.items()) if samp_d else "default"
+    ctx_slot = tel.get("ctx_per_slot") or ecfg.get("ctx_per_slot")
+    nat_ctx = tel.get("native_ctx") or ecfg.get("native_ctx")
+    ctx_str = f"`{ctx_slot}`" if ctx_slot else "`auto`"
+    if nat_ctx:
+        ctx_str += f" (native `{nat_ctx}`)"
+    kv_str = str(tel.get("kv_cache_type") or ecfg.get("kv_cache_type") or "q8_0")
+    trunc_cnt = int(tel.get("truncation_count", 0) or 0)
+    trunc_rate = float(tel.get("truncation_rate_pct", 0.0) or 0.0)
+    loop_cnt = int(tel.get("loop_detected_count", 0) or 0)
 
     badges = (
         f"![UltronForge](https://img.shields.io/badge/UltronForge-v{__version__}-111827?style=flat-square) "
@@ -124,6 +142,17 @@ def render_frontier_benchmark_markdown(
         if profile == "QUICK"
         else ""
     )
+    trunc_note = (
+        f"\n> Warning: `{trunc_cnt}` item(s) (`{trunc_rate:.2f}%`) hit `finish_reason=\"length\"` truncation. "
+        "Consider increasing `--ctx-size` or checking `--eval-mode full`.\n"
+        if trunc_rate > 2.0
+        else ""
+    )
+    ttft_display = (
+        f"`{ttft_p50:.1f} ms` (First Answer: `{ttft_ans_p50:.1f} ms`)"
+        if ttft_ans_p50 > 0
+        else f"`{ttft_p50:.1f} ms`"
+    )
     return f"""{BENCHMARK_BLOCK_START}
 ## Evaluation Results
 
@@ -134,16 +163,20 @@ def render_frontier_benchmark_markdown(
 ### Benchmarks (`{profile}` Profile · `{eval_date}`)
 
 {table_md}
-{profile_note}
+{profile_note}{trunc_note}
 - **Unweighted Mean Across Evaluated Suites**: **`{overall:.2f} / 100`** (`{tel.get('total_items_evaluated', 0)}` evaluated items, `{tel.get('total_errors', 0)}` request errors)
 
-### Runtime & Hardware Measurements
+### Runtime, Evaluation Config & Hardware Measurements
 
 | Metric | Measured Value |
 | :--- | :---: |
+| **Eval Mode / Thinking** | `{eval_mode_str}` / `{think_str}` |
+| **Sampling Parameters** | `{samp_str}` |
+| **Context / Slot & KV Cache** | {ctx_str} · KV `{kv_str}` |
+| **Truncations / Loop Aborts** | `{trunc_cnt}` (`{trunc_rate:.2f}%`) / `{loop_cnt}` |
 | **Decode Throughput (Mean / P50)** | **`{dec_mean:.2f} tok/s`** / `{dec_p50:.2f} tok/s` |
 | **Prefill Throughput (Mean)** | `{pre_mean:.1f} tok/s` |
-| **Median TTFT** | `{ttft_p50:.1f} ms` |
+| **Median TTFT** | {ttft_display} |
 | **WikiText-2 Perplexity** | {ppl_str} |
 | **Artifact Size / Peak GPU VRAM** | `{size_gb:.2f} GB` / `{vram_gb:.2f} GB` |
 | **Hardware** | `{gpu_name}` |
@@ -571,6 +604,7 @@ def write_publish_bundle_metadata(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "source_resolved": resolved_base_repo or recipe.get_primary_source().input,
         "recipe": recipe.model_dump(mode="json", exclude_none=True),
+        "output": actual_artifact,
         "parity_metrics": parity_metrics,
         "eval_summary": (eval_report or {}).get("summary"),
         "frontier_eval_summary": frontier_report,

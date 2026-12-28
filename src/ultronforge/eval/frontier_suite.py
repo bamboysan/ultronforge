@@ -181,8 +181,399 @@ class CompletionTelemetry:
     decode_tok_s: float = 0.0
     prefill_tok_s: float = 0.0
     ttft_ms: float = 0.0
+    ttft_answer_ms: float = 0.0
     finish_reason: str = "stop"
     error: Optional[str] = None
+    reasoning_text: str = ""
+    final_text: str = ""
+    thinking_chars: int = 0
+    final_chars: int = 0
+    truncated: bool = False
+    truncated_in_think: bool = False
+    loop_detected: bool = False
+
+
+@dataclass
+class ResolvedEvalParams:
+    """Resolved model-native evaluation parameters for uncapped full-mode or legacy_capped benchmarking."""
+
+    eval_mode: str = "full"  # "full" | "legacy_capped"
+    thinking_mode: str = "auto"  # "auto" | "on" | "off"
+    thinking_enabled: bool = False
+    is_thinking_model: bool = False
+    sampling_mode: str = "native"  # "native" | "deterministic"
+    sampling_params: dict[str, Any] = field(default_factory=dict)
+    extra_body: dict[str, Any] = field(default_factory=dict)
+    max_tokens_policy: str | int = "unlimited"  # "unlimited" | "item_default" | int
+    reasoning_budget_policy: str | int = "unlimited"  # "unlimited" | "legacy_65pct" | int
+    ctx_size_policy: str | int = "auto"  # "auto" | "native" | int
+    native_ctx: Optional[int] = None
+    kv_cache_type: str = "q8_0"
+    stream: bool = True
+    detected_family: str = "generic"
+    source_notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "eval_mode": self.eval_mode,
+            "thinking_mode": self.thinking_mode,
+            "thinking_enabled": self.thinking_enabled,
+            "is_thinking_model": self.is_thinking_model,
+            "sampling_mode": self.sampling_mode,
+            "sampling_params": dict(self.sampling_params),
+            "extra_body": dict(self.extra_body),
+            "max_tokens_policy": self.max_tokens_policy,
+            "reasoning_budget_policy": self.reasoning_budget_policy,
+            "ctx_size_policy": self.ctx_size_policy,
+            "native_ctx": self.native_ctx,
+            "kv_cache_type": self.kv_cache_type,
+            "stream": self.stream,
+            "detected_family": self.detected_family,
+            "source_notes": list(self.source_notes),
+        }
+
+
+def _parse_int_or_keyword(value: str | int | None, *, default: str, allowed_keywords: tuple[str, ...]) -> str | int:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return max(1, value)
+    s = str(value).strip().lower()
+    if s in allowed_keywords:
+        return s
+    try:
+        iv = int(s)
+        if iv > 0:
+            return iv
+    except ValueError:
+        pass
+    raise ValueError(f"Invalid value '{value}'; expected one of {allowed_keywords} or a positive integer.")
+
+
+def _load_json_if_exists(path: Path) -> dict[str, Any]:
+    if path.is_file():
+        try:
+            obj = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+    return {}
+
+
+def _detect_model_family(model_id: str, model_type: str, arch_name: str, gguf_name: str) -> str:
+    combined = f"{model_id} {model_type} {arch_name} {gguf_name}".lower()
+    if "deepseek" in combined and ("r1" in combined or "reasoner" in combined):
+        return "deepseek_r1"
+    if re.search(r"qwen[-_]?4(?![0-9])", combined):
+        return "qwen4"
+    if re.search(r"qwen[-_]?3(?:\.[0-9]|[_-]?5|[_-]?8|[_-]?next)?(?![0-9])|qwq", combined):
+        return "qwen3"
+    if "deepseek" in combined:
+        return "deepseek"
+    if "kimi" in combined:
+        return "kimi"
+    if "glm" in combined:
+        return "glm"
+    if "gemma" in combined:
+        return "gemma"
+    if "llama" in combined:
+        return "llama"
+    if "mistral" in combined or "mixtral" in combined:
+        return "mistral"
+    if "phi" in combined:
+        return "phi"
+    if "qwen" in combined:
+        return "qwen2"
+    return "generic"
+
+
+def resolve_model_eval_params(
+    *,
+    model_id: str = "",
+    model_dir_or_gguf: Optional[str | Path] = None,
+    eval_mode: str = "full",
+    thinking: str = "auto",
+    sampling: str = "native",
+    max_tokens: str | int = "unlimited",
+    reasoning_budget: str | int = "unlimited",
+    ctx_size: str | int = "auto",
+    kv_cache: str = "q8_0",
+    raw_cfg: Optional[dict[str, Any]] = None,
+    generation_cfg: Optional[dict[str, Any]] = None,
+    tokenizer_cfg: Optional[dict[str, Any]] = None,
+    gguf_meta: Optional[dict[str, Any]] = None,
+) -> ResolvedEvalParams:
+    """Inspect checkpoint / GGUF metadata and resolve native uncapped (or legacy_capped) evaluation parameters."""
+    mode = str(eval_mode or "full").strip().lower()
+    if mode not in ("full", "legacy_capped"):
+        raise ValueError(f"Unsupported eval_mode '{eval_mode}'. Choose 'full' or 'legacy_capped'.")
+    think_req = str(thinking or "auto").strip().lower()
+    if think_req not in ("auto", "on", "off"):
+        raise ValueError(f"Unsupported thinking mode '{thinking}'. Choose 'auto', 'on', or 'off'.")
+    samp_mode = str(sampling or "native").strip().lower()
+    if samp_mode not in ("native", "deterministic"):
+        raise ValueError(f"Unsupported sampling mode '{sampling}'. Choose 'native' or 'deterministic'.")
+    kv_norm = str(kv_cache or "q8_0").strip().lower()
+    if kv_norm not in ("q8_0", "f16", "q4_0"):
+        raise ValueError(f"Unsupported kv_cache '{kv_cache}'. Choose 'q8_0', 'f16', or 'q4_0'.")
+
+    max_tok_pol = _parse_int_or_keyword(max_tokens, default="unlimited", allowed_keywords=("unlimited", "item_default"))
+    rb_pol = _parse_int_or_keyword(reasoning_budget, default="unlimited", allowed_keywords=("unlimited", "legacy_65pct"))
+    ctx_pol = _parse_int_or_keyword(ctx_size, default="auto", allowed_keywords=("auto", "native"))
+
+    notes: list[str] = []
+    cfg_d: dict[str, Any] = dict(raw_cfg or {})
+    gen_d: dict[str, Any] = dict(generation_cfg or {})
+    tok_d: dict[str, Any] = dict(tokenizer_cfg or {})
+    gmeta: dict[str, Any] = dict(gguf_meta or {})
+
+    if model_dir_or_gguf is not None:
+        p = Path(model_dir_or_gguf)
+        base_dir = p.parent if p.is_file() else p
+        if not cfg_d:
+            cfg_d = _load_json_if_exists(base_dir / "config.json")
+        if not gen_d:
+            gen_d = _load_json_if_exists(base_dir / "generation_config.json")
+        if not tok_d:
+            tok_d = _load_json_if_exists(base_dir / "tokenizer_config.json")
+        gguf_cand: Optional[Path] = p if (p.is_file() and p.suffix.lower() == ".gguf") else None
+        if gguf_cand is None and p.is_dir():
+            ggufs = [f for f in sorted(p.rglob("*.gguf")) if "mmproj" not in f.name.lower()]
+            if ggufs:
+                first_sp = [f for f in ggufs if "-00001-of-" in f.name.lower()]
+                gguf_cand = first_sp[0] if first_sp else ggufs[0]
+        if gguf_cand is not None and gguf_cand.is_file() and not gmeta:
+            try:
+                from ultronforge.compress.gguf_obc import read_gguf_metadata
+
+                gmeta = read_gguf_metadata(gguf_cand)
+                notes.append(f"gguf_metadata:{gguf_cand.name}")
+            except Exception:
+                pass
+
+    text_cfg = cfg_d.get("text_config", cfg_d) if isinstance(cfg_d.get("text_config"), dict) else cfg_d
+    model_type = str(text_cfg.get("model_type", cfg_d.get("model_type", "")) or "")
+    gguf_arch = str(gmeta.get("general.architecture", "") or "")
+    gguf_name = str(gmeta.get("general.name", "") or "")
+    chat_tmpl = str(tok_d.get("chat_template") or gmeta.get("tokenizer.chat_template") or "")
+
+    # Native context length from GGUF `<arch>.context_length` or HF `max_position_embeddings`
+    native_ctx: Optional[int] = None
+    for k, v in gmeta.items():
+        if k.endswith(".context_length") and isinstance(v, (int, float)) and int(v) > 0:
+            native_ctx = int(v)
+            break
+    if native_ctx is None:
+        for ck in ("max_position_embeddings", "seq_length", "n_positions", "max_seq_len"):
+            val = text_cfg.get(ck, cfg_d.get(ck))
+            if isinstance(val, (int, float)) and int(val) > 0:
+                native_ctx = int(val)
+                break
+
+    family = _detect_model_family(model_id, model_type, gguf_arch, gguf_name)
+
+    # Generic thinking/reasoning detection (chat_template first, then known reasoning families)
+    tmpl_low = chat_tmpl.lower()
+    tmpl_has_think = any(tok in tmpl_low for tok in ("<think>", "</think>", "<thought>", "</thought>", "enable_thinking", "reasoning_content"))
+    id_low = f"{model_id} {model_type} {gguf_arch} {gguf_name}".lower()
+    explicit_non_think = any(tok in id_low for tok in ("non-thinking", "no-think", "nothink"))
+    family_is_thinking = family in ("qwen3", "qwen4", "deepseek_r1") or any(
+        tok in id_low for tok in ("thinking", "reasoner", "r1", "qwq", "glm-z1", "kimi-k2-thinking", "kimi-k3")
+    )
+    if chat_tmpl:
+        is_thinking_model = tmpl_has_think and not explicit_non_think
+    else:
+        is_thinking_model = family_is_thinking and not explicit_non_think
+
+    if think_req == "on":
+        thinking_enabled = True
+    elif think_req == "off":
+        thinking_enabled = False
+    else:
+        thinking_enabled = is_thinking_model
+
+    # Sampling resolution
+    sampling_params: dict[str, Any] = {}
+    extra_body: dict[str, Any] = {}
+
+    if mode == "legacy_capped" or samp_mode == "deterministic":
+        sampling_params = {"temperature": 0.0, "top_p": 1.0, "repeat_penalty": 1.0}
+        notes.append("sampling:deterministic" if samp_mode == "deterministic" else "sampling:legacy_capped")
+        if think_req == "off":
+            extra_body["chat_template_kwargs"] = {"enable_thinking": False}
+            extra_body["think"] = False
+        elif think_req == "on" and ("enable_thinking" in tmpl_low or family in ("qwen3", "qwen4")):
+            extra_body["chat_template_kwargs"] = {"enable_thinking": True}
+            extra_body["think"] = True
+    else:
+        has_gen_cfg = False
+        if gen_d:
+            do_sample = gen_d.get("do_sample")
+            if do_sample is False:
+                sampling_params["temperature"] = 0.0
+                sampling_params["top_p"] = 1.0
+                has_gen_cfg = True
+            else:
+                if gen_d.get("temperature") is not None:
+                    sampling_params["temperature"] = float(gen_d["temperature"])
+                    has_gen_cfg = True
+                if gen_d.get("top_p") is not None:
+                    sampling_params["top_p"] = float(gen_d["top_p"])
+                    has_gen_cfg = True
+                if gen_d.get("top_k") is not None:
+                    sampling_params["top_k"] = int(gen_d["top_k"])
+                    has_gen_cfg = True
+                if gen_d.get("min_p") is not None:
+                    sampling_params["min_p"] = float(gen_d["min_p"])
+                    has_gen_cfg = True
+                if gen_d.get("repetition_penalty") is not None:
+                    sampling_params["repeat_penalty"] = float(gen_d["repetition_penalty"])
+                    has_gen_cfg = True
+                if gen_d.get("presence_penalty") is not None:
+                    sampling_params["presence_penalty"] = float(gen_d["presence_penalty"])
+                    has_gen_cfg = True
+            if has_gen_cfg:
+                notes.append("sampling:generation_config.json")
+
+        # Architecture-aware official fallbacks ONLY when generation_config.json is absent or explicit thinking OFF override
+        if family in ("qwen3", "qwen4"):
+            if thinking_enabled:
+                if not has_gen_cfg:
+                    sampling_params = {
+                        "temperature": 1.0,
+                        "top_p": 0.95,
+                        "top_k": 20,
+                        "min_p": 0.0,
+                        "repeat_penalty": 1.0,
+                        "presence_penalty": 0.0,
+                    }
+                    notes.append(f"sampling:{family}_thinking_on_default")
+                if think_req == "on" or "enable_thinking" in tmpl_low:
+                    extra_body["chat_template_kwargs"] = {"enable_thinking": True}
+                    extra_body["think"] = True
+            else:
+                if (not has_gen_cfg) or think_req == "off":
+                    sampling_params = {
+                        "temperature": 0.7,
+                        "top_p": 0.80,
+                        "top_k": 20,
+                        "min_p": 0.0,
+                        "repeat_penalty": 1.0,
+                        "presence_penalty": 1.5,
+                    }
+                    notes.append(f"sampling:{family}_thinking_off_default")
+                extra_body["chat_template_kwargs"] = {"enable_thinking": False}
+                extra_body["think"] = False
+        elif family == "deepseek_r1" and thinking_enabled:
+            if not has_gen_cfg:
+                sampling_params = {"temperature": 0.6, "top_p": 0.95, "repeat_penalty": 1.0}
+                notes.append("sampling:deepseek_r1_default")
+        else:
+            if not has_gen_cfg:
+                sampling_params = {"temperature": 0.0, "top_p": 1.0, "repeat_penalty": 1.0}
+                notes.append("sampling:standard_instruct_default")
+            if think_req == "off" and (is_thinking_model or "enable_thinking" in tmpl_low):
+                extra_body["chat_template_kwargs"] = {"enable_thinking": False}
+                extra_body["think"] = False
+            elif think_req == "on":
+                extra_body["chat_template_kwargs"] = {"enable_thinking": True}
+                extra_body["think"] = True
+
+    if mode == "legacy_capped":
+        eff_max_tok: str | int = max_tok_pol if isinstance(max_tok_pol, int) else "item_default"
+        eff_rb: str | int = rb_pol if isinstance(rb_pol, int) else "legacy_65pct"
+        eff_stream = False
+    else:
+        eff_max_tok = max_tok_pol if isinstance(max_tok_pol, int) else "unlimited"
+        eff_rb = rb_pol if isinstance(rb_pol, int) else "unlimited"
+        eff_stream = True
+
+    return ResolvedEvalParams(
+        eval_mode=mode,
+        thinking_mode=think_req,
+        thinking_enabled=thinking_enabled,
+        is_thinking_model=is_thinking_model,
+        sampling_mode=samp_mode,
+        sampling_params=sampling_params,
+        extra_body=extra_body,
+        max_tokens_policy=eff_max_tok,
+        reasoning_budget_policy=eff_rb,
+        ctx_size_policy=ctx_pol,
+        native_ctx=native_ctx,
+        kv_cache_type=kv_norm,
+        stream=eff_stream,
+        detected_family=family,
+        source_notes=notes,
+    )
+
+
+def detect_repetition_loop(text: str, *, min_span: int = 40, min_repeats: int = 8) -> bool:
+    """Detect pathological degenerate infinite repetition loops without throttling healthy long reasoning.
+
+    Returns True only when an identical substring of length >= `min_span` characters repeats
+    at least `min_repeats` consecutive times at the tail of the stream.
+    """
+    if not text or len(text) < min_span * min_repeats:
+        return False
+    # Inspect tail window large enough for spans up to 400 chars repeated `min_repeats` times
+    max_span = min(400, len(text) // min_repeats)
+    tail = text[-(max_span * min_repeats) :]
+    tlen = len(tail)
+    for span in range(min_span, max_span + 1):
+        unit = tail[tlen - span :]
+        if not unit.strip():
+            continue
+        ok = True
+        for r in range(2, min_repeats + 1):
+            if tail[tlen - r * span : tlen - (r - 1) * span] != unit:
+                ok = False
+                break
+        if ok:
+            return True
+    return False
+
+
+def _split_reasoning_and_answer(raw_content: str, explicit_reasoning: str = "") -> tuple[str, str, bool]:
+    """Separate reasoning trace vs final answer and report whether an unclosed thinking block occurred."""
+    content = raw_content or ""
+    reasoning_parts: list[str] = []
+    if explicit_reasoning:
+        reasoning_parts.append(explicit_reasoning)
+
+    unclosed_think = False
+    low = content.lower()
+    # Extract balanced <think>...</think> and <thought>...</thought> blocks
+    for tag in ("think", "thought"):
+        for m in re.finditer(rf"<{tag}>(.*?)</{tag}>", content, flags=re.DOTALL | re.IGNORECASE):
+            reasoning_parts.append(m.group(1))
+    cleaned = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL | re.IGNORECASE)
+    cleaned = re.sub(r"<thought>.*?</thought>", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+
+    # Prompt-prefilled `<think>` yields raw CoT + orphan closing `</think>` / `</thought>`
+    for tag in ("think", "thought"):
+        close_tok = f"</{tag}>"
+        if close_tok in cleaned.lower():
+            parts = re.split(close_tok, cleaned, flags=re.IGNORECASE)
+            reasoning_parts.extend(parts[:-1])
+            cleaned = parts[-1]
+
+    # Unclosed opening `<think>` or `<thought>` consuming remainder
+    for tag in ("think", "thought"):
+        open_tok = f"<{tag}>"
+        if open_tok in cleaned.lower():
+            unclosed_think = True
+            parts = re.split(open_tok, cleaned, maxsplit=1, flags=re.IGNORECASE)
+            cleaned = parts[0]
+            reasoning_parts.append(parts[1])
+
+    reasoning_text = "\n".join(p for p in reasoning_parts if p).strip()
+    final_text = cleaned.strip()
+    if not final_text and explicit_reasoning and not content.strip():
+        unclosed_think = True
+    return reasoning_text, final_text, unclosed_think
 
 
 # ---------------------------------------------------------------------------
@@ -723,22 +1114,33 @@ def grade_bbh_or_longctx(response: str, item: EvalItem) -> tuple[bool, dict[str,
 # Offline Curated Smoke Fixtures + Official Hugging Face Dataset Loaders
 # ---------------------------------------------------------------------------
 
-def _build_needle_haystack_item(idx: int, depth_pct: int, num_distractors: int = 28) -> EvalItem:
+def _build_needle_haystack_item(
+    idx: int,
+    depth_pct: int,
+    num_distractors: int = 28,
+    *,
+    target_context_tokens: Optional[int] = None,
+) -> EvalItem:
     secret_code = f"ULTRON-{7300 + idx * 137}-DELTA"
     filler = (
         "Quarterly infrastructure telemetry notes indicate balanced thermal dissipation across "
         "distributed compute clusters while scheduled storage checksums remain nominal. "
     )
-    chunks = [f"[Log Block {i:03d}] {filler}" for i in range(num_distractors)]
+    if target_context_tokens is not None and target_context_tokens > 0:
+        # ~32 tokens per filler block line -> scale distractor blocks to probe true deep context
+        est_tok_per_block = 32
+        num_distractors = max(12, int(round(max(256, target_context_tokens - 160) / est_tok_per_block)))
+    chunks = [f"[Log Block {i:04d}] {filler}" for i in range(num_distractors)]
     insert_at = max(0, min(len(chunks), int(round(len(chunks) * (depth_pct / 100.0)))))
     chunks.insert(
         insert_at,
         f"[PRIORITY ARCHIVE] The verified launch authorization passkey for Station Orion is {secret_code}.",
     )
     doc = "\n".join(chunks)
+    ctx_tag = f"_ctx{target_context_tokens}" if target_context_tokens else ""
     return EvalItem(
         suite="bbh_longctx",
-        item_id=f"needle_d{depth_pct}_{idx}",
+        item_id=f"needle_d{depth_pct}{ctx_tag}_{idx}",
         system_prompt="Read the entire document carefully and return only the exact requested value.",
         prompt=(
             f"Document:\n{doc}\n\n"
@@ -746,12 +1148,23 @@ def _build_needle_haystack_item(idx: int, depth_pct: int, num_distractors: int =
             "Reply with the exact passkey code only."
         ),
         reference=secret_code,
-        metadata={"sub_kind": "needle", "depth_pct": depth_pct, "context_chars": len(doc)},
+        metadata={
+            "sub_kind": "needle",
+            "depth_pct": depth_pct,
+            "context_chars": len(doc),
+            "target_context_tokens": target_context_tokens or int(len(doc) / 4),
+        },
         max_tokens=512,
     )
 
 
-def build_offline_fixtures(suite: str, limit: int) -> list[EvalItem]:
+def build_offline_fixtures(
+    suite: str,
+    limit: int,
+    *,
+    longctx_depths: Optional[list[int]] = None,
+    slot_ctx: Optional[int] = None,
+) -> list[EvalItem]:
     """Deterministic built-in fixtures for zero-network CI verification across all 9 frontier suites."""
     if suite == "mmlu_pro":
         items = [
@@ -911,10 +1324,26 @@ def build_offline_fixtures(suite: str, limit: int) -> list[EvalItem]:
         return items[:limit]
 
     if suite == "bbh_longctx":
-        items = [
-            _build_needle_haystack_item(0, 15, num_distractors=16),
-            _build_needle_haystack_item(1, 50, num_distractors=16),
-            _build_needle_haystack_item(2, 85, num_distractors=16),
+        if longctx_depths:
+            max_safe = (int(slot_ctx) - 512) if (slot_ctx and int(slot_ctx) > 1024) else None
+            depths_clean: list[int] = []
+            for raw_d in longctx_depths:
+                d_val = max(512, int(raw_d))
+                if max_safe is not None:
+                    d_val = min(d_val, max_safe)
+                depths_clean.append(d_val)
+            pcts = [15, 50, 85]
+            items = [
+                _build_needle_haystack_item(i, pcts[i % len(pcts)], target_context_tokens=d_val)
+                for i, d_val in enumerate(depths_clean)
+            ]
+        else:
+            items = [
+                _build_needle_haystack_item(0, 15, num_distractors=16),
+                _build_needle_haystack_item(1, 50, num_distractors=16),
+                _build_needle_haystack_item(2, 85, num_distractors=16),
+            ]
+        items.append(
             EvalItem(
                 suite="bbh_longctx",
                 item_id="toolcall_0",
@@ -923,8 +1352,8 @@ def build_offline_fixtures(suite: str, limit: int) -> list[EvalItem]:
                 reference=None,
                 metadata={"sub_kind": "tool_call", "required_fields": {"tool": "get_weather", "city": "Tokyo", "unit": "celsius"}},
                 max_tokens=128,
-            ),
-        ]
+            )
+        )
         return items[:limit]
 
     return []
@@ -937,16 +1366,18 @@ def load_frontier_suite_items(
     offline_fixtures: bool = False,
     seed: int = 42,
     hf_token: Optional[str] = None,
+    longctx_depths: Optional[list[int]] = None,
+    slot_ctx: Optional[int] = None,
 ) -> list[EvalItem]:
     """Load official Hugging Face evaluation dataset items (with clean fallback to built-in fixtures if offline)."""
     if offline_fixtures:
-        return build_offline_fixtures(suite, limit)
+        return build_offline_fixtures(suite, limit, longctx_depths=longctx_depths, slot_ctx=slot_ctx)
 
     try:
         from datasets import load_dataset
     except ImportError:
         print(f"[Eval:{suite}] `datasets` package not installed; falling back to built-in smoke fixtures.", flush=True)
-        return build_offline_fixtures(suite, limit)
+        return build_offline_fixtures(suite, limit, longctx_depths=longctx_depths, slot_ctx=slot_ctx)
 
     token = hf_token or os.environ.get("HF_TOKEN")
 
@@ -1232,11 +1663,27 @@ def load_frontier_suite_items(
 
         if suite == "bbh_longctx":
             items = []
-            # 1. Multi-Depth Needle-in-a-Haystack (5 depths testing Lost-in-the-Middle)
+            # 1. Multi-Depth Needle-in-a-Haystack (5 depths + optional deep context-length probes!)
             depths = [10, 30, 50, 70, 90]
-            n_needles = min(len(depths), max(3, limit // 4))
+            max_safe_ctx = int(slot_ctx * 0.75) if (slot_ctx and slot_ctx > 1024) else None
+            eff_ctx_depths: list[Optional[int]] = []
+            if longctx_depths:
+                for d_tok in longctx_depths:
+                    if d_tok > 0:
+                        capped = min(int(d_tok), max_safe_ctx) if max_safe_ctx else int(d_tok)
+                        if capped not in eff_ctx_depths:
+                            eff_ctx_depths.append(capped)
+            n_needles = min(max(len(depths), len(eff_ctx_depths)), max(3, limit // 4))
             for ni in range(n_needles):
-                items.append(_build_needle_haystack_item(ni, depths[ni % len(depths)], num_distractors=36))
+                tgt_ctx = eff_ctx_depths[ni % len(eff_ctx_depths)] if eff_ctx_depths else None
+                items.append(
+                    _build_needle_haystack_item(
+                        ni,
+                        depths[ni % len(depths)],
+                        num_distractors=36,
+                        target_context_tokens=tgt_ctx,
+                    )
+                )
             # 2. Strict JSON Tool-Call probes
             tool_probes = [
                 ("get_weather", {"tool": "get_weather", "city": "Tokyo", "unit": "celsius"}, "Call `get_weather` with `city`='Tokyo' and `unit`='celsius'. Return ONLY valid JSON with keys `tool`, `city`, `unit`."),
@@ -1289,17 +1736,32 @@ def load_frontier_suite_items(
 
 
 # ---------------------------------------------------------------------------
-# Concurrent OpenAI-Compatible Inference Client with Exact Hardware Telemetry
+# Concurrent OpenAI-Compatible Streaming SSE Client with Exact Hardware Telemetry
 # ---------------------------------------------------------------------------
+
+_VENDOR_STRIP_STAGES: tuple[tuple[str, ...], ...] = (
+    ("stream_options",),
+    ("reasoning_budget_tokens",),
+    ("chat_template_kwargs", "think"),
+    ("min_p", "top_k", "repeat_penalty"),
+    ("presence_penalty",),
+)
+
 
 def build_openai_telemetry_client(
     api_base_url: str,
     *,
     model: str = "ultronforge",
     api_key: Optional[str] = None,
-    timeout_sec: float = 240.0,
+    timeout_sec: float = 600.0,
+    eval_params: Optional[ResolvedEvalParams | dict[str, Any]] = None,
+    eval_mode: str = "full",
+    stream: Optional[bool] = None,
+    slot_ctx: Optional[int] = None,
+    enable_loop_guard: bool = True,
 ) -> Callable[[EvalItem], CompletionTelemetry]:
-    """Build a thread-safe OpenAI `/v1/chat/completions` client recording real decode/prefill tok/s & TTFT."""
+    """Build a thread-safe OpenAI `/v1/chat/completions` client with SSE streaming, dual-TTFT,
+    repetition-loop safety guard, and staged HTTP 400/422 vendor field stripping."""
     import httpx
 
     base = api_base_url.strip().rstrip("/")
@@ -1308,65 +1770,338 @@ def build_openai_telemetry_client(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
+    if isinstance(eval_params, ResolvedEvalParams):
+        params = eval_params
+    elif isinstance(eval_params, dict):
+        params = ResolvedEvalParams(
+            eval_mode=str(eval_params.get("eval_mode", eval_mode)),
+            thinking_mode=str(eval_params.get("thinking_mode", "auto")),
+            thinking_enabled=bool(eval_params.get("thinking_enabled", False)),
+            is_thinking_model=bool(eval_params.get("is_thinking_model", False)),
+            sampling_mode=str(eval_params.get("sampling_mode", "native")),
+            sampling_params=dict(eval_params.get("sampling_params") or {}),
+            extra_body=dict(eval_params.get("extra_body") or {}),
+            max_tokens_policy=eval_params.get("max_tokens_policy", "unlimited"),
+            reasoning_budget_policy=eval_params.get("reasoning_budget_policy", "unlimited"),
+            ctx_size_policy=eval_params.get("ctx_size_policy", "auto"),
+            native_ctx=eval_params.get("native_ctx"),
+            kv_cache_type=str(eval_params.get("kv_cache_type", "q8_0")),
+            stream=bool(eval_params.get("stream", True)),
+            detected_family=str(eval_params.get("detected_family", "generic")),
+        )
+    else:
+        params = resolve_model_eval_params(model_id=model, eval_mode=eval_mode)
+
+    use_stream = params.stream if stream is None else bool(stream)
+    unsupported_keys: set[str] = set()
+    unsupported_lock = threading.Lock()
+
+    def _build_payload(item: EvalItem, msgs: list[dict[str, str]]) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": msgs,
+            "stream": use_stream,
+        }
+        if use_stream:
+            payload["stream_options"] = {"include_usage": True}
+
+        # Apply sampling parameters from resolved native/deterministic config
+        for sk, sv in (params.sampling_params or {}).items():
+            if sv is not None:
+                payload[sk] = sv
+        payload.setdefault("temperature", 0.0)
+        payload.setdefault("top_p", 1.0)
+
+        # Apply thinking/template extra fields (e.g., chat_template_kwargs, think)
+        for ek, ev in (params.extra_body or {}).items():
+            if ev is not None:
+                payload[ek] = ev
+
+        # Output token length policy (uncapped in full mode!)
+        mt_pol = params.max_tokens_policy
+        if isinstance(mt_pol, int):
+            payload["max_tokens"] = int(mt_pol)
+        elif mt_pol == "item_default":
+            payload["max_tokens"] = int(item.max_tokens)
+        elif mt_pol == "unlimited":
+            if slot_ctx is not None and int(slot_ctx) > 512:
+                est_prompt_toks = max(16, int(sum(len(m["content"]) for m in msgs) / 3.2) + 64)
+                dyn_max = max(512, int(slot_ctx) - est_prompt_toks - 128)
+                payload["max_tokens"] = dyn_max
+            # Else omit `max_tokens` completely so remote runtimes let the model finish naturally!
+
+        # Reasoning budget policy (ZERO 65% throttle in full mode!)
+        rb_pol = params.reasoning_budget_policy
+        if isinstance(rb_pol, int):
+            payload["reasoning_budget_tokens"] = int(rb_pol)
+        elif rb_pol == "legacy_65pct":
+            eff_cap = int(payload.get("max_tokens", item.max_tokens))
+            payload["reasoning_budget_tokens"] = max(256, int(eff_cap * 0.65))
+
+        with unsupported_lock:
+            for uk in unsupported_keys:
+                payload.pop(uk, None)
+        return payload
+
+    def _strip_next_vendor_stage(payload: dict[str, Any], err_body: str) -> bool:
+        """Strip unsupported vendor fields on HTTP 400/422 in staged order; return True if any key was removed."""
+        err_low = (err_body or "").lower()
+        removed: list[str] = []
+        # 1. If server error explicitly names an unsupported vendor key, strip it immediately
+        all_vendor_keys = [k for grp in _VENDOR_STRIP_STAGES for k in grp]
+        for vk in all_vendor_keys:
+            if vk in payload and vk in err_low:
+                payload.pop(vk, None)
+                removed.append(vk)
+        if not removed:
+            # 2. Otherwise strip the next present staged group
+            for grp in _VENDOR_STRIP_STAGES:
+                present = [k for k in grp if k in payload]
+                if present:
+                    for k in present:
+                        payload.pop(k, None)
+                        removed.append(k)
+                    break
+        if removed:
+            with unsupported_lock:
+                unsupported_keys.update(removed)
+            return True
+        return False
+
+    def _finalize_telemetry(
+        *,
+        raw_content: str,
+        raw_reasoning: str,
+        p_toks: int,
+        c_toks: int,
+        elapsed: float,
+        ttft_ms: float,
+        ttft_answer_ms: float,
+        timings: dict[str, Any],
+        finish_reason: str,
+        loop_detected: bool,
+    ) -> CompletionTelemetry:
+        reasoning_text, final_text, unclosed_think = _split_reasoning_and_answer(raw_content, raw_reasoning)
+        # Keep full text usable by downstream extractors (`strip_thinking_blocks` handles both cleanly)
+        if final_text:
+            text_out = final_text if not raw_content.strip() else raw_content
+        elif raw_content.strip():
+            text_out = raw_content
+        else:
+            text_out = raw_reasoning
+
+        if not c_toks:
+            c_toks = max(1, int((len(raw_content) + len(raw_reasoning)) / 4))
+        if timings.get("predicted_per_second"):
+            dec_tps = float(timings["predicted_per_second"])
+        else:
+            gen_s = max(elapsed - (ttft_ms / 1000.0 if 0 < ttft_ms < elapsed * 1000.0 else 0.0), 1e-4)
+            dec_tps = c_toks / gen_s
+        if timings.get("prompt_per_second"):
+            pre_tps = float(timings["prompt_per_second"])
+        elif timings.get("prompt_ms") and p_toks:
+            pre_tps = p_toks / max(float(timings["prompt_ms"]) / 1000.0, 1e-4)
+        else:
+            pre_tps = (p_toks / max(ttft_ms / 1000.0, 1e-3)) if (p_toks and ttft_ms > 0) else 0.0
+        eff_ttft = float(timings["prompt_ms"]) if (not ttft_ms and timings.get("prompt_ms")) else ttft_ms
+        if eff_ttft <= 0:
+            eff_ttft = elapsed * 150.0
+        eff_ttft_ans = ttft_answer_ms if ttft_answer_ms > 0 else (eff_ttft if final_text else 0.0)
+
+        truncated = finish_reason == "length"
+        truncated_in_think = bool(truncated and (unclosed_think or not final_text))
+
+        return CompletionTelemetry(
+            text=text_out,
+            prompt_tokens=p_toks,
+            completion_tokens=c_toks,
+            elapsed_sec=elapsed,
+            decode_tok_s=dec_tps,
+            prefill_tok_s=pre_tps,
+            ttft_ms=eff_ttft,
+            ttft_answer_ms=eff_ttft_ans,
+            finish_reason=finish_reason,
+            reasoning_text=reasoning_text,
+            final_text=final_text,
+            thinking_chars=len(reasoning_text),
+            final_chars=len(final_text),
+            truncated=truncated,
+            truncated_in_think=truncated_in_think,
+            loop_detected=loop_detected,
+        )
+
     def _call(item: EvalItem) -> CompletionTelemetry:
         msgs = []
         if item.system_prompt:
             msgs.append({"role": "system", "content": item.system_prompt})
         msgs.append({"role": "user", "content": item.prompt})
-        # Reserve >=35% of `max_tokens` for the final answer on thinking models (Qwen3/4, DeepSeek-R1, Kimi)
-        # via `llama-server`'s native `reasoning_budget_tokens` so `<think>` never truncates the final answer!
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": msgs,
-            "temperature": 0.0,
-            "top_p": 1.0,
-            "max_tokens": item.max_tokens,
-            "stream": False,
-            "reasoning_budget_tokens": max(256, int(item.max_tokens * 0.65)),
-        }
+        payload = _build_payload(item, msgs)
+
         t0 = time.perf_counter()
         last_err: Optional[str] = None
         for attempt in range(3):
             try:
-                timeout_cfg = httpx.Timeout(connect=25.0, read=timeout_sec, write=30.0, pool=30.0)
+                timeout_cfg = httpx.Timeout(connect=30.0, read=timeout_sec, write=30.0, pool=30.0)
                 with httpx.Client(timeout=timeout_cfg) as client:
-                    resp = client.post(url, headers=headers, json=payload)
-                    if resp.status_code in (400, 422) and "reasoning_budget_tokens" in payload:
-                        payload = {k: v for k, v in payload.items() if k != "reasoning_budget_tokens"}
-                        resp = client.post(url, headers=headers, json=payload)
-                    resp.raise_for_status()
-                    body = resp.json()
-                elapsed = max(time.perf_counter() - t0, 1e-4)
-                choice = (body.get("choices") or [{}])[0]
-                msg = choice.get("message") or {}
-                finish_reason = str(choice.get("finish_reason") or "stop")
-                text = str(msg.get("content") or "")
-                # Support servers separating reasoning_content from content (llama-server --jinja)
-                if not text.strip() and msg.get("reasoning_content"):
-                    text = str(msg["reasoning_content"])
-                usage = body.get("usage") or {}
-                p_toks = int(usage.get("prompt_tokens") or 0)
-                c_toks = int(usage.get("completion_tokens") or max(1, len(text.split())))
-                timings = body.get("timings") or {}
-                if timings.get("predicted_per_second"):
-                    dec_tps = float(timings["predicted_per_second"])
-                else:
-                    dec_tps = c_toks / elapsed
-                if timings.get("prompt_per_second"):
-                    pre_tps = float(timings["prompt_per_second"])
-                else:
-                    pre_tps = (p_toks / max(elapsed * 0.15, 1e-3)) if p_toks else 0.0
-                ttft_ms = float(timings.get("prompt_ms") or (elapsed * 150.0))
-                return CompletionTelemetry(
-                    text=text,
-                    prompt_tokens=p_toks,
-                    completion_tokens=c_toks,
-                    elapsed_sec=elapsed,
-                    decode_tok_s=dec_tps,
-                    prefill_tok_s=pre_tps,
-                    ttft_ms=ttft_ms,
-                    finish_reason=finish_reason,
-                )
+                    # Staged 400/422 vendor field stripping loop
+                    for _ in range(len(_VENDOR_STRIP_STAGES) + 2):
+                        t0 = time.perf_counter()
+                        if payload.get("stream"):
+                            with client.stream("POST", url, headers=headers, json=payload) as resp:
+                                if resp.status_code in (400, 422):
+                                    err_txt = resp.read().decode("utf-8", errors="ignore")
+                                    if _strip_next_vendor_stage(payload, err_txt):
+                                        continue
+                                    resp.raise_for_status()
+                                resp.raise_for_status()
+                                ctype = (resp.headers.get("content-type") or "").lower()
+                                if "application/json" in ctype and "event-stream" not in ctype:
+                                    body = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                                    elapsed = max(time.perf_counter() - t0, 1e-4)
+                                    choice = (body.get("choices") or [{}])[0]
+                                    msg = choice.get("message") or {}
+                                    usage = body.get("usage") or {}
+                                    return _finalize_telemetry(
+                                        raw_content=str(msg.get("content") or ""),
+                                        raw_reasoning=str(msg.get("reasoning_content") or msg.get("reasoning") or ""),
+                                        p_toks=int(usage.get("prompt_tokens") or 0),
+                                        c_toks=int(usage.get("completion_tokens") or 0),
+                                        elapsed=elapsed,
+                                        ttft_ms=0.0,
+                                        ttft_answer_ms=0.0,
+                                        timings=body.get("timings") or {},
+                                        finish_reason=str(choice.get("finish_reason") or "stop"),
+                                        loop_detected=False,
+                                    )
+
+                                content_parts: list[str] = []
+                                reasoning_parts: list[str] = []
+                                finish_reason = "stop"
+                                usage: dict[str, Any] = {}
+                                timings: dict[str, Any] = {}
+                                t_first_tok: Optional[float] = None
+                                t_first_ans: Optional[float] = None
+                                in_inline_think = False
+                                inline_buf = ""
+                                loop_detected = False
+                                chars_since_loop_check = 0
+                                stream_tok_chunks = 0
+
+                                for raw_line in resp.iter_lines():
+                                    if not raw_line:
+                                        continue
+                                    ln = raw_line.strip()
+                                    if not ln.startswith("data:"):
+                                        continue
+                                    data_str = ln[5:].strip()
+                                    if data_str == "[DONE]":
+                                        break
+                                    try:
+                                        ev = json.loads(data_str)
+                                    except Exception:
+                                        continue
+                                    if isinstance(ev.get("usage"), dict) and ev["usage"]:
+                                        usage.update(ev["usage"])
+                                    if isinstance(ev.get("timings"), dict) and ev["timings"]:
+                                        timings.update(ev["timings"])
+                                    choices = ev.get("choices") or []
+                                    if not choices:
+                                        continue
+                                    ch0 = choices[0]
+                                    if ch0.get("finish_reason"):
+                                        finish_reason = str(ch0["finish_reason"])
+                                    delta = ch0.get("delta") or {}
+                                    r_piece = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                                    c_piece = delta.get("content") or ""
+                                    now = time.perf_counter()
+
+                                    if r_piece:
+                                        r_s = str(r_piece)
+                                        reasoning_parts.append(r_s)
+                                        stream_tok_chunks += 1
+                                        chars_since_loop_check += len(r_s)
+                                        if t_first_tok is None:
+                                            t_first_tok = now
+                                    if c_piece:
+                                        c_s = str(c_piece)
+                                        content_parts.append(c_s)
+                                        stream_tok_chunks += 1
+                                        chars_since_loop_check += len(c_s)
+                                        if t_first_tok is None:
+                                            t_first_tok = now
+                                        if t_first_ans is None:
+                                            inline_buf += c_s
+                                            low_ib = inline_buf.lower()
+                                            if "<think>" in low_ib or "<thought>" in low_ib:
+                                                in_inline_think = True
+                                            if in_inline_think:
+                                                if "</think>" in low_ib:
+                                                    after = re.split(r"</think>", inline_buf, flags=re.IGNORECASE)[-1]
+                                                    if after.strip():
+                                                        t_first_ans = now
+                                                        in_inline_think = False
+                                                elif "</thought>" in low_ib:
+                                                    after = re.split(r"</thought>", inline_buf, flags=re.IGNORECASE)[-1]
+                                                    if after.strip():
+                                                        t_first_ans = now
+                                                        in_inline_think = False
+                                            else:
+                                                if "</think>" in low_ib or "</thought>" in low_ib:
+                                                    after = re.split(r"</(?:think|thought)>", inline_buf, flags=re.IGNORECASE)[-1]
+                                                    if after.strip():
+                                                        t_first_ans = now
+                                                elif c_s.strip() and not inline_buf.lstrip().startswith("<"):
+                                                    t_first_ans = now
+
+                                    if enable_loop_guard and chars_since_loop_check >= 128:
+                                        chars_since_loop_check = 0
+                                        probe_str = "".join(content_parts[-120:]) if content_parts else "".join(reasoning_parts[-120:])
+                                        if detect_repetition_loop(probe_str):
+                                            loop_detected = True
+                                            finish_reason = "loop_abort"
+                                            break
+
+                                elapsed = max(time.perf_counter() - t0, 1e-4)
+                                ttft_ms = (t_first_tok - t0) * 1000.0 if t_first_tok is not None else 0.0
+                                ttft_ans_ms = (t_first_ans - t0) * 1000.0 if t_first_ans is not None else 0.0
+                                p_toks = int(usage.get("prompt_tokens") or 0)
+                                c_toks = int(usage.get("completion_tokens") or stream_tok_chunks)
+                                return _finalize_telemetry(
+                                    raw_content="".join(content_parts),
+                                    raw_reasoning="".join(reasoning_parts),
+                                    p_toks=p_toks,
+                                    c_toks=c_toks,
+                                    elapsed=elapsed,
+                                    ttft_ms=ttft_ms,
+                                    ttft_answer_ms=ttft_ans_ms,
+                                    timings=timings,
+                                    finish_reason=finish_reason,
+                                    loop_detected=loop_detected,
+                                )
+                        else:
+                            resp = client.post(url, headers=headers, json=payload)
+                            if resp.status_code in (400, 422):
+                                if _strip_next_vendor_stage(payload, resp.text):
+                                    continue
+                                resp.raise_for_status()
+                            resp.raise_for_status()
+                            body = resp.json()
+                            elapsed = max(time.perf_counter() - t0, 1e-4)
+                            choice = (body.get("choices") or [{}])[0]
+                            msg = choice.get("message") or {}
+                            usage = body.get("usage") or {}
+                            return _finalize_telemetry(
+                                raw_content=str(msg.get("content") or ""),
+                                raw_reasoning=str(msg.get("reasoning_content") or msg.get("reasoning") or ""),
+                                p_toks=int(usage.get("prompt_tokens") or 0),
+                                c_toks=int(usage.get("completion_tokens") or 0),
+                                elapsed=elapsed,
+                                ttft_ms=0.0,
+                                ttft_answer_ms=0.0,
+                                timings=body.get("timings") or {},
+                                finish_reason=str(choice.get("finish_reason") or "stop"),
+                                loop_detected=False,
+                            )
             except Exception as exc:
                 last_err = str(exc)
                 time.sleep(min(10.0, 2.0 * (attempt + 1)))
@@ -1430,19 +2165,67 @@ def run_frontier_benchmark_suite(
     generate_fn: Optional[Callable[[EvalItem], CompletionTelemetry]] = None,
     profile: str = "standard",
     suites: Optional[list[str]] = None,
-    concurrency: int = 4,
+    concurrency: int = 2,
     resume_dir: Optional[str | Path] = None,
     offline_fixtures: bool = False,
     api_key: Optional[str] = None,
+    api_model: Optional[str] = None,
     hf_token: Optional[str] = None,
     extra_telemetry: Optional[dict[str, Any]] = None,
+    eval_params: Optional[ResolvedEvalParams | dict[str, Any]] = None,
+    eval_mode: str = "full",
+    thinking: str = "auto",
+    sampling: str = "native",
+    max_tokens: str | int = "unlimited",
+    reasoning_budget: str | int = "unlimited",
+    ctx_size: str | int = "auto",
+    kv_cache: str = "q8_0",
+    slot_ctx: Optional[int] = None,
+    longctx_depths: Optional[list[int]] = None,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Execute the full 9-Suite Frontier Benchmark with concurrent workers and crash-safe per-item JSONL resume."""
+    """Execute the full 9-Suite Benchmark with uncapped full-mode defaults, concurrent workers, and JSONL resume."""
+    if isinstance(eval_params, ResolvedEvalParams):
+        resolved_params = eval_params
+    elif isinstance(eval_params, dict):
+        resolved_params = resolve_model_eval_params(
+            model_id=api_model or model_id,
+            eval_mode=str(eval_params.get("eval_mode", eval_mode)),
+            thinking=str(eval_params.get("thinking_mode", thinking)),
+            sampling=str(eval_params.get("sampling_mode", sampling)),
+            max_tokens=eval_params.get("max_tokens_policy", max_tokens),
+            reasoning_budget=eval_params.get("reasoning_budget_policy", reasoning_budget),
+            ctx_size=eval_params.get("ctx_size_policy", ctx_size),
+            kv_cache=str(eval_params.get("kv_cache_type", kv_cache)),
+        )
+        if eval_params.get("sampling_params"):
+            resolved_params.sampling_params = dict(eval_params["sampling_params"])
+        if eval_params.get("extra_body"):
+            resolved_params.extra_body = dict(eval_params["extra_body"])
+        if eval_params.get("native_ctx"):
+            resolved_params.native_ctx = eval_params["native_ctx"]
+    else:
+        resolved_params = resolve_model_eval_params(
+            model_id=api_model or model_id,
+            eval_mode=eval_mode,
+            thinking=thinking,
+            sampling=sampling,
+            max_tokens=max_tokens,
+            reasoning_budget=reasoning_budget,
+            ctx_size=ctx_size,
+            kv_cache=kv_cache,
+        )
+
     if generate_fn is None:
         if not api_base_url:
             raise ValueError("Either `api_base_url` or `generate_fn` must be provided.")
-        generate_fn = build_openai_telemetry_client(api_base_url, model=model_id, api_key=api_key)
+        generate_fn = build_openai_telemetry_client(
+            api_base_url,
+            model=api_model or model_id,
+            api_key=api_key,
+            eval_params=resolved_params,
+            slot_ctx=slot_ctx,
+        )
 
     prof_key = profile.lower().strip()
     if prof_key not in EVAL_PROFILES:
@@ -1465,7 +2248,6 @@ def run_frontier_benchmark_suite(
                 continue
             try:
                 rec = json.loads(raw_ln)
-                # Retry transient request errors cleanly on resume instead of locking them as 0% failures!
                 if rec.get("error"):
                     continue
                 key = (str(rec["suite"]), str(rec["item_id"]))
@@ -1481,8 +2263,12 @@ def run_frontier_benchmark_suite(
     all_decode_tps: list[float] = []
     all_prefill_tps: list[float] = []
     all_ttft_ms: list[float] = []
+    all_ttft_ans_ms: list[float] = []
     total_completion_tokens = 0
     total_errors = 0
+    total_truncated = 0
+    total_truncated_in_think = 0
+    total_loops = 0
 
     for suite in selected_suites:
         s_meta = FRONTIER_SUITE_CATALOG[suite]
@@ -1493,18 +2279,24 @@ def run_frontier_benchmark_suite(
             offline_fixtures=offline_fixtures,
             seed=seed,
             hf_token=hf_token,
+            longctx_depths=longctx_depths,
+            slot_ctx=slot_ctx,
         )
         pending = [it for it in items if (it.suite, it.item_id) not in completed_map]
         reused = len(items) - len(pending)
         print(
             f"[FrontierEval] Suite '{s_meta['display_name']}' ({suite}): {len(items)} items "
-            f"(resumed={reused}, pending={len(pending)}, concurrency={concurrency})...",
+            f"(resumed={reused}, pending={len(pending)}, concurrency={concurrency}, mode={resolved_params.eval_mode})...",
             flush=True,
         )
 
         def _eval_one(it: EvalItem) -> dict[str, Any]:
             tel = generate_fn(it)  # type: ignore[misc]
             passed, detail = (False, {"error": tel.error}) if tel.error else grade_eval_item(it, tel.text)
+            trunc = bool(tel.truncated or tel.finish_reason == "length")
+            trunc_think = bool(tel.truncated_in_think)
+            t_chars = int(tel.thinking_chars)
+            f_chars = int(tel.final_chars) if tel.final_chars else len(strip_thinking_blocks(tel.text))
             rec = {
                 "suite": it.suite,
                 "item_id": it.item_id,
@@ -1513,12 +2305,18 @@ def run_frontier_benchmark_suite(
                 "decode_tok_s": round(tel.decode_tok_s, 2),
                 "prefill_tok_s": round(tel.prefill_tok_s, 2),
                 "ttft_ms": round(tel.ttft_ms, 1),
+                "ttft_answer_ms": round(tel.ttft_answer_ms, 1),
                 "prompt_tokens": tel.prompt_tokens,
                 "completion_tokens": tel.completion_tokens,
                 "elapsed_sec": round(tel.elapsed_sec, 3),
                 "finish_reason": tel.finish_reason,
+                "truncated": trunc,
+                "truncated_in_think": trunc_think,
+                "loop_detected": bool(tel.loop_detected),
+                "thinking_chars": t_chars,
+                "final_chars": f_chars,
                 "error": tel.error,
-                "response_preview": tel.text[:220],
+                "response_preview": (tel.final_text or tel.text)[:220],
             }
             with write_lock:
                 with jsonl_path.open("a", encoding="utf-8") as fh:
@@ -1548,11 +2346,19 @@ def run_frontier_benchmark_suite(
         s_tps = [float(r["decode_tok_s"]) for r in s_recs if r.get("decode_tok_s", 0) > 0]
         s_pre = [float(r["prefill_tok_s"]) for r in s_recs if r.get("prefill_tok_s", 0) > 0]
         s_ttft = [float(r["ttft_ms"]) for r in s_recs if r.get("ttft_ms", 0) > 0]
+        s_ttft_ans = [float(r["ttft_answer_ms"]) for r in s_recs if r.get("ttft_answer_ms", 0) > 0]
         all_decode_tps.extend(s_tps)
         all_prefill_tps.extend(s_pre)
         all_ttft_ms.extend(s_ttft)
+        all_ttft_ans_ms.extend(s_ttft_ans)
         total_completion_tokens += sum(int(r.get("completion_tokens", 0)) for r in s_recs)
         total_errors += sum(1 for r in s_recs if r.get("error"))
+        s_trunc = sum(1 for r in s_recs if r.get("truncated") or r.get("finish_reason") == "length")
+        s_trunc_think = sum(1 for r in s_recs if r.get("truncated_in_think"))
+        s_loops = sum(1 for r in s_recs if r.get("loop_detected"))
+        total_truncated += s_trunc
+        total_truncated_in_think += s_trunc_think
+        total_loops += s_loops
 
         extra_suite: dict[str, Any] = {}
         if suite == "ifeval":
@@ -1579,38 +2385,62 @@ def run_frontier_benchmark_suite(
             "passed": n_pass,
             "total": n,
             "mean_decode_tok_s": round(statistics.mean(s_tps), 2) if s_tps else 0.0,
+            "truncation_count": s_trunc,
+            "loop_detected_count": s_loops,
             **extra_suite,
         }
         print(
             f"  -> {s_meta['display_name']}: {score_pct:.2f}% ± {se_pct:.2f}% ({n_pass}/{n}) | "
-            f"{suite_summaries[suite]['mean_decode_tok_s']:.1f} tok/s",
+            f"{suite_summaries[suite]['mean_decode_tok_s']:.1f} tok/s"
+            + (f" | trunc={s_trunc}" if s_trunc else "")
+            + (f" | loops={s_loops}" if s_loops else ""),
             flush=True,
         )
 
     elapsed_total = round(time.perf_counter() - t_start, 2)
     scores_list = [v["score"] for v in suite_summaries.values() if v["total"] > 0]
     overall_index = round(statistics.mean(scores_list), 2) if scores_list else 0.0
+    total_items_eval = sum(v["total"] for v in suite_summaries.values())
+    trunc_rate_pct = round((total_truncated / max(total_items_eval, 1)) * 100.0, 2)
 
     telemetry: dict[str, Any] = {
         "decode_tok_s_mean": round(statistics.mean(all_decode_tps), 2) if all_decode_tps else 0.0,
         "decode_tok_s_p50": round(statistics.median(all_decode_tps), 2) if all_decode_tps else 0.0,
         "prefill_tok_s_mean": round(statistics.mean(all_prefill_tps), 2) if all_prefill_tps else 0.0,
         "ttft_ms_p50": round(statistics.median(all_ttft_ms), 1) if all_ttft_ms else 0.0,
+        "ttft_answer_ms_p50": round(statistics.median(all_ttft_ans_ms), 1) if all_ttft_ans_ms else 0.0,
         "total_completion_tokens": total_completion_tokens,
-        "total_items_evaluated": sum(v["total"] for v in suite_summaries.values()),
+        "total_items_evaluated": total_items_eval,
         "total_errors": total_errors,
+        "truncation_count": total_truncated,
+        "truncation_in_think_count": total_truncated_in_think,
+        "truncation_rate_pct": trunc_rate_pct,
+        "loop_detected_count": total_loops,
+        "eval_mode": resolved_params.eval_mode,
+        "thinking_mode": resolved_params.thinking_mode,
+        "thinking_enabled": resolved_params.thinking_enabled,
+        "sampling_mode": resolved_params.sampling_mode,
+        "sampling_params": dict(resolved_params.sampling_params),
+        "ctx_per_slot": slot_ctx,
+        "native_ctx": resolved_params.native_ctx,
+        "kv_cache_type": resolved_params.kv_cache_type,
         "eval_duration_sec": elapsed_total,
     }
     if extra_telemetry:
         telemetry.update(extra_telemetry)
 
     report = {
-        "schema_version": "ultronforge_frontier_eval_v4.0",
+        "schema_version": "ultronforge_frontier_eval_v5.1",
         "ultronforge_version": __version__,
         "evaluated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "model_id": model_id,
         "profile": prof_key,
         "overall_score": overall_index,
+        "eval_config": {
+            **resolved_params.to_dict(),
+            "ctx_per_slot": telemetry.get("ctx_per_slot"),
+            "api_model": api_model or model_id,
+        },
         "suites": suite_summaries,
         "telemetry": telemetry,
         "artifacts": {

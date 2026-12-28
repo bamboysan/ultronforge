@@ -135,6 +135,7 @@ import os, re
 
 MODEL_INPUT = ""  # @param {type:"string"}
 OUTPUT_FORMAT = "ULTRON_GGUF_DYNAMIC"  # @param ["ULTRON_GGUF_DYNAMIC", "Q4_K_M", "IQ4_XS", "IQ4_NL", "Q5_K_M", "Q6_K", "Q8_0", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "FULL_BF16", "AUTO"]
+COMPRESSION_TIER = "balanced_parity"  # @param ["balanced_parity", "ultra_fidelity", "vram_24gb_fit"]
 TARGET_SIZE_GB = 0.0  # @param {type:"number"}
 IMATRIX_MODE = "gpu_only"  # @param ["gpu_only", "auto", "cpu", "off"]
 ENABLE_AGD = True  # @param {type:"boolean"}
@@ -196,6 +197,8 @@ recipe = ForgeRecipe(
     publish=PublishConfig(push_to_hub=bool(hub_target), hub_repo_id=hub_target, private=PRIVATE_HF_REPO),
 )
 _target_gb = float(globals().get("TARGET_SIZE_GB", 0.0) or 0.0)
+_comp_tier = str(globals().get("COMPRESSION_TIER", "balanced_parity") or "balanced_parity").strip()
+recipe.compress.tier = _comp_tier
 _imat_mode = str(globals().get("IMATRIX_MODE", "gpu_only") or "gpu_only").strip().lower()
 _enable_agd = bool(globals().get("ENABLE_AGD", True))
 recipe.compress.quantization = QuantizationConfig(
@@ -230,16 +233,25 @@ if hub_target:
 print("=" * 72, flush=True)
 '''
 
-    c4 = f'''# @title 4. Run 9-Suite Benchmark & Update Hugging Face Evaluation Results (GGUF / HF)
+    c4 = f'''# @title 4. Run 9-Suite Benchmark & Update Hugging Face Evaluation Results (GGUF / HF / Remote API)
 import importlib, os, subprocess, sys
 from pathlib import Path
 
 MODEL_TO_EVAL = ""  # @param {{type:"string"}}
 GGUF_FILE_PATTERN = ""  # @param {{type:"string"}}
 EVAL_PROFILE = "standard"  # @param ["quick", "standard", "full"]
+EVAL_MODE = "full"  # @param ["full", "legacy_capped"]
+THINKING = "auto"  # @param ["auto", "on", "off"]
+SAMPLING = "native"  # @param ["native", "deterministic"]
+MAX_TOKENS = "unlimited"  # @param {{type:"string"}}
+REASONING_BUDGET = "unlimited"  # @param {{type:"string"}}
 SUITES = "all"  # @param {{type:"string"}}
-CONCURRENCY = 2  # @param {{type:"integer"}}
-CTX_SIZE = 8192  # @param {{type:"integer"}}
+CONCURRENCY = 0  # @param {{type:"integer"}}
+CTX_SIZE = "auto"  # @param {{type:"string"}}
+KV_CACHE = "q8_0"  # @param ["q8_0", "f16", "q4_0"]
+API_URL = ""  # @param {{type:"string"}}
+API_KEY = ""  # @param {{type:"string"}}
+API_MODEL = ""  # @param {{type:"string"}}
 MEASURE_WIKITEXT2_PPL = True  # @param {{type:"boolean"}}
 AUTO_PUBLISH_TO_HF = True  # @param {{type:"boolean"}}
 MOUNT_GOOGLE_DRIVE_EVAL = True  # @param {{type:"boolean"}}
@@ -277,22 +289,38 @@ if not target_eval:
             local_eval_override = _last_art
     elif _last_art and Path(_last_art).exists():
         target_eval = _last_art
+    elif API_MODEL.strip():
+        target_eval = API_MODEL.strip()
     else:
         raise ValueError(
             "Paste ANY Hugging Face Repo URL (https://huggingface.co/user/model-GGUF), Repo ID (user/model), "
-            "or local .gguf / safetensors path into MODEL_TO_EVAL!"
+            "or local .gguf / safetensors path into MODEL_TO_EVAL (or specify API_URL + API_MODEL)!"
         )
 
 suite_list = None if SUITES.strip().lower() in ("", "all") else [s.strip() for s in SUITES.split(",") if s.strip()]
-print(f"[UltronForge Eval v{__version__}] Benchmarking '{{target_eval}}' | profile={{EVAL_PROFILE}} | concurrency={{CONCURRENCY}} | publish_to_hf={{AUTO_PUBLISH_TO_HF}}", flush=True)
+_conc = int(CONCURRENCY) if int(CONCURRENCY) > 0 else None
+print(
+    f"[UltronForge Eval v{__version__}] Benchmarking '{{target_eval}}' | profile={{EVAL_PROFILE}} | mode={{EVAL_MODE}} | "
+    f"thinking={{THINKING}} | sampling={{SAMPLING}} | ctx={{CTX_SIZE}} | kv={{KV_CACHE}} | concurrency={{_conc or 'auto'}} | publish_to_hf={{AUTO_PUBLISH_TO_HF}}",
+    flush=True,
+)
 
 eval_report = evaluate_hf_repo(
     target_eval,
     profile=EVAL_PROFILE,
     suites=suite_list,
     publish_to_hf=bool(AUTO_PUBLISH_TO_HF),
-    concurrency=int(CONCURRENCY),
-    ctx_size=int(CTX_SIZE),
+    concurrency=_conc,
+    ctx_size=str(CTX_SIZE).strip() or "auto",
+    kv_cache=str(KV_CACHE).strip() or "q8_0",
+    eval_mode=str(EVAL_MODE).strip() or "full",
+    thinking=str(THINKING).strip() or "auto",
+    sampling=str(SAMPLING).strip() or "native",
+    max_tokens=str(MAX_TOKENS).strip() or "unlimited",
+    reasoning_budget=str(REASONING_BUDGET).strip() or "unlimited",
+    api_url=API_URL.strip() or None,
+    api_key=API_KEY.strip() or None,
+    api_model=API_MODEL.strip() or None,
     measure_ppl=bool(MEASURE_WIKITEXT2_PPL),
     backend=EVAL_BACKEND,
     trust_remote_code=bool(TRUST_REMOTE_CODE_EVAL or globals().get("TRUST_REMOTE_CODE", False)),
@@ -311,7 +339,8 @@ if "suites" in eval_report:
     print("-" * 78, flush=True)
     print(f"  UNWEIGHTED MEAN SCORE    : {{eval_report['overall_score']:.2f}} / 100", flush=True)
     print(f"  Decode Speed (Mean/P50)  : {{tel.get('decode_tok_s_mean', 0):.2f}} / {{tel.get('decode_tok_s_p50', 0):.2f}} tok/s", flush=True)
-    print(f"  Prefill Speed / TTFT P50 : {{tel.get('prefill_tok_s_mean', 0):.1f}} tok/s | {{tel.get('ttft_ms_p50', 0):.1f}} ms", flush=True)
+    print(f"  TTFT Token / Answer P50  : {{tel.get('ttft_ms_p50', 0):.1f}} ms / {{tel.get('ttft_answer_ms_p50', 0):.1f}} ms", flush=True)
+    print(f"  Truncation / Loop Rate   : {{tel.get('truncation_rate_pct', 0):.2f}}% ({{tel.get('truncation_count', 0)}} trunc, {{tel.get('loop_detected_count', 0)}} loops)", flush=True)
     print(f"  WikiText-2 Perplexity    : {{tel.get('wikitext2_ppl', 'N/A')}}", flush=True)
     print(f"  Artifact / Peak GPU VRAM : {{tel.get('artifact_size_gb', 0):.2f}} GB / {{tel.get('vram_used_gb', 0):.2f}} GB ({{tel.get('gpu_name', 'N/A')}})", flush=True)
     if eval_report.get("hf_publish"):

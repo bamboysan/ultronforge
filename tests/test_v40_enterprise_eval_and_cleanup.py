@@ -759,7 +759,11 @@ def test_v423_eval_fingerprint_resets_stale_jsonl_and_sends_reasoning_budget(tmp
     th = threading.Thread(target=srv.serve_forever, daemon=True)
     th.start()
     try:
-        call = build_openai_telemetry_client(f"http://127.0.0.1:{port}/v1")
+        call = build_openai_telemetry_client(
+            f"http://127.0.0.1:{port}/v1",
+            eval_mode="legacy_capped",
+            stream=False,
+        )
         tel = call(EvalItem(suite="mmlu_pro", item_id="t0", prompt="Q?", max_tokens=1536))
         assert tel.text == "Answer: B"
         assert "reasoning_budget_tokens" in seen_payloads[0]

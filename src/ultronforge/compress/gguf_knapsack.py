@@ -417,6 +417,34 @@ class KnapsackMixedPrecisionPlan:
         }
 
 
+VRAM_24GB_FIT_TARGET_GB: float = 21.0
+
+
+def resolve_tier_target_gb(
+    tier: str,
+    total_params_b: float,
+    *,
+    explicit_target_gb: Optional[float] = None,
+    explicit_target_bpw: Optional[float] = None,
+) -> tuple[Optional[float], Optional[float]]:
+    """Resolve effective `(target_gb, target_bpw)` for a compression tier (including `vram_24gb_fit`).
+
+    For `vram_24gb_fit`, targets ~21.0 GB (range 20.5-21.5 GB) so 35B-56B MoE + PLE models fit 100%
+    on 24 GB GPUs alongside a Q8_0 KV cache, while capping smaller checkpoints at Q8_0 (~8.5 bpw).
+    """
+    if explicit_target_gb is not None or explicit_target_bpw is not None:
+        return explicit_target_gb, explicit_target_bpw
+    t_low = str(tier or "balanced_parity").strip().lower()
+    if t_low == "vram_24gb_fit":
+        q8_cap_gb = max(1.0, (float(total_params_b) * 8.5) / 8.0)
+        return round(min(VRAM_24GB_FIT_TARGET_GB, q8_cap_gb), 2), None
+    if t_low == "ultra_fidelity":
+        return None, 5.5
+    if t_low == "max_compression":
+        return None, 2.35
+    return None, 2.85
+
+
 def profile_checkpoint_for_knapsack(
     source_dir: str | Path,
     *,

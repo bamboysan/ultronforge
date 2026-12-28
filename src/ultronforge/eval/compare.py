@@ -146,6 +146,10 @@ def compare_eval_reports(
     size_b = _num(tel_b, "artifact_size_gb")
     ppl_a = _num(tel_a, "wikitext2_ppl")
     ppl_b = _num(tel_b, "wikitext2_ppl")
+    trunc_a = _num(tel_a, "truncation_rate_pct")
+    trunc_b = _num(tel_b, "truncation_rate_pct")
+    ttft_ans_a = _num(tel_a, "ttft_answer_ms_p50")
+    ttft_ans_b = _num(tel_b, "ttft_answer_ms_p50")
 
     return {
         "baseline_label": label_a,
@@ -188,6 +192,16 @@ def compare_eval_reports(
                 "baseline": ppl_a,
                 "candidate": ppl_b,
                 "delta": round(ppl_b - ppl_a, 4) if (ppl_a is not None and ppl_b is not None) else None,
+            },
+            "truncation_rate_pct": {
+                "baseline": trunc_a,
+                "candidate": trunc_b,
+                "delta_pct": round(trunc_b - trunc_a, 2) if (trunc_a is not None and trunc_b is not None) else None,
+            },
+            "ttft_answer_ms_p50": {
+                "baseline": ttft_ans_a,
+                "candidate": ttft_ans_b,
+                "delta_ms": round(ttft_ans_b - ttft_ans_a, 1) if (ttft_ans_a is not None and ttft_ans_b is not None) else None,
             },
         },
     }
@@ -286,5 +300,12 @@ def render_comparison_markdown(comp: dict[str, Any]) -> str:
         lines.append(
             f"| Peak GPU VRAM | {vr['baseline']:.2f} GB | {vr['candidate']:.2f} GB | {sign}{vr['delta_gb']:.2f} GB |"
         )
+
+    tr = s.get("truncation_rate_pct") or {}
+    if tr.get("baseline") is not None or tr.get("candidate") is not None:
+        ta = f"{tr['baseline']:.2f}%" if tr.get("baseline") is not None else "N/A"
+        tb = f"{tr['candidate']:.2f}%" if tr.get("candidate") is not None else "N/A"
+        td = f"{'+' if (tr['delta_pct'] or 0) > 0 else ''}{tr['delta_pct']:.2f}%" if tr.get("delta_pct") is not None else "—"
+        lines.append(f"| Truncation Rate ↓ | {ta} | {tb} | {td} |")
 
     return "\n".join(lines) + "\n"
