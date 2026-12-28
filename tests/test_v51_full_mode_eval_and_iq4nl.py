@@ -513,9 +513,12 @@ def test_remote_api_url_with_api_key_api_model_and_cli_flags(tmp_path: Path) -> 
         srv.server_close()
 
     # Verify CLI exposes all new flags without breaking backward compatibility
+    import re
+
     runner = CliRunner()
-    help_res = runner.invoke(cli_app, ["eval-hf", "--help"])
+    help_res = runner.invoke(cli_app, ["eval-hf", "--help"], env={"NO_COLOR": "1", "TERM": "dumb"})
     assert help_res.exit_code == 0
+    clean_help = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", help_res.stdout)
     for flag in (
         "--eval-mode",
         "--thinking",
@@ -529,7 +532,7 @@ def test_remote_api_url_with_api_key_api_model_and_cli_flags(tmp_path: Path) -> 
         "--api-url",
         "--api-key",
     ):
-        assert flag in help_res.stdout, f"Missing CLI flag {flag} in eval-hf --help"
+        assert flag in clean_help, f"Missing CLI flag {flag} in eval-hf --help"
 
 
 # ---------------------------------------------------------------------------
