@@ -1,6 +1,6 @@
 """UltronForge: Automated GGUF / FP8 LLM quantization pipeline, 9-suite benchmark runner, and Hugging Face Hub publisher."""
 
-__version__ = "5.1.1"
+__version__ = "5.2.0"
 
 from ultronforge.config import ForgeRecipe
 

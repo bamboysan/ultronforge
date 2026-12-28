@@ -2,6 +2,20 @@
 
 All notable engineering changes to **UltronForge** are recorded here factually without unverified performance claims.
 
+## [5.2.0] - 2026-12-28 (Uncapped Native Evaluation, Streaming SSE Dual-TTFT, Modelfile/Server Parity & IQ4_NL Refinement)
+### Added & Improved
+- **Uncapped Full-Mode Evaluation Engine (`eval/frontier_suite.py`, `eval/hf_evaluator.py`, `eval/compare.py`, `cli.py`, `hub/publisher.py`):**
+  - Added universal `resolve_model_eval_params(...)` inspecting `generation_config.json`, `config.json`, `tokenizer_config.json`, and standalone GGUF metadata (`read_gguf_metadata`), auto-detecting thinking models and resolving native sampling parameters without artificial `max_tokens` (`512`–`2048`) or 65% `reasoning_budget_tokens` caps in default `--eval-mode full`.
+  - Switched `build_openai_telemetry_client` to SSE streaming (`stream=True`, 600s read timeout) with dual TTFT (`ttft_ms` and `ttft_answer_ms`), separate `reasoning_content` / `<think>` vs final answer telemetry, staged HTTP 400/422 vendor-field stripping, and a repetition-loop safety abort guard (`loop_detected=True`).
+  - Added VRAM-aware per-slot context & concurrency planning (`resolve_vram_aware_ctx_and_concurrency`), new CLI options (`--eval-mode`, `--thinking`, `--sampling`, `--max-tokens`, `--reasoning-budget`, `--ctx-size`, `--kv-cache`, `--api-model`, `--longctx-depths`), and truncation/config transparency tables in `eval_summary.json`, `ultronforge compare`, and HF README scorecards.
+- **Native Ollama `Modelfile` & Server Parity (`compress/quantize.py`, `serve/server.py`, `runner.py`):**
+  - Updated `generate_ollama_modelfile` to raise default `num_ctx` to `32768` (clamped to `max_position_embeddings`), emit native sampling `PARAMETER` directives from `generation_config.json`, and omit `TEMPLATE` on modern thinking/tool architectures so Ollama preserves embedded GGUF `tokenizer.chat_template`.
+  - Updated `ChatCompletionRequest` / `CompletionRequest` in `server.py` to default `max_tokens=None`, forward `top_k`, `min_p`, `repeat_penalty`, `presence_penalty`, `reasoning_effort`, `think`, and `chat_template_kwargs`, and preserve `reasoning_content` across JSON and SSE responses.
+- **Compression Fidelity & Transparency (`compress/gguf_obc.py`, `gguf_brecq.py`, `gguf_jsd.py`, `gguf_stream_writer.py`, `gguf_knapsack.py`, `config.py`, `core/estimator.py`, `runner.py`):**
+  - Added bit-exact `IQ4_NL` (`QK=32`, `KVALUES_IQ4NL`) pack/unpack, OBC, DCD, and scale self-distillation, registered across Fase 2 BRECQ, Fase 4 JSD, and Direct-GGUF streaming.
+  - Replaced silent Fase 2 (`brecq_refiner`) and Fase 4 (`jsd_distillation`) exception catches with structured `{"enabled", "applied", "reason", "error", "patched_tensors", ...}` records persisted in `ultron_run_summary.json` and `ultron_manifest.json`.
+  - Added the optional `vram_24gb_fit` compression tier (`~21.0 GB` target via `--tier vram_24gb_fit`) and synced Colab notebooks (`run_ultronforge_colab.ipynb`, `serve_ultronforge_colab.ipynb`).
+
 ## [5.1.1] - 2026-12-19 (Security Hardening)
 ### Security & Fixed
 - **Eliminated `shell=True` in `runner.py` (`_run_live_cmd`):** Converted all `git`, `cmake`, `convert_hf_to_gguf.py`, `llama-imatrix`, and `llama-quantize` invocations (via new `KnapsackMixedPrecisionPlan.to_llama_quantize_argv()`) to explicit `list[str]` argv calls with `shell=False` and `stdin=subprocess.DEVNULL`.

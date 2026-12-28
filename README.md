@@ -5,7 +5,7 @@
 **Automated GGUF / FP8 quantization pipeline, 9-suite benchmark runner, head-to-head comparator, and Hugging Face Hub publisher.**
 
 <p>
-  <a href="https://github.com/bamboysan/ultronforge/releases/tag/v5.1.1"><img src="https://img.shields.io/badge/Release-v5.1.1-111827?style=for-the-badge&logo=github&logoColor=white" alt="Release v5.1.1" /></a>
+  <a href="https://github.com/bamboysan/ultronforge/releases/tag/v5.2.0"><img src="https://img.shields.io/badge/Release-v5.2.0-111827?style=for-the-badge&logo=github&logoColor=white" alt="Release v5.2.0" /></a>
   <a href="https://github.com/bamboysan/ultronforge/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/bamboysan/ultronforge/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-16A34A?style=for-the-badge" alt="MIT License" /></a>
 </p>
@@ -56,7 +56,7 @@ flowchart LR
 3. **Optional Functional MoE Compaction (`gguf_reap.py`):**
    - `O(1 layer)` shard-streaming expert compaction with closed-form `W_down` gain scaling; activates only when the target bit budget falls below `1.85 bpw`.
 4. **In-Place GGUF Refinement (`gguf_obc.py`, `gguf_brecq.py`, `gguf_jsd.py`):**
-   - Optional in-place patching of `Q2_K`, `IQ4_XS`, `Q4_K`, `Q6_K`, and `Q8_0` blocks via Cholesky OBC, Discrete Coordinate Descent, Coupled Attention / SwiGLU / Shared-Expert BRECQ (patches accepted only when calibration MSE decreases), and 1-homogeneous FP16 superblock scale + RMSNorm JSD refinement (with `step=0` held-out rollback).
+   - Optional in-place patching of `Q2_K`, `IQ4_NL`, `IQ4_XS`, `Q4_K`, `Q6_K`, and `Q8_0` blocks via Cholesky OBC, Discrete Coordinate Descent, Coupled Attention / SwiGLU / Shared-Expert BRECQ (patches accepted only when calibration MSE decreases), and 1-homogeneous FP16 superblock scale + RMSNorm JSD refinement (with `step=0` held-out rollback).
 5. **Direct GGUF v3 Streaming & Storage Management (`gguf_stream_writer.py`, `runner.py`):**
    - Optional `--direct-gguf` writes quantized GGUF v3 tensors layer-by-layer without an intermediate BF16 GGUF file.
    - Dual-volume `DiskGuard` routes source downloads, intermediate files, and staging across local NVMe and mounted external storage with per-shard crash recovery.
@@ -168,9 +168,9 @@ python -m ultronforge.runner \
 # Verify GGUF v2/v3 binary header and per-type quantization histogram
 ultronforge verify ./path/to/model.gguf
 
-# Run 9-suite evaluation (supports --gguf-pattern for multi-GGUF repos) and optionally update HF README.md
+# Run 9-suite evaluation in full uncapped native mode (supports --gguf-pattern & remote --api-url/--api-model)
 ultronforge eval-hf "https://huggingface.co/username/model-gguf" \
-  --profile standard --concurrency 2 --publish-to-hf
+  --profile standard --eval-mode full --thinking auto --sampling native --ctx-size auto --kv-cache q8_0 --publish-to-hf
 
 # Compare two eval_summary.json runs side-by-side and export a Markdown H2H table
 ultronforge compare runs/baseline/eval_summary.json runs/candidate/eval_summary.json -o comparison.md
@@ -197,7 +197,7 @@ ultronforge bench --gguf-arena --seed 42 -o runs/bench_gguf
 - **Information-Theoretic Trade-off:** Lower bit-widths reduce precision. In practice, quality degradation increases noticeably below ~3.0 bpw, especially on multi-step math, strict instruction following, and competitive coding.
 - **No Unverified Claims:** Synthetic micro-benchmark ratios (`ultronforge bench --gguf-arena`) do not transfer 1:1 to real 30B–600B checkpoints; always compare against a baseline using `ultronforge eval-hf --profile standard` or `full`.
 - **VRAM Offloading:** Checkpoints larger than available GPU VRAM (including models with large `per_layer_token_embd` tables) require partial CPU offloading, which reduces decoding throughput relative to full-VRAM residency.
-- **In-Place BRECQ Scope:** Currently supports standard GQA attention, per-tensor Q/K/V on hybrid gated-Q layers, Dense SwiGLU MLP, and MoE Shared Experts (`Q2_K`, `IQ4_XS`, `Q4_K`, `Q6_K`, `Q8_0`); 3D fused routed expert banks rely on AGD + `imatrix` + `llama-quantize`.
+- **In-Place BRECQ Scope:** Currently supports standard GQA attention, per-tensor Q/K/V on hybrid gated-Q layers, Dense SwiGLU MLP, and MoE Shared Experts (`Q2_K`, `IQ4_NL`, `IQ4_XS`, `Q4_K`, `Q6_K`, `Q8_0`); 3D fused routed expert banks rely on AGD + `imatrix` + `llama-quantize`.
 
 ---
 
