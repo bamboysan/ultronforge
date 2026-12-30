@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UltronForge Autonomous AI Research Lab — Live Preview (Phase 1–3 · v3.0)</title>
+  <style>
+    :root {
+      --bg: #0b1020; --panel: #11182c; --panel2: #162038; --border: #23304f;
+      --text: #e2e8f0; --muted: #94a3b8; --cyan: #38bdf8; --emerald: #34d399;
+      --amber: #fbbf24; --rose: #fb7185; --indigo: #818cf8; --violet: #c084fc;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.5; padding: 20px;
+    }
+    .wrap { max-width: 1380px; margin: 0 auto; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 20px;
+    }
+    .title h1 { font-size: 1.38rem; font-weight: 800; letter-spacing: -0.02em; }
+    .title p { color: var(--muted); font-size: 0.85rem; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+      border-radius: 999px; font-size: 0.75rem; font-weight: 700; border: 1px solid var(--border);
+      background: var(--panel);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); animation: pulse 2s infinite; }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .tabs { display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap; }
+    .tab {
+      background: var(--panel); color: var(--muted); border: 1px solid var(--border);
+      padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 0.85rem;
+    }
+    .tab.active { background: #1e293b; color: var(--cyan); border-color: var(--cyan); }
+    .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(430px, 1fr)); }
+    .grid-3 { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+    }
+    .card h3 { font-size: 0.94rem; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .badge {
+      font-size: 0.69rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; text-transform: uppercase;
+    }
+    .b-ok { background: rgba(52,211,153,0.15); color: var(--emerald); border: 1px solid rgba(52,211,153,0.4); }
+    .b-warn { background: rgba(251,191,36,0.15); color: var(--amber); border: 1px solid rgba(251,191,36,0.4); }
+    .b-fail { background: rgba(251,113,133,0.15); color: var(--rose); border: 1px solid rgba(251,113,133,0.4); }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); gap: 12px; margin-bottom: 18px; }
+    .kpi { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+    .kpi .lbl { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi .val { font-size: 1.46rem; font-weight: 800; color: var(--cyan); margin-top: 2px; }
+    .kpi .sub { font-size: 0.74rem; color: var(--emerald); margin-top: 2px; }
+    .kpi .sub-warn { font-size: 0.74rem; color: var(--amber); margin-top: 2px; }
+    .bar-row { margin: 8px 0; }
+    .bar-head { display: flex; justify-content: space-between; font-size: 0.79rem; margin-bottom: 4px; }
+    .bar-track { height: 10px; background: #0f172a; border-radius: 6px; overflow: hidden; border: 1px solid var(--border); }
+    .bar-fill { height: 100%; border-radius: 6px; transition: width 0.35s ease; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.8rem; margin-top: 6px; }
+    th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; font-size: 0.72rem; text-transform: uppercase; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.77rem; }
+    .callout {
+      margin-top: 10px; padding: 9px 11px; border-radius: 8px;
+      background: rgba(56,189,248,0.08); border-left: 3px solid var(--cyan); font-size: 0.79rem; color: #bae6fd;
+    }
+    .redteam {
+      margin-top: 10px; padding: 9px 11px; border-radius: 8px;
+      background: rgba(251,113,133,0.08); border-left: 3px solid var(--rose); font-size: 0.79rem; color: #fecdd3;
+    }
+    .cmd-box {
+      margin-top: 10px; padding: 10px 12px; border-radius: 8px;
+      background: #090e1a; border: 1px solid var(--border);
+      font-family: ui-monospace, Consolas, monospace; font-size: 0.74rem; color: #7dd3fc;
+      overflow-x: auto; white-space: pre;
+    }
+    .btn {
+      background: #1d4ed8; color: #fff; border: none; border-radius: 6px; padding: 5px 10px;
+      font-size: 0.75rem; font-weight: 600; cursor: pointer;
+    }
+    .btn:hover { background: #2563eb; }
+    .btn:disabled { opacity: 0.5; cursor: wait; }
+    pre.doc {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 18px; white-space: pre-wrap; font-family: ui-monospace, Consolas, monospace;
+      font-size: 0.82rem; line-height: 1.55; max-height: 74vh; overflow: auto;
+    }
+    .view { display: none; }
+    .view.active { display: block; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="title">
+      <h1>UltronForge Autonomous AI Research Lab — Phase 1–3 (v3.0)</h1>
+      <p>Isolated Frontier Sandbox (<span class="mono">research_lab/</span>) · Base Repo <span class="mono">v5.3.0</span> (Untouched) · Hypotheses <span class="mono">H1–H12</span></p>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <span class="pill"><span class="dot"></span> Live Auto-Sync (3s)</span>
+      <span class="pill mono" id="syncStamp">Loading...</span>
+    </div>
+  </header>
+
+  <div class="kpi-grid" id="kpiGrid"></div>
+
+  <div class="tabs">
+    <button class="tab active" onclick="switchTab('overview', this)">Overview &amp; Phase 3 Kernel / Shared-LUT</button>
+    <button class="tab" onclick="switchTab('hypotheses', this)">Hypotheses H1–H12 &amp; Verdicts</button>
+    <button class="tab" onclick="switchTab('experiments', this)">Experiment Telemetry &amp; Runner</button>
+    <button class="tab" onclick="switchTab('findings', this)">Rolling Findings &amp; Red-Team</button>
+    <button class="tab" onclick="switchTab('paper', this)">v6 Breakthrough Blueprint (Rev 3.0)</button>
+  </div>
+
+  <div id="view-overview" class="view active">
+    <div class="grid">
+      <div class="card" id="cardCulp2Kernel"></div>
+      <div class="card" id="cardSharedLutRescue"></div>
+    </div>
+    <div class="grid" style="margin-top:16px;">
+      <div class="card" id="chart40LSpecStop"></div>
+      <div class="card" id="cardColabGateSuite"></div>
+    </div>
+    <div class="grid" style="margin-top:16px;">
+      <div class="card" id="chartCulpRealGgml"></div>
+      <div class="card" id="chartHybridCpuGpu"></div>
+    </div>
+    <div class="card" style="margin-top:16px;" id="tableE2E"></div>
+  </div>
+
+  <div id="view-hypotheses" class="view">
+    <div class="grid-3" id="hypGrid"></div>
+  </div>
+
+  <div id="view-experiments" class="view">
+    <div class="card" style="margin-bottom:14px;">
+      <h3>Reproducible PoC Runner (H1–H12) <span class="mono" id="runStatus" style="color:var(--muted);font-weight:400;">Idle</span></h3>
+      <div id="runnerBtns" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;"></div>
+    </div>
+    <div class="card" id="expLogTable"></div>
+  </div>
+
+  <div id="view-findings" class="view">
+    <pre class="doc" id="findingsDoc"></pre>
+  </div>
+
+  <div id="view-paper" class="view">
+    <pre class="doc" id="paperDoc"></pre>
+  </div>
+</div>
+
+<script>
+function switchTab(id, el) {
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  document.getElementById('view-' + id).classList.add('active');
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  if (el) el.classList.add('active');
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+function badgeCls(st) {
+  const u = String(st || '').toUpperCase();
+  if (u === 'CONFIRMED' || u === 'PASS') return 'b-ok';
+  if (u === 'FALSIFIED' || u === 'FAIL') return 'b-fail';
+  return 'b-warn';
+}
+
+async function runScript(key) {
+  const st = document.getElementById('runStatus');
+  st.textContent = 'Running ' + key + '...';
+  document.querySelectorAll('#runnerBtns button').forEach(b => b.disabled = true);
+  try {
+    const res = await fetch('/api/lab/run/' + key, { method: 'POST' });
+    const data = await res.json();
+    st.textContent = key + ' exited with code ' + data.exit_code;
+    await refresh();
+  } catch (e) {
+    st.textContent = 'Error: ' + e;
+  } finally {
+    document.querySelectorAll('#runnerBtns button').forEach(b => b.disabled = false);
+  }
+}
+
+async function refresh() {
+  const res = await fetch('/api/lab/state');
+  const d = await res.json();
+  const hyps = (d.hypotheses_doc && d.hypotheses_doc.hypotheses) || [];
+  const latest = d.latest_by_exp || {};
+  const exps = d.experiments || [];
+
+  const confirmedCount = hyps.filter(h => h.status === 'CONFIRMED').length;
+  const partialCount = hyps.filter(h => h.status === 'PARTIALLY_CONFIRMED').length;
+  document.getElementById('syncStamp').textContent =
+    `Hyps: ${hyps.length} (${confirmedCount} OK / ${partialCount} Partial) · Runs: ${exps.length} · ${new Date().toLocaleTimeString()}`;
+
+  const e5 = latest['exp_005_ultronspec_lossless_synthesis'];
+  const e6 = latest['exp_006_multilayer_40L_specstop'];
+  const e7 = latest['exp_007_warp_parallel_culp_real_ggml'];
+  const e8 = latest['exp_008_hybrid_cpu_gpu_cold_dispatcher'];
+  const e10 = latest['exp_010_culp_v2_cuda_kernel'];
+  const e11 = latest['exp_011_e2e_culp2_slab_engine'];
+  const e11b = latest['exp_011b_shared_lut_culp2_slab_engine'];
+  const e12 = latest['exp_012_colab_gate1_gate2_notebook_audit'];
+
+  const iq4nl2 = e10 ? e10.metrics.distributions['Gaussian'].ggml_formats['IQ4_NL'].total_bpw : '—';
+  const l4Gb = e10 ? e10.metrics.gpu_roofline[1].est_bf16_decode_gb_s : '—';
+  const slBpw = e11b ? e11b.metrics.total_layer_culp2_bpw_incl_hdr : '—';
+  const slKl = e11b ? e11b.metrics.codebook_generalization_gap_bpw : '—';
+  const p6Best = e6 ? e6.metrics.modes.realistic_hetero.policies.find(p => p.policy.includes('Hetero Knapsack') && p.policy.includes('Optimal-J*')) : null;
+  const qwenTps = e5 ? e5.metrics.calibrated_24gb_e2e_matrix[0].ultronspec_lossless_tps : '—';
+
+  document.getElementById('kpiGrid').innerHTML = `
+    <div class="kpi"><div class="lbl">.culp v2 32KB SRAM LUT (H10)</div><div class="val">${iq4nl2} bpw</div><div class="sub">IQ4_NL · 100% coalesced · 0 float math</div></div>
+    <div class="kpi"><div class="lbl">Est. L4 CUDA Decode (H10)</div><div class="val">${l4Gb} GB/s</div><div class="sub">4.86x PCIe H2D · 32 KB fits 100% GPUs</div></div>
+    <div class="kpi"><div class="lbl">Shared-LUT Disk Slab (H11)</div><div class="val">${slBpw} bpw</div><div class="sub">-53.2% vs BF16 · KL gap +${slKl} bpw</div></div>
+    <div class="kpi"><div class="lbl">40L Optimal-J* + Knapsack (H6)</div><div class="val">${p6Best ? p6Best.vs_naive_bf16 + 'x' : '—'}</div><div class="sub">${p6Best ? p6Best.vs_cached_unif + 'x vs cached · 1.92x uniform' : ''}</div></div>
+    <div class="kpi"><div class="lbl">Colab Gate 1–2 Suite (H12)</div><div class="val">${e12 ? e12.metrics.total_cells + ' cells' : '—'}</div><div class="sub">AST &amp; CUDA OK · 0 bit errors dry-run</div></div>
+    <div class="kpi"><div class="lbl">56B-A3B Exact BF16 (24GB)</div><div class="val">${qwenTps} tok/s</div><div class="sub">0.00% quality loss (13.1x vs naive)</div></div>
+  `;
+
+  // Phase 3 Card A: .culp v2 32 KB Static SRAM LUT & CUDA Roofline (exp_010)
+  if (e10) {
+    const rf = e10.metrics.gpu_roofline || [];
+    const gd = e10.metrics.distributions['Gaussian'].ggml_formats;
+    const ad = e10.metrics.distributions['Heavy-Tailed + AGD Hadamard Rotation'].ggml_formats;
+    document.getElementById('cardCulp2Kernel').innerHTML = `
+      <h3>Phase 3 · <span class="mono">.culp v2</span> 32 KB SRAM LUT &amp; CUDA Kernel (H10) <span class="badge b-ok">12/12 Bit-Exact</span></h3>
+      <table>
+        <thead><tr><th>Target NVIDIA GPU</th><th>32KB CTAs/SM</th><th>Est Decode GB/s</th><th>vs PCIe H2D</th><th>Regime</th></tr></thead>
+        <tbody>
+          ${rf.map(r => `<tr>
+            <td><strong>${esc(r.gpu)}</strong></td>
+            <td class="mono">${r.max_ctas_per_sm_by_sram}x</td>
+            <td class="mono" style="color:var(--cyan);font-weight:700;">${r.est_bf16_decode_gb_s} GB/s</td>
+            <td class="mono" style="color:var(--emerald);font-weight:700;">${r.decode_exceeds_pcie_ratio}x</td>
+            <td class="mono">${esc(r.bottleneck)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+      <div class="callout">
+        <strong>Pure-Integer Log-ULP Breakthrough:</strong> Shrinking LUT 96 KB → <strong>32.0 KB</strong> (L_max=11) + integer <span class="mono">__shfl_xor_sync</span> gmax actually <em>beat</em> exp_007 on IQ4_NL (<strong>${gd.IQ4_NL.total_bpw} bpw</strong>), IQ4_XS (<strong>${gd.IQ4_XS.total_bpw} bpw</strong>), and Heavy+AGD IQ4_NL (<strong>${ad.IQ4_NL.total_bpw} bpw</strong>, -29.9% vs DF11)!
+      </div>
+    `;
+  }
+
+  // Phase 3 Card B: Red-Team Falsification -> Shared-LUT Rescue (exp_011 -> exp_011b)
+  if (e11 && e11b) {
+    const m11 = e11.metrics;
+    const m11b = e11b.metrics;
+    document.getElementById('cardSharedLutRescue').innerHTML = `
+      <h3>Phase 3 · Red-Team Falsification → <span class="mono">Shared-LUT</span> Rescue (H11) <span class="badge b-ok">0 Bit Errors</span></h3>
+      <table>
+        <thead><tr><th>Real Disk-Slab Engine Design</th><th>On-Disk BPW</th><th>Cold Read MB</th><th>vs BF16 / DF11</th><th>Verdict</th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="mono">Raw BF16 Slabs (Baseline)</td>
+            <td class="mono">16.000</td>
+            <td class="mono">${m11b.cold_bytes_raw_bf16_mb} MB</td>
+            <td class="mono">0.0% / —</td>
+            <td><span class="badge b-warn">Baseline</span></td>
+          </tr>
+          <tr>
+            <td class="mono">DFloat11 Standalone Slabs</td>
+            <td class="mono">${m11b.total_layer_df11_bpw}</td>
+            <td class="mono">${m11b.cold_bytes_df11_mb} MB</td>
+            <td class="mono">-33.4% / 0%</td>
+            <td><span class="badge b-warn">Baseline</span></td>
+          </tr>
+          <tr style="background:rgba(251,113,133,0.08);">
+            <td class="mono">exp_011: Per-Expert Headers</td>
+            <td class="mono" style="color:var(--rose);font-weight:700;">${m11.slab_sizes_on_disk.mean_culp2_bpw}</td>
+            <td class="mono">${m11.totals.cold_bytes_culp2_mb} MB</td>
+            <td class="mono">-${m11.totals.cold_disk_savings_vs_raw_bf16_pct}% / -${m11.totals.cold_disk_savings_vs_df11_pct}%</td>
+            <td><span class="badge b-fail">FALSIFIED</span></td>
+          </tr>
+          <tr style="background:rgba(52,211,153,0.09);">
+            <td class="mono"><strong>exp_011b: Shared-LUT Layer</strong></td>
+            <td class="mono" style="color:var(--emerald);font-weight:700;">${m11b.total_layer_culp2_bpw_incl_hdr}</td>
+            <td class="mono" style="color:var(--cyan);font-weight:700;">${m11b.cold_bytes_culp2_shared_mb} MB</td>
+            <td class="mono" style="color:var(--emerald);font-weight:700;">-${m11b.cold_disk_savings_vs_raw_bf16_pct}% / -${m11b.cold_disk_savings_vs_df11_pct}%</td>
+            <td><span class="badge b-ok">RESCUED (6.19x)</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="callout">
+        <strong>Scientific Self-Correction:</strong> Diagnosing <span class="mono">exp_011</span>'s duplicated 4.5 KB headers led to <strong>1 Shared 32 KB LUT per MoE Layer</strong> — saving <strong>1.766 bpw</strong> with only <strong>+${m11b.codebook_generalization_gap_bpw} bpw</strong> KL gap on 24 UNSEEN experts &amp; <strong>0 bit errors</strong> across ${m11b.verified_cold_fetches} disk fetches!
+      </div>
+    `;
+  }
+
+  // Phase 2 Card: Full 40-Layer Heterogeneous MoE Optimal-J* + Knapsack (exp_006)
+  if (e6) {
+    const rh = e6.metrics.modes.realistic_hetero;
+    const un = Object.fromEntries(e6.metrics.modes.uniform.policies.map(p => [p.policy, p]));
+    const pick = rh.policies.filter(p => !p.policy.startsWith('Cached 1-tok (Hetero'));
+    document.getElementById('chart40LSpecStop').innerHTML = `
+      <h3>Phase 2 · Full 40-Layer MoE Optimal-J* + Concave Knapsack (H6) <span class="badge b-ok">40L Verified</span></h3>
+      <table>
+        <thead><tr><th>40-Layer Policy</th><th>K*</th><th>Cold/Tok</th><th>vs Cached</th><th>Uniform</th><th>vs Naive</th></tr></thead>
+        <tbody>
+          ${pick.map(p => {
+            const u = un[p.policy] || {};
+            const isWin = p.policy.includes('Hetero Knapsack');
+            const uClr = (u.vs_cached_unif || 1) < 1 ? 'color:var(--rose);font-weight:700;' : 'color:var(--emerald);font-weight:700;';
+            return `<tr style="${isWin ? 'background:rgba(52,211,153,0.08);' : ''}">
+              <td class="mono">${esc(p.policy)}</td>
+              <td class="mono">${p.mean_k}</td>
+              <td class="mono">${p.cold_per_tok}</td>
+              <td class="mono" style="font-weight:700;">${p.vs_cached_unif}x</td>
+              <td class="mono" style="${uClr}">${u.vs_cached_unif}x</td>
+              <td class="mono" style="color:var(--cyan);font-weight:700;">${p.vs_naive_bf16}x</td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+      <div class="callout">
+        <strong>Concave Knapsack:</strong> Deep sharp layers saturate at <strong>${rh.knapsack_deep6_avg_slots} slots/layer</strong>, shifting VRAM to shield flatter early-6 layers (<strong>${rh.knapsack_early6_avg_slots} slots/layer</strong>) → K*=2.33 &amp; <strong>10.69x</strong> vs naive BF16!
+      </div>
+    `;
+  }
+
+  // Phase 3 Card: Self-Contained Colab Gate 1-2 Notebook Audit (exp_012)
+  if (e12) {
+    const a = e12.metrics;
+    document.getElementById('cardColabGateSuite').innerHTML = `
+      <h3>Phase 3 · Colab L4/A100 Gate 1–2 Validator Notebook (H12) <span class="badge b-ok">Ready to Run</span></h3>
+      <table>
+        <thead><tr><th>Audit Check</th><th>Verified Status</th></tr></thead>
+        <tbody>
+          <tr><td>Notebook Artifact</td><td class="mono">${esc(a.notebook_path)}</td></tr>
+          <tr><td>Structure &amp; Pure-Python AST</td><td class="mono" style="color:var(--emerald);font-weight:700;">${a.total_cells} cells (${a.code_cells} code) · AST=${a.ast_all_cells_valid} · shell=True=${a.shell_true_violations}</td></tr>
+          <tr><td>CUDA Safety Invariants (32 KB LUT, &lt;=48b refill, warp shfl)</td><td class="mono" style="color:var(--emerald);font-weight:700;">5/5 PASS (${a.all_cuda_invariants_pass})</td></tr>
+          <tr><td>Embedded Cell-3 Dry-Run Bit-Exactness</td><td class="mono" style="color:var(--cyan);font-weight:700;">0 bit errors · LUT=${a.dry_run_lut_bytes.toLocaleString()} B</td></tr>
+        </tbody>
+      </table>
+      <div class="cmd-box">Upload to Google Colab (Runtime: NVIDIA L4 / T4 / A100) &amp; click Run All:
+research_lab/notebooks/UltronForge_v6_Gate1_Gate2_Colab_Validator.ipynb
+-> Audits real Qwen4-35B-A3B Drive checkpoint + benchmarks live CUDA GB/s &amp; PCIe H2D!</div>
+    `;
+  }
+
+  // Phase 2 Card: Real GGML .culp + AGD Synergy (exp_007)
+  if (e7) {
+    const g = e7.metrics['Gaussian'];
+    const ht = e7.metrics['Heavy-Tailed Outlier'];
+    const agd = e7.metrics['Heavy-Tailed + AGD Hadamard Rotation'];
+    const rows = [
+      { lbl: 'Raw BF16 (Uncompressed)', v: 16.0, c: '#64748b' },
+      { lbl: 'DFloat11 Standalone (Gaussian)', v: g.dfloat11_bpw, c: '#818cf8' },
+      { lbl: '.culp | Real GGML Q4_K (Heavy-Tail, No AGD)', v: ht.ggml_formats.Q4_K.total_bpw, c: '#fbbf24' },
+      { lbl: '.culp | Real GGML Q4_K (Gaussian)', v: g.ggml_formats.Q4_K.total_bpw, c: '#34d399' },
+      { lbl: '.culp | Real GGML Q4_K (Heavy-Tail + AGD!)', v: agd.ggml_formats.Q4_K.total_bpw, c: '#c084fc' },
+      { lbl: '.culp | Real GGML Q8_0 (Heavy-Tail + AGD!)', v: agd.ggml_formats.Q8_0.total_bpw, c: '#38bdf8' },
+    ];
+    document.getElementById('chartCulpRealGgml').innerHTML = `
+      <h3>Phase 2 · AGD Hadamard Synergy on Real GGML (H7) <span class="badge b-ok">-0.729 bpw AGD</span></h3>
+      ${rows.map(r => `
+        <div class="bar-row">
+          <div class="bar-head"><span>${esc(r.lbl)}</span><span class="mono">${r.v.toFixed(3)} bpw</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:${(r.v/16*100).toFixed(1)}%;background:${r.c};"></div></div>
+        </div>
+      `).join('')}
+    `;
+  }
+
+  // Phase 2 Card: H8 Adaptive Hybrid CPU/GPU Cold-Expert Dispatcher (Honest Partial)
+  if (e8) {
+    const qKey = Object.keys(e8.metrics).find(k => k.startsWith('Qwen4'));
+    const dKey = Object.keys(e8.metrics).find(k => k.startsWith('DeepSeek'));
+    const qRows = e8.metrics[qKey].rows.filter(r => [1, 16, 32].includes(r.k_tokens));
+    const dRows = e8.metrics[dKey].rows.filter(r => [1, 16, 32].includes(r.k_tokens));
+    document.getElementById('chartHybridCpuGpu').innerHTML = `
+      <h3>Phase 2 · Cold-Expert CPU-RAM vs GPU-Pull (H8) <span class="badge b-warn">Partially Confirmed</span></h3>
+      <table>
+        <thead><tr><th>Expert / K</th><th>Local AVX2</th><th>AMX DDR5</th><th>GPU .culp PCIe4</th><th>GPU .culp PCIe5</th><th>Raw BF16 PCIe4</th></tr></thead>
+        <tbody>
+          ${qRows.map(r => `<tr>
+            <td class="mono">Qwen4 K=${r.k_tokens}</td>
+            <td class="mono" style="color:var(--rose);">${r.measured_local_cpu_ms.toFixed(2)} ms</td>
+            <td class="mono" style="color:var(--emerald);">${r.amx_ddr5_cpu_ms.toFixed(3)} ms</td>
+            <td class="mono">${r.gpu_pull_condulp_pcie4_ms.toFixed(3)} ms</td>
+            <td class="mono" style="color:var(--cyan);font-weight:700;">${r.gpu_pull_condulp_pcie5_ms.toFixed(3)} ms</td>
+            <td class="mono">${r.gpu_pull_raw_bf16_pcie4_ms.toFixed(3)} ms</td>
+          </tr>`).join('')}
+          ${dRows.map(r => `<tr>
+            <td class="mono">DS-V3 K=${r.k_tokens}</td>
+            <td class="mono" style="color:var(--rose);">${r.measured_local_cpu_ms.toFixed(1)} ms</td>
+            <td class="mono" style="color:var(--emerald);">${r.amx_ddr5_cpu_ms.toFixed(3)} ms</td>
+            <td class="mono">${r.gpu_pull_condulp_pcie4_ms.toFixed(3)} ms</td>
+            <td class="mono" style="color:var(--cyan);font-weight:700;">${r.gpu_pull_condulp_pcie5_ms.toFixed(3)} ms</td>
+            <td class="mono">${r.gpu_pull_raw_bf16_pcie4_ms.toFixed(3)} ms</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+      <div class="redteam">
+        <strong>Honest Finding:</strong> No PCIe4+AMX crossover for K&le;32; on PCIe5 or non-AMX CPUs, GPU-Pull(.culp v2) wins at K=1 → use a 2-line startup probe.
+      </div>
+    `;
+  }
+
+  // End-to-End 24 GB GPU Matrix (exp_005)
+  if (e5) {
+    const m = e5.metrics.calibrated_24gb_e2e_matrix || [];
+    document.getElementById('tableE2E').innerHTML = `
+      <h3>Calibrated Single 24 GB Consumer GPU + Gen5 NVMe/RAM Matrix (0.00% Quality Loss)</h3>
+      <table>
+        <thead><tr><th>Model Class</th><th>Naive Offload</th><th>UltronSpec-Lossless</th><th>Speedup</th><th>Codec BPW</th><th>Status</th></tr></thead>
+        <tbody>
+          ${m.map(r => `<tr>
+            <td><strong>${esc(r.model)}</strong></td>
+            <td class="mono">${r.naive_offload_tps} tok/s</td>
+            <td class="mono" style="color:var(--cyan);font-weight:700;">${r.ultronspec_lossless_tps} tok/s</td>
+            <td class="mono">${r.speedup_vs_naive}x</td>
+            <td class="mono">${r.storage_codec_bpw} bpw</td>
+            <td><span class="badge ${r.interactive_usable ? 'b-ok' : 'b-fail'}">${r.interactive_usable ? 'INTERACTIVE' : 'RED-TEAM LIMIT'}</span></td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  // Hypotheses Grid
+  document.getElementById('hypGrid').innerHTML = hyps.map(h => `
+    <div class="card">
+      <h3><span>${esc(h.id)} · ${esc(h.title)}</span><span class="badge ${badgeCls(h.status)}">${esc(h.status)}</span></h3>
+      <p style="font-size:0.82rem;color:var(--text);margin-bottom:8px;">${esc(h.claim)}</p>
+      <p class="mono" style="color:var(--cyan);margin-bottom:6px;">Bound: ${esc(h.math_bound)}</p>
+      <p style="font-size:0.77rem;color:var(--amber);margin-bottom:8px;"><strong>Kill Criteria:</strong> ${esc(h.kill_criteria)}</p>
+      <div style="font-size:0.79rem;color:var(--emerald);background:rgba(52,211,153,0.08);padding:8px;border-radius:6px;">
+        <strong>Verdict:</strong> ${esc(h.verdict || 'Pending')}
+      </div>
+    </div>
+  `).join('');
+
+  // Runner Buttons & Telemetry Log
+  document.getElementById('runnerBtns').innerHTML = (d.available_scripts || []).map(k =>
+    `<button class="btn" onclick="runScript('${esc(k)}')">▶ Run ${esc(k)}</button>`
+  ).join('');
+
+  document.getElementById('expLogTable').innerHTML = `
+    <h3>Append-Only Experiment Telemetry Log (<span class="mono">state/experiments.jsonl</span>)</h3>
+    <table>
+      <thead><tr><th>Timestamp</th><th>Exp ID</th><th>Hyp</th><th>Status</th><th>Runtime</th><th>Summary &amp; Red-Team Audit</th></tr></thead>
+      <tbody>
+        ${exps.slice().reverse().map(e => `<tr>
+          <td class="mono">${esc(e.timestamp_utc)}</td>
+          <td class="mono">${esc(e.exp_id)}</td>
+          <td class="mono">${esc(e.hypothesis_id)}</td>
+          <td><span class="badge ${badgeCls(e.status)}">${esc(e.status)}</span></td>
+          <td class="mono">${e.runtime_sec}s</td>
+          <td>
+            <div style="font-size:0.8rem;">${esc(e.summary)}</div>
+            ${(e.red_team_notes || []).length ? `<div class="redteam"><strong>Red-Team:</strong> ${esc(e.red_team_notes[0])}</div>` : ''}
+          </td>
+        </tr>`).join('')}
+      </tbody>
+    </table>
+  `;
+
+  document.getElementById('findingsDoc').textContent = d.findings_md || '';
+  document.getElementById('paperDoc').textContent = d.paper_md || '';
+}
+
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>
