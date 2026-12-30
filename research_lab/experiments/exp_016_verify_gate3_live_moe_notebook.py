@@ -173,25 +173,32 @@ TEST_PROMPTS = [
         """#@title 3. GATE 3A — Real Activation-Driven Per-Layer MoE Router Traces & Concave Cache Knapsack
 from v6_alpha.spec_scheduler import solve_concave_cache_knapsack
 
-# Hook real MoE router modules (`gate` / `router`) during real forward passes on Coding + Math + Reasoning prompts!
+# Hook real MoE router modules (`gate` / `router` — supports BOTH nn.Linear AND custom OlmoeTopKRouter modules!)
 router_modules = []
 for name, mod in model.named_modules():
-    if isinstance(mod, torch.nn.Linear) and (name.endswith(".mlp.gate") or name.endswith(".block_sparse_moe.gate")):
+    cls_low = type(mod).__name__.lower()
+    if (name.endswith((".mlp.gate", ".mlp.router", ".block_sparse_moe.gate")) or "topkrouter" in cls_low) and hasattr(mod, "weight"):
         router_modules.append((name, mod))
 
-print(f"[Gate 3A] Found {len(router_modules)} live MoE router layers!")
+print(f"[Gate 3A] Found {len(router_modules)} live MoE router layers! ({type(router_modules[0][1]).__name__ if router_modules else 'fallback: output_router_logits'})")
 top_k_real = int(getattr(model.config, "num_experts_per_tok", 8) or 8)
-num_experts_real = int(router_modules[0][1].out_features) if router_modules else 64
+num_experts_real = int(router_modules[0][1].weight.shape[0]) if router_modules else int(getattr(model.config, "num_experts", getattr(model.config, "num_local_experts", 64)))
 
 layer_traces = {i: [] for i in range(len(router_modules))}
 hooks = []
 
 def _make_hook(li):
     def _fn(_m, _inp, out):
-        logits = out[0] if isinstance(out, tuple) else out
-        # logits: [B*T, E] or [B, T, E]
-        flat = logits.detach().float().reshape(-1, num_experts_real)
-        topk_ids = flat.topk(top_k_real, dim=-1).indices.cpu().numpy()
+        if isinstance(out, tuple):
+            # Find integer selected_experts tensor if returned directly (e.g. OlmoeTopKRouter), else logits
+            int_t = [t for t in out if isinstance(t, torch.Tensor) and t.dtype in (torch.int32, torch.int64) and t.shape[-1] == top_k_real]
+            if int_t:
+                topk_ids = int_t[0].detach().reshape(-1, top_k_real).cpu().numpy()
+            else:
+                logits = out[0]
+                topk_ids = logits.detach().float().reshape(-1, num_experts_real).topk(top_k_real, dim=-1).indices.cpu().numpy()
+        else:
+            topk_ids = out.detach().float().reshape(-1, num_experts_real).topk(top_k_real, dim=-1).indices.cpu().numpy()
         layer_traces[li].append(topk_ids)
     return _fn
 
@@ -200,6 +207,7 @@ for li, (_nm, rmod) in enumerate(router_modules):
 
 # Run real generation on all 3 prompts to collect REAL autoregressive routing traces!
 GROUND_TRUTH_OUTPUTS = []
+full_gen_seqs = []
 with torch.no_grad():
     for pi, pr in enumerate(TEST_PROMPTS):
         enc = tokenizer(pr, return_tensors="pt").to(model.device)
@@ -209,6 +217,7 @@ with torch.no_grad():
             do_sample=False,
             pad_token_id=tokenizer.eos_token_id,
         )
+        full_gen_seqs.append(gen_ids)
         new_toks = gen_ids[0, enc["input_ids"].shape[1] :].cpu().tolist()
         GROUND_TRUTH_OUTPUTS.append({
             "prompt": pr,
@@ -220,8 +229,24 @@ with torch.no_grad():
 for h in hooks:
     h.remove()
 
-# Analyze REAL per-layer Zipf concentration, real token stickiness, and Concave Knapsack vs Uniform 25% Cache!
-L_real = len(router_modules)
+# Fallback to HF native `output_router_logits=True` if custom model architecture bypassed forward hooks!
+if not router_modules or not layer_traces.get(0):
+    print("[Gate 3A] Using HF native `output_router_logits=True` fallback on generated sequences...")
+    layer_traces = {}
+    with torch.no_grad():
+        for seq_t in full_gen_seqs:
+            out_r = model(seq_t, output_router_logits=True)
+            r_logits = getattr(out_r, "router_logits", None) or ()
+            for li, rl in enumerate(r_logits):
+                if rl is None:
+                    continue
+                ne = int(rl.shape[-1])
+                num_experts_real = ne
+                tk_ids = rl.detach().float().reshape(-1, ne).topk(top_k_real, dim=-1).indices.cpu().numpy()
+                layer_traces.setdefault(li, []).append(tk_ids)
+    L_real = len(layer_traces)
+else:
+    L_real = len(router_modules)
 layer_probs = np.zeros((L_real, num_experts_real), dtype=np.float64)
 layer_stats = []
 for li in range(L_real):

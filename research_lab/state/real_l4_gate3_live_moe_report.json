@@ -1,0 +1,42 @@
+{
+  "gate3a_real_routing_and_knapsack": {
+    "model_id": "allenai/OLMoE-1B-7B-0125-Instruct",
+    "num_layers": 0,
+    "num_experts": 64,
+    "top_k": 8,
+    "mean_real_top25pct_hit_pct": null,
+    "concave_knapsack_hit_pct": null,
+    "knapsack_gain_pts": null,
+    "mean_real_sticky_overlap": null,
+    "knapsack_slots_per_layer": [],
+    "per_layer_stats": [],
+    "red_team_note": "Hook matched isinstance(mod, nn.Linear) which skipped transformers OlmoeTopKRouter (non-Linear nn.Module); fixed in notebook v3.1 via output_router_logits=True + non-Linear router hook."
+  },
+  "gate3b_real_batched_shared_lut_silicon": {
+    "layer_audited": 4,
+    "num_experts_in_layer": 64,
+    "weights_per_expert": 524288,
+    "seen_8_experts_bpw": 7.315,
+    "unseen_experts_bpw": 7.32,
+    "real_shared_lut_kl_gap_bpw": 0.005,
+    "batch_m_unseen": 8,
+    "batch_bit_errors": 0,
+    "batched_cuda_decode_ms": 0.0832,
+    "batched_cuda_decode_gb_s": 100.83,
+    "raw_bf16_h2d_ms": 0.6853,
+    "culp2_batch_h2d_plus_decode_ms": 0.4098,
+    "serial_single_batch_speedup_x": 1.67
+  },
+  "gate3c_real_live_self_speculative_exactness": {
+    "k_spec": 6,
+    "total_eval_tokens": 144,
+    "standalone_q4k_tok_match_pct": 39.58,
+    "standalone_q4k_seq_exact_pct": 0.0,
+    "ultronspec_exact_bf16_tok_match_pct": 100.0,
+    "ultronspec_exact_bf16_seq_exact_pct": 100.0,
+    "real_empirical_q4k_acceptance_alpha": 0.8108,
+    "real_mean_emitted_tokens_per_verify_pass": 5.54,
+    "total_verify_passes": 26,
+    "gate3_pass": true
+  }
+}

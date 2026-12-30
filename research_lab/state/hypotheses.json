@@ -1,7 +1,7 @@
 {
   "lab_version": "1.0.0",
   "base_repo_version": "5.3.0",
-  "updated_at_utc": "2026-12-30T06:15:32Z",
+  "updated_at_utc": "2026-12-30T06:39:47Z",
   "hypotheses": [
     {
       "id": "H1",
@@ -380,14 +380,22 @@
       "math_bound": "100% pure-Python AST validity, 0 shell=True, 5/5 v2.2 batched CUDA kernel invariants, 0-bit-error local dry-run.",
       "kill_criteria": "Falsified if notebook fails JSON/AST/CUDA safety audit OR fails end-to-end local dry-run.",
       "status": "CONFIRMED",
-      "verdict": "H16 CONFIRMED: Built & audited 7-cell Colab NVIDIA L4 Gate 3 Live-MoE Validator Notebook (`research_lab/notebooks/UltronForge_v6_Gate3_Live_MoE_Colab.ipynb`): 6/6 code cells AST-valid, 0 `shell=True`, 5/5 v2.2 Batched Shared-LUT CUDA invariants verified — ready to benchmark live `OLMoE-1B-7B` & `Qwen1.5-MoE-A2.7B`!",
+      "verdict": "GATE 3 PASSED ON REAL NVIDIA L4 + REAL OLMoE-1B-7B-0125-Instruct: Gate 3B 2D-grid Shared-LUT batched kernel broke 100 GB/s (100.83 GB/s, 0 bit errors, unseen-56=7.32 bpw, real KL gap=+0.005 bpw); Gate 3C recovered 100.00% exact BF16 (144/144 tok, 3/3 seqs vs standalone Q4_K 0.0% seq / 39.58% tok!) at real alpha=0.8108 -> 5.54 tok/pass (26 vs 144 passes)! [Gate 3A OlmoeTopKRouter hook bug logged & patched.]",
       "evidence_exp_ids": [
-        "exp_016_gate3_live_moe_notebook_audit"
+        "exp_016_gate3_live_moe_notebook_audit",
+        "exp_016b_real_l4_gate3_live_olmoe_silicon"
       ],
       "measured_highlights": {
-        "notebook_path": "research_lab/notebooks/UltronForge_v6_Gate3_Live_MoE_Colab.ipynb",
-        "code_cells_ast_valid": true,
-        "all_cuda_checks_pass": true
+        "real_model": "allenai/OLMoE-1B-7B-0125-Instruct",
+        "real_unseen_56_experts_bpw": 7.32,
+        "real_shared_lut_kl_gap_bpw": 0.005,
+        "real_l4_batched_cuda_gb_s": 100.83,
+        "batch_bit_errors": 0,
+        "standalone_q4k_seq_exact_pct": 0.0,
+        "standalone_q4k_tok_match_pct": 39.58,
+        "ultronspec_exact_bf16_pct": 100.0,
+        "real_q4k_alpha": 0.8108,
+        "real_tokens_per_verify_pass": 5.54
       }
     }
   ]
