@@ -80,9 +80,9 @@ from pathlib import Path
 REPO_URL = "https://github.com/bamboysan/ultronforge.git"  #@param {type:"string"}
 WORK_DIR = Path("/content/ultronforge_gate_val")
 
-# Install lightweight build/safetensors deps if missing (strictly shell=False)
+# Install lightweight build/safetensors/hf deps if missing (strictly shell=False)
 subprocess.run(
-    [sys.executable, "-m", "pip", "install", "-q", "safetensors", "ninja"],
+    [sys.executable, "-m", "pip", "install", "-q", "safetensors", "ninja", "huggingface_hub"],
     check=True,
     shell=False,
 )
@@ -133,14 +133,21 @@ else:
     )
 
     cell_2_mount = _code_cell(
-        """#@title 2. Mount Google Drive & Locate Real Multi-Shard Checkpoint
+        """#@title 2. Smart 3-Shard HF Auto-Fetch (No 106 GB Download Needed!) + Optional Drive Sync
+import json
+import os
 from pathlib import Path
+from huggingface_hub import HfApi, hf_hub_download
 
+HF_MODEL_REPO = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3"  #@param {type:"string"}
+NUM_SHARDS_TO_FETCH = 3  #@param {type:"integer"}
+LOCAL_OR_DRIVE_DIR = ""  #@param {type:"string"}
+SAVE_SHARDS_TO_DRIVE = False  #@param {type:"boolean"}
 MOUNT_GOOGLE_DRIVE = True  #@param {type:"boolean"}
-CHECKPOINT_DIR = "/content/drive/MyDrive/UltronForge_Workspace/Qwen4-35B-A3B-Uncensored-Heretic-v3/source_checkpoint"  #@param {type:"string"}
+HF_TOKEN = ""  #@param {type:"string"}
 MAX_TENSORS_GATE1 = 24  #@param {type:"integer"}
 MAX_ELEMS_PER_TENSOR = 262144  #@param {type:"integer"}
-REPORT_OUT_PATH = "/content/drive/MyDrive/UltronForge_Workspace/real_gpu_gate1_gate2_report.json"  #@param {type:"string"}
+REPORT_OUT_PATH = "/content/drive/MyDrive/UltronForge_Gate1_Reports/real_gpu_gate1_gate2_report.json"  #@param {type:"string"}
 
 if MOUNT_GOOGLE_DRIVE:
     try:
@@ -149,12 +156,55 @@ if MOUNT_GOOGLE_DRIVE:
     except Exception as exc:
         print(f"[Info] Google Drive mount skipped (non-Colab env): {exc}")
 
-ckpt_path = Path(CHECKPOINT_DIR)
-shards = sorted(ckpt_path.glob("*.safetensors")) if ckpt_path.exists() else []
-if shards:
-    print(f"[Checkpoint Ready] Found {len(shards)} .safetensors shard(s) in {ckpt_path}")
+tok = HF_TOKEN.strip() or os.environ.get("HF_TOKEN") or None
+repo_id = HF_MODEL_REPO.strip()
+if "huggingface.co/" in repo_id:
+    repo_id = repo_id.split("huggingface.co/", 1)[1].split("/tree/")[0].split("/blob/")[0].strip("/")
+slug = repo_id.split("/")[-1] or "hf_model"
+
+if LOCAL_OR_DRIVE_DIR.strip() and Path(LOCAL_OR_DRIVE_DIR.strip()).exists():
+    ckpt_path = Path(LOCAL_OR_DRIVE_DIR.strip())
+    shards = sorted(ckpt_path.glob("*.safetensors"))
+    print(f"[Local/Drive Checkpoint] Reusing {len(shards)} shard(s) from {ckpt_path}")
 else:
-    print(f"[Notice] No .safetensors found at {ckpt_path}. Gate 1 will report missing path; update CHECKPOINT_DIR above.")
+    if SAVE_SHARDS_TO_DRIVE and Path("/content/drive/MyDrive").exists():
+        ckpt_path = Path(f"/content/drive/MyDrive/UltronForge_Gate1_Cache/{slug}")
+    else:
+        ckpt_path = Path(f"/content/hf_gate1_shards/{slug}")
+    ckpt_path.mkdir(parents=True, exist_ok=True)
+    print(f"[Smart HF Fetch] Repo={repo_id} -> {ckpt_path} (fetching {NUM_SHARDS_TO_FETCH} representative shards: Early/Mid/Deep)")
+
+    hf_hub_download(repo_id=repo_id, filename="config.json", local_dir=str(ckpt_path), token=tok)
+    selected_files = []
+    try:
+        idx_file = hf_hub_download(
+            repo_id=repo_id,
+            filename="model.safetensors.index.json",
+            local_dir=str(ckpt_path),
+            token=tok,
+        )
+        wmap = json.loads(Path(idx_file).read_text(encoding="utf-8")).get("weight_map", {})
+        layer_shards = sorted({fn for k, fn in wmap.items() if "layers." in k and fn.endswith(".safetensors")})
+        all_shards = layer_shards or sorted({fn for fn in wmap.values() if fn.endswith(".safetensors")})
+    except Exception:
+        all_files = HfApi(token=tok).list_repo_files(repo_id)
+        all_shards = sorted(fn for fn in all_files if fn.endswith(".safetensors"))
+
+    k_pick = max(1, min(int(NUM_SHARDS_TO_FETCH), len(all_shards)))
+    if k_pick == 1:
+        pick_idx = [0]
+    else:
+        pick_idx = sorted({round(i * (len(all_shards) - 1) / (k_pick - 1)) for i in range(k_pick)})
+    selected_files = [all_shards[i] for i in pick_idx]
+    print(f"  Found {len(all_shards)} total shards -> downloading ONLY {len(selected_files)} shard(s): {selected_files}")
+
+    for fn in selected_files:
+        print(f"  Downloading {fn}...")
+        hf_hub_download(repo_id=repo_id, filename=fn, local_dir=str(ckpt_path), token=tok)
+
+    shards = sorted(ckpt_path.glob("*.safetensors"))
+    tot_gb = sum(s.stat().st_size for s in shards) / (1024 ** 3)
+    print(f"[Checkpoint Ready] {len(shards)} real shard(s) ready ({tot_gb:.2f} GB) in {ckpt_path}")
 """,
         form_view=True,
     )
@@ -387,10 +437,12 @@ FIRST_REAL_MATRIX = None
 if not shards:
     print("[Gate 1A] Skipped (no checkpoint shards found). Using realistic 256x512 heavy-tailed fallback for Gate 2.")
 else:
+    per_shard_quota = max(1, (MAX_TENSORS_GATE1 + len(shards) - 1) // len(shards))
     for sf in shards:
+        shard_count = 0
         with safe_open(str(sf), framework="pt", device="cpu") as f:
             for key in f.keys():
-                if len(GATE1_REPORT["tensors"]) >= MAX_TENSORS_GATE1:
+                if len(GATE1_REPORT["tensors"]) >= MAX_TENSORS_GATE1 or shard_count >= per_shard_quota:
                     break
                 low = key.lower()
                 if any(sk in low for sk in ("norm", "bias", "scale", "embed", "lm_head", "gate.weight")):
@@ -414,7 +466,7 @@ else:
                 if t_raw.numel() % 4096 != 0:
                     continue
 
-                w_bf16 = t_raw.to(torch.bfloat16).contiguous()
+                w_bf16 = t_raw.float().to(torch.bfloat16).contiguous()
                 if FIRST_REAL_MATRIX is None:
                     FIRST_REAL_MATRIX = w_bf16.clone()
                 orig_u16 = bf16_to_uint16(w_bf16)
@@ -449,6 +501,7 @@ else:
                     "dfloat11_bpw": df11_bpw,
                     "formats": fmts,
                 })
+                shard_count += 1
                 print(
                     f"  {key:52s} | DF11={df11_bpw:5.2f} | .culp2 Q4_K={fmts['Q4_K']['culp2_bpw']:5.2f} "
                     f"(AGD={fmts['Q4_K_AGD']['culp2_bpw']:5.2f}, gain={fmts['Q4_K_AGD']['agd_gain_bpw']:+.3f}) | "
