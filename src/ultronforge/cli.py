@@ -502,6 +502,62 @@ def verify(
     console.print_json(json.dumps(report, indent=2))
 
 
+@app.command("pack-culp")
+def pack_culp(
+    source: Path = typer.Argument(..., exists=True, help="Path to a .safetensors file or checkpoint directory."),
+    output: Path = typer.Option(..., "--output", "-o", help="Destination .culp2 archive path."),
+    base_quant: str = typer.Option("Q4_K", "--base-quant", help="In-VRAM GGML draft base format (Q4_K, IQ4_NL, IQ4_XS, Q8_0)."),
+    max_tensors: Optional[int] = typer.Option(None, "--max-tensors", min=1, help="Optional cap on number of 2D tensors to pack."),
+    apply_agd: bool = typer.Option(False, "--apply-agd", help="Apply 64-block Hadamard AGD rotation before packing."),
+    verify_roundtrip: bool = typer.Option(False, "--verify", help="Verify 0-bit-error CPU round-trip for every tensor."),
+) -> None:
+    """Pack bit-exact BF16 conditional residuals (.culp v2.2, 32 KB SRAM LUT) from safetensors weights."""
+    from ultronforge.lossless.culp2 import pack_safetensors_to_culp2
+
+    rep = pack_safetensors_to_culp2(
+        source,
+        output,
+        base_quant=base_quant,
+        max_tensors=max_tensors,
+        apply_agd=apply_agd,
+        verify_roundtrip=verify_roundtrip,
+    )
+    console.print_json(json.dumps(rep, indent=2))
+
+
+@app.command("verify-culp")
+def verify_culp(
+    archive: Path = typer.Argument(..., exists=True, help="Path to a .culp2 archive to audit."),
+    source: Optional[Path] = typer.Option(None, "--source", exists=True, help="Optional source .safetensors path for full 0-bit-error check."),
+) -> None:
+    """Verify .culp2 archive header integrity, 32 KB LUT bounds, and optional bit-exact BF16 equality."""
+    from ultronforge.lossless.culp2 import verify_culp2_archive
+
+    rep = verify_culp2_archive(archive, source_path=source)
+    console.print_json(json.dumps(rep, indent=2))
+    if rep.get("bit_exact_checked") and rep.get("bit_errors", 0) != 0:
+        raise typer.Exit(code=1)
+
+
+@app.command("bench-lossless")
+def bench_lossless(
+    num_weights: int = typer.Option(131072, "--num-weights", min=4096, help="Number of BF16 weights to benchmark."),
+    base_quant: str = typer.Option("Q4_K", "--base-quant", help="GGML base format (Q4_K, IQ4_NL, IQ4_XS, Q8_0)."),
+    repeats: int = typer.Option(30, "--repeats", min=1, help="CUDA event timing repetitions (when GPU is available)."),
+    as_json: bool = typer.Option(False, "--json", help="Emit raw JSON telemetry."),
+) -> None:
+    """Run a self-contained .culp v2.2 bit-exactness, Shared-LUT KL, and live CUDA decode benchmark."""
+    from ultronforge.lossless.cuda_kernel import benchmark_culp2_cuda_silicon
+
+    rep = benchmark_culp2_cuda_silicon(num_weights=num_weights, base_quant=base_quant, repeats=repeats)
+    if as_json:
+        typer.echo(json.dumps(rep, indent=2))
+    else:
+        console.print_json(json.dumps(rep, indent=2))
+    if not rep.get("bit_exact", False):
+        raise typer.Exit(code=1)
+
+
 @app.command()
 def serve(
     model: str = typer.Argument(..., help="Local .gguf file, safetensors directory, or Hugging Face Repo ID."),

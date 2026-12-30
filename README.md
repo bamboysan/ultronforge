@@ -2,17 +2,17 @@
 
 # UltronForge
 
-**Automated GGUF / FP8 quantization pipeline, 9-suite benchmark runner, head-to-head comparator, and Hugging Face Hub publisher.**
+**Automated GGUF / FP8 quantization pipeline, bit-exact BF16 `.culp v2.2` lossless compression (`ultronforge.lossless`), 9-suite benchmark runner, head-to-head comparator, and Hugging Face Hub publisher.**
 
 <p>
-  <a href="https://github.com/bamboysan/ultronforge/releases/tag/v5.3.0"><img src="https://img.shields.io/badge/Release-v5.3.0-111827?style=for-the-badge&logo=github&logoColor=white" alt="Release v5.3.0" /></a>
+  <a href="https://github.com/bamboysan/ultronforge/releases/tag/v6.0.0"><img src="https://img.shields.io/badge/Release-v6.0.0-111827?style=for-the-badge&logo=github&logoColor=white" alt="Release v6.0.0" /></a>
   <a href="https://github.com/bamboysan/ultronforge/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/bamboysan/ultronforge/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-16A34A?style=for-the-badge" alt="MIT License" /></a>
 </p>
 <p>
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?style=flat-square&logo=pytorch&logoColor=white" alt="PyTorch 2.2+" />
-  <img src="https://img.shields.io/badge/Format-GGUF%20v3%20%7C%20FP8-0284C7?style=flat-square" alt="GGUF v3 and FP8" />
+  <img src="https://img.shields.io/badge/Format-GGUF%20v3%20%7C%20.culp%20v2.2%20%7C%20FP8-0284C7?style=flat-square" alt="GGUF v3, .culp v2.2 and FP8" />
   <img src="https://img.shields.io/badge/Runtime-llama.cpp%20%7C%20Ollama%20%7C%20LM%20Studio-4B5563?style=flat-square" alt="llama.cpp, Ollama, LM Studio" />
   <a href="notebooks/run_ultronforge_colab.ipynb"><img src="https://img.shields.io/badge/Notebook-Google%20Colab-F9AB00?style=flat-square&logo=googlecolab&logoColor=white" alt="Google Colab Notebook" /></a>
 </p>
@@ -64,6 +64,35 @@ flowchart LR
 ---
 
 ## Verification Data
+
+### A0. Measured GPU Silicon Data — `v6.0.0` Bit-Exact BF16 `.culp v2.2` & Self-Speculative MoE (`ultronforge.lossless`)
+
+`v6.0.0` introduces `ultronforge.lossless` — an independent, bit-exact BF16 conditional residual codec (`.culp v2.2` + per-layer `Shared-LUT`), 32 KB static-SRAM CUDA kernel (`decode_into` & 2D-grid `decode_batch_shared_lut`), Concave Cache Knapsack, and `Optimal-J*` multi-layer speculative controller. Instead of discarding BF16 precision permanently, `.culp v2.2` encodes exact `uint16` BF16 residuals conditioned on an in-VRAM `GGML Q4_K`/`IQ4_NL` draft base.
+
+Measured directly on a **24 GB Ada datacenter GPU (22.03 GB usable VRAM, 58 SMs, 48 KB static SRAM, 12.34 GB/s PCIe)** on real pre-trained checkpoints (`OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3` and `allenai/OLMoE-1B-7B-0125-Instruct`):
+
+| Real-Hardware Silicon Verification (`24 GB Ada GPU`) | Measured Baseline | Measured `.culp v2.2` / `UltronSpec v6.0` | Observed Delta / Notes |
+| :--- | :---: | :---: | :--- |
+| **Real `Qwen4-35B-A3B` 12-Tensor Mean (`Q4_K` + AGD)** | `DFloat11: 10.767 bpw` | **`7.499 bpw`** (no AGD: `8.005`) | **`-30.35%` vs real DFloat11** (routed experts `7.356 bpw`) |
+| **Real `Qwen4-35B-A3B` 16.78M-Weight CUDA Decode (`v2.1`)** | `Raw PCIe: 12.34 GB/s` | **`83.68 GB/s`** (`0.401 ms`) · **`0` bit errors** | **`6.78x` faster than host PCIe** |
+| **Real `Qwen4-35B-A3B` Dual-Stream Pipelined H2D + Decode** | `12.34 GB/s` (`2.720 ms`) | **`25.63 GB/s` (`1.309 ms`)** · **`0` bit errors** | **`2.08x` real speedup** (`95.4%` of `2.18x` PCIe roofline) |
+| **Real `OLMoE-1B-7B` 64-Expert Layer `Shared-LUT` (8 → 56 unseen)** | `Raw BF16: 16.000 bpw` | **`7.315 → 7.320 bpw`** | **KL generalization gap: `+0.005 bpw`** across 56 unseen experts |
+| **Real `OLMoE-1B-7B` 2D-Grid Batched CUDA (`M=8` unseen, 1 launch)** | `Raw H2D: 0.685 ms` | **`98.5–100.8 GB/s`** (`0.083–0.085 ms`) · **`0` errors** | **`1.67x–1.68x`** single-batch serial speedup |
+| **Real `OLMoE-1B-7B` Live Coding/Math/Reasoning (`144` tokens)** | `Q4_K: 0.0% seq / 39.58% tok` | **`100.00%` exact BF16 (`144/144` tok, `3/3` seq)** | **`alpha = 0.8108` → `5.54` exact tokens/verify pass** (`26` vs `144` passes) |
+| **Real `OLMoE-1B-7B` 16-Layer Router Locality (`25%` VRAM budget)** | `Uniform: 52.85%` | `Concave Knapsack: 53.03%` (`sticky = 0.419`) | Modest `+0.17 pts` gain on load-balanced OLMoE |
+
+**Honest hardware boundaries:** `.culp v2.2` lossless offloading targets **Sparse MoE** checkpoints (`<= 10%` active parameters) paired with local RAM/NVMe; direct cloud-drive streaming (~`0.12 GB/s`) caps around `0.02 tok/s`, and full-precision 70B Dense checkpoints over a single Gen5 NVMe remain below interactive speed (~`1.4 tok/s`).
+
+```bash
+# Pack real safetensors weights into a bit-exact .culp2 archive (32 KB SRAM LUT)
+ultronforge pack-culp /path/to/checkpoint --output model.culp2 --base-quant Q4_K --apply-agd --verify
+
+# Audit .culp2 header integrity & bit-exact uint16 BF16 equality against source weights
+ultronforge verify-culp model.culp2 --source /path/to/checkpoint
+
+# Run self-contained bit-exactness, Shared-LUT KL, and live CUDA silicon benchmark
+ultronforge bench-lossless --num-weights 131072 --base-quant Q4_K --json
+```
 
 ### A. Measured Real-Model Head-to-Head (`ultronforge eval-hf --profile standard`)
 

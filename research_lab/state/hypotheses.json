@@ -1,7 +1,7 @@
 {
   "lab_version": "1.0.0",
   "base_repo_version": "5.3.0",
-  "updated_at_utc": "2026-12-30T06:50:37Z",
+  "updated_at_utc": "2026-12-30T06:59:44Z",
   "hypotheses": [
     {
       "id": "H1",
@@ -380,22 +380,23 @@
       "math_bound": "100% pure-Python AST validity, 0 shell=True, 5/5 v2.2 batched CUDA kernel invariants, 0-bit-error local dry-run.",
       "kill_criteria": "Falsified if notebook fails JSON/AST/CUDA safety audit OR fails end-to-end local dry-run.",
       "status": "CONFIRMED",
-      "verdict": "GATE 3 PASSED ON REAL NVIDIA L4 + REAL OLMoE-1B-7B-0125-Instruct: Gate 3B 2D-grid Shared-LUT batched kernel broke 100 GB/s (100.83 GB/s, 0 bit errors, unseen-56=7.32 bpw, real KL gap=+0.005 bpw); Gate 3C recovered 100.00% exact BF16 (144/144 tok, 3/3 seqs vs standalone Q4_K 0.0% seq / 39.58% tok!) at real alpha=0.8108 -> 5.54 tok/pass (26 vs 144 passes)! [Gate 3A OlmoeTopKRouter hook & accelerate meta-tensor offload patched.]",
+      "verdict": "COMPLETE ZERO-NaN GATE 3 PASS ON NVIDIA L4 + LIVE OLMoE-1B-7B-0125-Instruct: Gate 3A (all 16 real router layers: top-25% hit=52.85% -> Concave Knapsack 53.03% [+0.17 pts], real sticky=0.419); Gate 3B (Shared-LUT unseen-56=7.32 bpw, KL=+0.005, batched CUDA=98.47 GB/s, 0 bit errors, 1.68x single-batch); Gate 3C (100.00% exact BF16 144/144 tok vs Q4_K 0.0% seq / 39.58% tok, alpha=0.8108, 5.54 tok/pass)!",
       "evidence_exp_ids": [
         "exp_016_gate3_live_moe_notebook_audit",
-        "exp_016b_real_l4_gate3_live_olmoe_silicon"
+        "exp_016b_real_l4_gate3_live_olmoe_silicon",
+        "exp_016c_real_l4_gate3_complete_zero_nan"
       ],
       "measured_highlights": {
         "real_model": "allenai/OLMoE-1B-7B-0125-Instruct",
-        "real_unseen_56_experts_bpw": 7.32,
-        "real_shared_lut_kl_gap_bpw": 0.005,
-        "real_l4_batched_cuda_gb_s": 100.83,
-        "batch_bit_errors": 0,
-        "standalone_q4k_seq_exact_pct": 0.0,
-        "standalone_q4k_tok_match_pct": 39.58,
-        "ultronspec_exact_bf16_pct": 100.0,
-        "real_q4k_alpha": 0.8108,
-        "real_tokens_per_verify_pass": 5.54
+        "gate3a_16L_top25_hit_pct": 52.85,
+        "gate3a_knapsack_hit_pct": 53.03,
+        "gate3a_sticky_overlap": 0.419,
+        "gate3b_unseen_56_bpw": 7.32,
+        "gate3b_kl_gap_bpw": 0.005,
+        "gate3b_l4_batched_gb_s": 98.47,
+        "gate3c_exact_bf16_pct": 100.0,
+        "gate3c_q4k_alpha": 0.8108,
+        "gate3c_tokens_per_verify": 5.54
       }
     }
   ]

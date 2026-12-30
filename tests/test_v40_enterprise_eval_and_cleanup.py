@@ -433,7 +433,7 @@ def test_v40_managed_llama_server_health_gate_and_gguf_finder(tmp_path: Path) ->
 
 def test_v40_colab_notebook_studio_ui_and_legacy_cleanup_audit() -> None:
     root = Path(__file__).resolve().parents[1]
-    assert __version__.startswith("5.")
+    assert __version__.startswith(("5.", "6."))
 
     # 1. Legacy v0.1 prototype bloat AND removed ULTRON-X / custom kernel / GGUF-Next files are truly gone!
     for removed_rel in (

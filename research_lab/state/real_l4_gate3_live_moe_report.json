@@ -1,16 +1,32 @@
 {
   "gate3a_real_routing_and_knapsack": {
     "model_id": "allenai/OLMoE-1B-7B-0125-Instruct",
-    "num_layers": 0,
+    "num_layers": 16,
     "num_experts": 64,
     "top_k": 8,
-    "mean_real_top25pct_hit_pct": null,
-    "concave_knapsack_hit_pct": null,
-    "knapsack_gain_pts": null,
-    "mean_real_sticky_overlap": null,
-    "knapsack_slots_per_layer": [],
-    "per_layer_stats": [],
-    "red_team_note": "Hook matched isinstance(mod, nn.Linear) which skipped transformers OlmoeTopKRouter (non-Linear nn.Module); fixed in notebook v3.1 via output_router_logits=True + non-Linear router hook."
+    "mean_real_top25pct_hit_pct": 52.85,
+    "concave_knapsack_hit_pct": 53.03,
+    "knapsack_gain_pts": 0.17,
+    "mean_real_sticky_overlap": 0.419,
+    "knapsack_slots_per_layer": [9, 10, 16, 18, 16, 16, 16, 19, 17, 17, 19, 12, 17, 18, 20, 16],
+    "per_layer_stats": [
+      {"layer": 0, "top25pct_real_hit_pct": 45.27, "real_sticky_overlap": 0.335},
+      {"layer": 1, "top25pct_real_hit_pct": 46.54, "real_sticky_overlap": 0.328},
+      {"layer": 2, "top25pct_real_hit_pct": 49.36, "real_sticky_overlap": 0.382},
+      {"layer": 3, "top25pct_real_hit_pct": 52.5, "real_sticky_overlap": 0.413},
+      {"layer": 4, "top25pct_real_hit_pct": 56.06, "real_sticky_overlap": 0.483},
+      {"layer": 5, "top25pct_real_hit_pct": 57.77, "real_sticky_overlap": 0.506},
+      {"layer": 6, "top25pct_real_hit_pct": 61.17, "real_sticky_overlap": 0.506},
+      {"layer": 7, "top25pct_real_hit_pct": 55.69, "real_sticky_overlap": 0.452},
+      {"layer": 8, "top25pct_real_hit_pct": 53.56, "real_sticky_overlap": 0.438},
+      {"layer": 9, "top25pct_real_hit_pct": 51.12, "real_sticky_overlap": 0.409},
+      {"layer": 10, "top25pct_real_hit_pct": 47.02, "real_sticky_overlap": 0.338},
+      {"layer": 11, "top25pct_real_hit_pct": 53.4, "real_sticky_overlap": 0.442},
+      {"layer": 12, "top25pct_real_hit_pct": 54.63, "real_sticky_overlap": 0.444},
+      {"layer": 13, "top25pct_real_hit_pct": 57.23, "real_sticky_overlap": 0.426},
+      {"layer": 14, "top25pct_real_hit_pct": 50.96, "real_sticky_overlap": 0.419},
+      {"layer": 15, "top25pct_real_hit_pct": 53.35, "real_sticky_overlap": 0.387}
+    ]
   },
   "gate3b_real_batched_shared_lut_silicon": {
     "layer_audited": 4,
@@ -21,11 +37,11 @@
     "real_shared_lut_kl_gap_bpw": 0.005,
     "batch_m_unseen": 8,
     "batch_bit_errors": 0,
-    "batched_cuda_decode_ms": 0.0832,
-    "batched_cuda_decode_gb_s": 100.83,
-    "raw_bf16_h2d_ms": 0.6853,
-    "culp2_batch_h2d_plus_decode_ms": 0.4098,
-    "serial_single_batch_speedup_x": 1.67
+    "batched_cuda_decode_ms": 0.0852,
+    "batched_cuda_decode_gb_s": 98.47,
+    "raw_bf16_h2d_ms": 0.6845,
+    "culp2_batch_h2d_plus_decode_ms": 0.4081,
+    "serial_single_batch_speedup_x": 1.68
   },
   "gate3c_real_live_self_speculative_exactness": {
     "k_spec": 6,

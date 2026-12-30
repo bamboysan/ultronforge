@@ -1,6 +1,6 @@
-"""UltronForge: Automated GGUF / FP8 LLM quantization pipeline, 9-suite benchmark runner, and Hugging Face Hub publisher."""
+"""UltronForge: Automated GGUF / FP8 quantization, bit-exact BF16 `.culp v2.2` lossless compression, 9-suite benchmarking, and HF Hub publishing."""
 
-__version__ = "5.3.0"
+__version__ = "6.0.0"
 
 from ultronforge.config import ForgeRecipe
 

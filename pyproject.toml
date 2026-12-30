@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ultronforge"
-version = "5.3.0"
-description = "Automated GGUF / FP8 quantization pipeline, 9-suite benchmark runner, head-to-head comparator, and Hugging Face Hub publisher"
+version = "6.0.0"
+description = "Automated GGUF / FP8 quantization, bit-exact BF16 .culp v2.2 lossless compression, 9-suite benchmarking, and Hugging Face Hub publishing"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

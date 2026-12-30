@@ -1,6 +1,6 @@
 # HYPERION-GGUF: Pre-Quantization Gauge Transforms, Budgeted Mixed-Precision Allocation & In-Place Refinement for Standard GGUF
 
-**UltronForge Technical Specification — Version 5.3.0**  
+**UltronForge Technical Specification — Version 6.0.0**  
 *Repository:* <https://github.com/bamboysan/ultronforge> · *License:* MIT
 
 ---
@@ -77,8 +77,24 @@ UltronForge evaluates real quantized models via OpenAI-compatible HTTP endpoints
 
 ---
 
-## 4. Limitations
+## 4. Bit-Exact BF16 Conditional Residual Compression (`.culp v2.2`, `ultronforge.lossless`)
 
-- **Rate-Distortion Limits:** Reducing average precision below ~3.0 bpw introduces measurable accuracy loss on complex reasoning, strict instruction following, and coding tasks regardless of pre-quantization transforms.
+To bypass the static rate-distortion ceiling for Sparse MoE checkpoints, **UltronForge v6.0.0** adds `ultronforge.lossless` (`culp2.py`, `cuda_kernel.py`, `scheduler.py`):
+
+1. **Conditional ULP Residual Entropy Coding (`CLP2`):** Conditioning exact 16-bit BF16 weights on an in-VRAM `GGML Q4_K` / `IQ4_NL` draft base harvests $H(W_{\text{BF16}} \mid W_Q) = H(W_{\text{BF16}}) - I(W_{\text{BF16}}; W_Q)$ with zero side-channel bits. Zero base entries route to a Zero-Bucket exponent Huffman table (eliminating the IEEE-754 zero singularity), while non-zero entries code bijective monotonic ULP deltas across 7 integer-derived logarithmic magnitude buckets (`u_diff = gmax_mag - (base_u16 & 0x7FFF)`).
+2. **32 KB Static-SRAM Warp-Striped GPU Layout:** Enforcing $L_{\max} = 11$ bits packs all 8 canonical LUTs into `8 × 2,048 × 2 B = 32,768 bytes`, fitting default 48 KB static CUDA shared memory across NVIDIA GPUs. Warp-striped 32-lane tiles align 1-to-1 with 32-weight GGML groups, yielding 64-byte coalesced loads/stores, 5-cycle `__shfl_xor_sync` integer group-max reduction, and aligned `uint32_t` zero-loop stream refills.
+3. **Per-Layer `Shared-LUT` & 2D-Grid Batched Kernel:** Fitting one shared 32 KB codebook per MoE layer removes per-expert header overhead and lets `decode_batch_shared_lut` (`dim3(blocks, M)`) decode $M$ cold experts in a single launch and single aligned DMA transfer.
+4. **Measured 24 GB Ada GPU Silicon Verification (`Qwen4-35B-A3B` & `OLMoE-1B-7B-0125-Instruct`):**
+   - `Qwen4-35B-A3B` 12 real tensors: `DFloat11 = 10.767 bpw` vs `.culp v2.2 | Q4_K + AGD = 7.499 bpw` (`-30.35%`); routed experts `7.356 bpw`.
+   - `Qwen4-35B-A3B` 16,777,216 real weights on a 24 GB Ada datacenter GPU: `0` bit errors, `83.68 GB/s` pure CUDA decode (`0.401 ms`), `25.63 GB/s` dual-stream pipelined BF16 delivery over a `12.34 GB/s` PCIe bus (`2.08x` real speedup = `95.4%` of the `2.18x` roofline).
+   - `OLMoE-1B-7B-0125-Instruct` real 64-expert layer `Shared-LUT` (`8` calibrated → `56` unseen): `7.315 → 7.320 bpw` (`+0.005 bpw` KL gap); 2D-grid batched CUDA decode (`M=8` unseen): `98.47–100.83 GB/s`, `0` bit errors.
+   - `OLMoE-1B-7B-0125-Instruct` live Coding/Math/Reasoning generation (`144` tokens): standalone `Q4_K` matched `0.0%` sequences (`39.58%` tokens), whereas self-speculative BF16 verification recovered `100.00%` exact BF16 (`144/144` tokens, `3/3` sequences) at `alpha = 0.8108` (`5.54` exact tokens/verify pass); 16-layer real router top-25% hit rate was `52.85%` (`53.03%` with Concave Knapsack, `sticky = 0.419`).
+
+---
+
+## 5. Limitations
+
+- **Rate-Distortion Limits (Lossy GGUF):** Reducing static average precision below ~3.0 bpw introduces measurable accuracy loss on complex reasoning, strict instruction following, and coding tasks regardless of pre-quantization transforms.
+- **Hardware Boundaries (Lossless `.culp v2.2` Offloading):** Interactive bit-exact offloading targets **Sparse MoE** checkpoints over local RAM/NVMe; direct cloud-drive streaming (~`0.12 GB/s`) caps around `0.02 tok/s`, and 70B Dense BF16 checkpoints over a single Gen5 NVMe remain below interactive speed (~`1.4 tok/s`).
 - **Large MoE & PLE Checkpoints:** Models whose quantized footprint exceeds GPU VRAM require CPU offloading (`-ot per_layer_token_embd=CPU` or partial layer offload), trading throughput for memory fit.
 - **Per-Architecture Behavior:** Novel attention or normalization variants outside standard Pre-RMSNorm / GQA / MLA / SwiGLU fall back selectively to safe transforms (`imatrix` + Knapsack) without applying non-invariant rotations.

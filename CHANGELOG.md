@@ -2,6 +2,19 @@
 
 All notable engineering changes to **UltronForge** are recorded here factually without unverified performance claims.
 
+## [6.0.0] - 2026-12-30 (`ultronforge.lossless` — Bit-Exact BF16 `.culp v2.2`, Shared-LUT, 32 KB Static-SRAM Batched CUDA Kernel & Multi-Layer MoE Scheduler)
+### Added
+- **Bit-Exact Conditional ULP Lossless Codec (`src/ultronforge/lossless/culp2.py`):**
+  - Implemented `.culp v2.2` (`CLP2` / `CLPA` archive) encoding exact `uint16` BF16 residuals conditioned on in-VRAM `GGML Q4_K` / `IQ4_NL` / `IQ4_XS` / `Q8_0` draft weights with `L_max = 11` packed `uint16[8][2048]` LUTs (exact `32,768` bytes fitting 48 KB static CUDA shared memory on all NVIDIA GPUs) and pure-integer logarithmic ULP bucketing (zero floating-point rounding divergence).
+  - Added per-layer `Shared-LUT` codebook calibration (`fit_shared_layer_codebook`) and 4-byte-aligned multi-expert batch stream packing (`pack_batch_shared_streams`), plus out-of-core `.safetensors` archive packing (`pack_safetensors_to_culp2`) and bit-exact verification (`verify_culp2_archive`).
+- **Native 32 KB Static-SRAM CUDA C++ Kernel (`src/ultronforge/lossless/cuda_kernel.py`):**
+  - Added `ultron_culp2_kernel` JIT module (`decode_into` & 2D-grid `decode_batch_shared_lut`) using 512-thread CTAs (`__launch_bounds__(512, 2)`), aligned `uint32_t` `__ldg` + `__byte_perm` zero-loop refill, 5-cycle `__shfl_xor_sync` integer group-max reduction, and active-stream launches for dual-stream H2D/decode pipelining.
+  - Silicon-verified on a 24 GB Ada datacenter GPU (`Qwen4-35B-A3B` & `OLMoE-1B-7B-0125-Instruct`): `7.32–7.50 bpw` (`-30.35%` vs real DFloat11, `+0.005 bpw` unseen-56 KL gap), `83.68 GB/s` single / `98.5–100.8 GB/s` batched CUDA decode, `2.08x` real dual-stream PCIe doubling (`25.63 GB/s` over `12.34 GB/s` bus), `5.54` exact BF16 tokens/verify pass (`100.00%` exact match vs `0.00%` standalone Q4_K), and `0` bit errors.
+- **Multi-Layer MoE Speculative Scheduler (`src/ultronforge/lossless/scheduler.py`):**
+  - Added data-driven `solve_concave_cache_knapsack`, `DecayingLfuLruLayerCache`, online `OptimalJStarController`, and exact greedy/stochastic `exact_verify_speculative_tokens`.
+- **CLI Commands & Tests (`src/ultronforge/cli.py`, `tests/test_v60_lossless_culp2_and_scheduler.py`):**
+  - Added `ultronforge pack-culp`, `ultronforge verify-culp`, and `ultronforge bench-lossless` while preserving 100% backward compatibility with all `v5.3.0` `UF-*` GGUF presets, evaluation suites, and serving commands.
+
 ## [5.3.0] - 2026-12-30 (Named Auto-Scaled Dynamic GGUF Presets `UF-*`)
 ### Added & Improved
 - **Named UltronForge Dynamic GGUF Presets (`UF-*`) (`compress/gguf_knapsack.py`, `config.py`, `compress/quantize.py`, `core/estimator.py`, `runner.py`):**
