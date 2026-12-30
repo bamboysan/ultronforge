@@ -2,6 +2,16 @@
 
 All notable engineering changes to **UltronForge** are recorded here factually without unverified performance claims.
 
+## [5.3.0] - 2026-12-30 (Named Auto-Scaled Dynamic GGUF Presets `UF-*`)
+### Added & Improved
+- **Named UltronForge Dynamic GGUF Presets (`UF-*`) (`compress/gguf_knapsack.py`, `config.py`, `compress/quantize.py`, `core/estimator.py`, `runner.py`):**
+  - Added 8 BPW-normalized, architecture-aware named dynamic GGUF presets (`UF-IQ2_XXS`, `UF-Q2_K_XL`, `UF-Q3_K_XL`, `UF-IQ4_XS`, `UF-Q4_K_XL`, `UF-Q5_K_XL`, `UF-Q6_K_XL`, `UF-Q8_K_XL`) producing 100% standard GGUF v3 files (`<ModelName>-UF-Q4_K_XL.gguf`) without requiring manual `--target-size-gb` calculation.
+  - Wired per-role protection floors (`micro_critical` mHC/DeltaNet/PLE, routers, `lm_head`, embeddings, attention V/O & Q/K, shared experts, and `QK=32`-legal PLE tables) directly into `solve_knapsack_mixed_precision(..., preset_id=...)` with automatic imatrix-free fallback and underscore alias normalization (`uf_q4_k_xl` -> `UF-Q4_K_XL`).
+  - Kept `ULTRON_GGUF_DYNAMIC` (for explicit `--target-size-gb`, `--target-bpw`, or `--tier vram_24gb_fit`) and all fixed `llama.cpp` GGUF presets intact.
+- **CLI, Colab Notebooks & Studio UI (`cli.py`, `colab/generator.py`, `web/static/app.js`, `README.md`):**
+  - Added `ultronforge presets` (Rich table + `--json` output) showing BPW, role protection floors, and projected sizes for 8B / 32B / 70B models.
+  - Updated `runner.py` CLI default `--format` and Colab Cell 2 `OUTPUT_FORMAT` dropdown to expose all `UF-*` presets (default `UF-Q4_K_XL`), and added `UF-*` cards to the Studio UI format grid.
+
 ## [5.2.0] - 2026-12-28 (Uncapped Native Evaluation, Streaming SSE Dual-TTFT, Modelfile/Server Parity & IQ4_NL Refinement)
 ### Added & Improved
 - **Uncapped Full-Mode Evaluation Engine (`eval/frontier_suite.py`, `eval/hf_evaluator.py`, `eval/compare.py`, `cli.py`, `hub/publisher.py`):**

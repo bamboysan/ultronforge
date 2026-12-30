@@ -1,16 +1,22 @@
-/* UltronForge Studio v5.2.0 — HYPERION-GGUF Application Controller */
+/* UltronForge Studio v5.3.0 — HYPERION-GGUF Application Controller */
 
 const FORMAT_CATALOG = {
   gguf: [
-    { id: 'ULTRON_GGUF_DYNAMIC', badge: 'Dynamic', cls: 'tag-emerald', desc: 'AGD + KL-Knapsack TARGET_SIZE_GB + imatrix + BRECQ/DCD (standard GGUF)' },
-    { id: 'Q4_K_M', badge: '4.85 bpw', cls: 'tag-emerald', desc: '4-bit Medium K-Quant GGUF + imatrix' },
-    { id: 'IQ4_XS', badge: '4.25 bpw', cls: 'tag-cyan', desc: '4-bit Extra-Small Importance Quant GGUF' },
-    { id: 'IQ4_NL', badge: '4.50 bpw', cls: 'tag-cyan', desc: '4-bit Non-Linear Quant GGUF (QK=32)' },
-    { id: 'IQ3_M', badge: '3.66 bpw', cls: 'tag-indigo', desc: '3-bit Medium Importance Quant GGUF' },
-    { id: 'IQ3_XS', badge: '3.30 bpw', cls: 'tag-indigo', desc: '3-bit Extra-Small Importance Quant GGUF' },
-    { id: 'Q5_K_M', badge: '5.69 bpw', cls: 'tag-emerald', desc: '5-bit Medium K-Quant GGUF' },
-    { id: 'Q6_K', badge: '6.56 bpw', cls: 'tag-emerald', desc: '6-bit K-Quant GGUF' },
-    { id: 'Q2_K', badge: '3.00 bpw', cls: 'tag-amber', desc: '2-bit K-Quant GGUF' },
+    { id: 'UF-Q4_K_XL', badge: 'UF 4.75 bpw', cls: 'tag-emerald', desc: 'UltronForge Dynamic 4-bit XL (auto-scaled, Output Q8_0, Attn V/O Q6_K, FFN Q4_K)' },
+    { id: 'UF-Q3_K_XL', badge: 'UF 3.75 bpw', cls: 'tag-emerald', desc: 'UltronForge Dynamic 3-bit XL (Output/Embed Q6_K, Attn V/O Q5_K, Router/mHC Q8_0)' },
+    { id: 'UF-IQ4_XS', badge: 'UF 4.35 bpw', cls: 'tag-cyan', desc: 'UltronForge Dynamic IQ4_XS (fast non-linear 4-bit bulk, Attn V/O Q6_K, Router Q8_0)' },
+    { id: 'UF-Q5_K_XL', badge: 'UF 5.75 bpw', cls: 'tag-emerald', desc: 'UltronForge Dynamic 5-bit XL (Output/Embed/Attn V-O Q8_0, Q/K & ShExp Q6_K, FFN Q5_K)' },
+    { id: 'UF-Q6_K_XL', badge: 'UF 6.75 bpw', cls: 'tag-emerald', desc: 'UltronForge Dynamic 6-bit XL (Attention/Output/Embed/PLE Q8_0, FFN Q6_K)' },
+    { id: 'UF-Q8_K_XL', badge: 'UF 8.55 bpw', cls: 'tag-cyan', desc: 'UltronForge Dynamic 8-bit XL (micro-critical F16, all other linear matrices Q8_0)' },
+    { id: 'UF-Q2_K_XL', badge: 'UF 2.85 bpw', cls: 'tag-amber', desc: 'UltronForge Dynamic 2-bit XL (imatrix-safe K-quant bulk, Output Q6_K, Attn Q4_K)' },
+    { id: 'UF-IQ2_XXS', badge: 'UF 2.25 bpw', cls: 'tag-amber', desc: 'UltronForge Dynamic 2-bit XXS (max compression with Router/mHC Q8_0, Attn >= IQ4_XS)' },
+    { id: 'ULTRON_GGUF_DYNAMIC', badge: 'Custom GB', cls: 'tag-indigo', desc: 'Custom-budget KL-Knapsack GGUF (specify exact TARGET_SIZE_GB or TARGET_BPW)' },
+    { id: 'Q4_K_M', badge: '4.85 bpw', cls: 'tag-emerald', desc: 'Standard 4-bit Medium K-Quant GGUF' },
+    { id: 'IQ4_XS', badge: '4.25 bpw', cls: 'tag-cyan', desc: 'Standard 4-bit Extra-Small Importance Quant GGUF' },
+    { id: 'IQ4_NL', badge: '4.50 bpw', cls: 'tag-cyan', desc: 'Standard 4-bit Non-Linear Quant GGUF (QK=32)' },
+    { id: 'Q5_K_M', badge: '5.69 bpw', cls: 'tag-emerald', desc: 'Standard 5-bit Medium K-Quant GGUF' },
+    { id: 'Q6_K', badge: '6.56 bpw', cls: 'tag-emerald', desc: 'Standard 6-bit K-Quant GGUF' },
+    { id: 'Q2_K', badge: '3.00 bpw', cls: 'tag-amber', desc: 'Standard 2-bit K-Quant GGUF' },
   ],
   gpu: [
     { id: 'FP8_E4M3', badge: '8.2 bpw', cls: 'tag-emerald', desc: 'FP8 E4M3 safetensors (~2x smaller; vLLM / SGLang)' },

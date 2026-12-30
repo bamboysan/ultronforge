@@ -420,6 +420,224 @@ class KnapsackMixedPrecisionPlan:
 VRAM_24GB_FIT_TARGET_GB: float = 21.0
 
 
+@dataclass(frozen=True)
+class UFDynamicPreset:
+    """Named UltronForge Dynamic GGUF preset (`UF-*`) with automatic model-size scaling & role floors."""
+
+    id: str
+    target_bpw: float
+    tier: str
+    base_quant: str
+    role_min_quants: dict[str, str]
+    imatrix_free_floor: str
+    description: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "target_bpw": self.target_bpw,
+            "tier": self.tier,
+            "base_quant": self.base_quant,
+            "role_min_quants": dict(self.role_min_quants),
+            "imatrix_free_floor": self.imatrix_free_floor,
+            "description": self.description,
+        }
+
+
+UF_DYNAMIC_PRESETS: dict[str, UFDynamicPreset] = {
+    "UF-IQ2_XXS": UFDynamicPreset(
+        id="UF-IQ2_XXS",
+        target_bpw=2.25,
+        tier="max_compression",
+        base_quant="IQ2_XXS",
+        role_min_quants={
+            "micro_critical": "Q8_0",
+            "router": "Q8_0",
+            "lm_head": "Q4_K",
+            "embed": "Q4_K",
+            "attn_vo": "IQ4_XS",
+            "attn_qk": "IQ4_XS",
+            "shared_expert": "IQ4_XS",
+            "ngram": "IQ4_NL",
+            "ffn_down": "IQ2_XXS",
+            "ffn_gate_up": "IQ1_M",
+        },
+        imatrix_free_floor="Q2_K",
+        description="UltronForge Dynamic 2-bit XXS (~2.25 bpw; routers/mHC/DeltaNet at Q8_0, attention/ShExp >= IQ4_XS, PLE at IQ4_NL)",
+    ),
+    "UF-Q2_K_XL": UFDynamicPreset(
+        id="UF-Q2_K_XL",
+        target_bpw=2.85,
+        tier="max_compression",
+        base_quant="Q2_K",
+        role_min_quants={
+            "micro_critical": "Q8_0",
+            "router": "Q8_0",
+            "lm_head": "Q6_K",
+            "embed": "Q4_K",
+            "attn_vo": "Q4_K",
+            "attn_qk": "IQ4_XS",
+            "shared_expert": "Q4_K",
+            "ngram": "IQ4_NL",
+            "ffn_down": "Q2_K",
+            "ffn_gate_up": "Q2_K",
+        },
+        imatrix_free_floor="Q2_K",
+        description="UltronForge Dynamic 2-bit XL (~2.85 bpw; imatrix-safe K-quant bulk, Output Q6_K, Attention/ShExp Q4_K, mHC/Router Q8_0)",
+    ),
+    "UF-Q3_K_XL": UFDynamicPreset(
+        id="UF-Q3_K_XL",
+        target_bpw=3.75,
+        tier="balanced_parity",
+        base_quant="Q3_K",
+        role_min_quants={
+            "micro_critical": "Q8_0",
+            "router": "Q8_0",
+            "lm_head": "Q6_K",
+            "embed": "Q6_K",
+            "attn_vo": "Q5_K",
+            "attn_qk": "Q4_K",
+            "shared_expert": "Q4_K",
+            "ngram": "IQ4_NL",
+            "ffn_down": "IQ3_S",
+            "ffn_gate_up": "IQ3_XXS",
+        },
+        imatrix_free_floor="Q3_K",
+        description="UltronForge Dynamic 3-bit XL (~3.75 bpw; Output/Embed Q6_K, Attn V/O >= Q5_K, Attn Q/K & ShExp Q4_K, mHC/Router Q8_0)",
+    ),
+    "UF-IQ4_XS": UFDynamicPreset(
+        id="UF-IQ4_XS",
+        target_bpw=4.35,
+        tier="balanced_parity",
+        base_quant="IQ4_XS",
+        role_min_quants={
+            "micro_critical": "Q8_0",
+            "router": "Q8_0",
+            "lm_head": "Q6_K",
+            "embed": "Q6_K",
+            "attn_vo": "Q6_K",
+            "attn_qk": "Q4_K",
+            "shared_expert": "Q4_K",
+            "ngram": "IQ4_NL",
+            "ffn_down": "IQ4_XS",
+            "ffn_gate_up": "IQ4_XS",
+        },
+        imatrix_free_floor="IQ4_XS",
+        description="UltronForge Dynamic IQ4_XS (~4.35 bpw; fast non-linear 4-bit bulk, Attn V/O & Embed/Output Q6_K, mHC/Router Q8_0)",
+    ),
+    "UF-Q4_K_XL": UFDynamicPreset(
+        id="UF-Q4_K_XL",
+        target_bpw=4.75,
+        tier="balanced_parity",
+        base_quant="Q4_K",
+        role_min_quants={
+            "micro_critical": "Q8_0",
+            "router": "Q8_0",
+            "lm_head": "Q8_0",
+            "embed": "Q6_K",
+            "attn_vo": "Q6_K",
+            "attn_qk": "Q5_K",
+            "shared_expert": "Q5_K",
+            "ngram": "IQ4_NL",
+            "ffn_down": "Q4_K",
+            "ffn_gate_up": "Q4_K",
+        },
+        imatrix_free_floor="Q4_K",
+        description="UltronForge Dynamic 4-bit XL (~4.75 bpw; default balanced dynamic — Output Q8_0, Attn V/O Q6_K, Q/K & ShExp Q5_K, FFN Q4_K)",
+    ),
+    "UF-Q5_K_XL": UFDynamicPreset(
+        id="UF-Q5_K_XL",
+        target_bpw=5.75,
+        tier="ultra_fidelity",
+        base_quant="Q5_K",
+        role_min_quants={
+            "micro_critical": "Q8_0",
+            "router": "Q8_0",
+            "lm_head": "Q8_0",
+            "embed": "Q8_0",
+            "attn_vo": "Q8_0",
+            "attn_qk": "Q6_K",
+            "shared_expert": "Q6_K",
+            "ngram": "IQ4_NL",
+            "ffn_down": "Q5_K",
+            "ffn_gate_up": "Q5_K",
+        },
+        imatrix_free_floor="Q5_K",
+        description="UltronForge Dynamic 5-bit XL (~5.75 bpw; Output/Embed/Attn V-O Q8_0, Attn Q/K & ShExp Q6_K, FFN Q5_K)",
+    ),
+    "UF-Q6_K_XL": UFDynamicPreset(
+        id="UF-Q6_K_XL",
+        target_bpw=6.75,
+        tier="ultra_fidelity",
+        base_quant="Q6_K",
+        role_min_quants={
+            "micro_critical": "Q8_0",
+            "router": "Q8_0",
+            "lm_head": "Q8_0",
+            "embed": "Q8_0",
+            "attn_vo": "Q8_0",
+            "attn_qk": "Q8_0",
+            "shared_expert": "Q8_0",
+            "ngram": "Q8_0",
+            "ffn_down": "Q6_K",
+            "ffn_gate_up": "Q6_K",
+        },
+        imatrix_free_floor="Q6_K",
+        description="UltronForge Dynamic 6-bit XL (~6.75 bpw; all Attention/Output/Embed/ShExp/PLE at Q8_0, FFN Q6_K)",
+    ),
+    "UF-Q8_K_XL": UFDynamicPreset(
+        id="UF-Q8_K_XL",
+        target_bpw=8.55,
+        tier="ultra_fidelity",
+        base_quant="Q8_0",
+        role_min_quants={
+            "micro_critical": "F16",
+            "router": "Q8_0",
+            "lm_head": "Q8_0",
+            "embed": "Q8_0",
+            "attn_vo": "Q8_0",
+            "attn_qk": "Q8_0",
+            "shared_expert": "Q8_0",
+            "ngram": "Q8_0",
+            "ffn_down": "Q8_0",
+            "ffn_gate_up": "Q8_0",
+        },
+        imatrix_free_floor="Q8_0",
+        description="UltronForge Dynamic 8-bit XL (~8.55 bpw; micro-critical mHC/DeltaNet/PLE at F16, all other matrices at Q8_0)",
+    ),
+}
+
+UF_DYNAMIC_PRESET_IDS: tuple[str, ...] = tuple(UF_DYNAMIC_PRESETS.keys())
+
+
+def normalize_uf_preset_id(fmt: Optional[str]) -> Optional[str]:
+    """Normalize aliases like `uf_q4_k_xl` or `UF-Q4_K_XL` into canonical `UF-*` preset ID."""
+    if not fmt:
+        return None
+    raw = str(fmt).strip().upper()
+    if raw in UF_DYNAMIC_PRESETS:
+        return raw
+    if raw.startswith("UF_"):
+        cand = "UF-" + raw[3:]
+        if cand in UF_DYNAMIC_PRESETS:
+            return cand
+    return None
+
+
+def resolve_uf_preset(fmt: Optional[str]) -> Optional[UFDynamicPreset]:
+    """Return the `UFDynamicPreset` definition if `fmt` is a named `UF-*` dynamic preset, else None."""
+    key = normalize_uf_preset_id(fmt)
+    return UF_DYNAMIC_PRESETS.get(key) if key else None
+
+
+def is_uf_dynamic_format(fmt: Optional[str]) -> bool:
+    """True for `ULTRON_GGUF_DYNAMIC` and any named `UF-*` UltronForge dynamic GGUF preset."""
+    if not fmt:
+        return False
+    raw = str(fmt).strip().upper()
+    return raw == "ULTRON_GGUF_DYNAMIC" or resolve_uf_preset(raw) is not None
+
+
 def resolve_tier_target_gb(
     tier: str,
     total_params_b: float,
@@ -530,13 +748,18 @@ def solve_knapsack_mixed_precision(
     target_gb: Optional[float] = None,
     target_bpw: Optional[float] = None,
     allowed_types: Optional[tuple[str, ...]] = None,
+    preset_id: Optional[str] = None,
 ) -> KnapsackMixedPrecisionPlan:
     """Solve exact marginal-utility Multiple-Choice Knapsack for optimal per-tensor `ggml_type` assignment!
 
-    Specify exactly one of `target_bytes`, `target_gb`, or `target_bpw`.
+    Specify `preset_id` (e.g. `UF-Q4_K_XL`) and/or one of `target_bytes`, `target_gb`, or `target_bpw`.
     """
     if not items:
         raise ValueError("Cannot solve mixed-precision knapsack on empty tensor list.")
+
+    preset = resolve_uf_preset(preset_id)
+    if preset is not None and target_bytes is None and target_gb is None and target_bpw is None:
+        target_bpw = float(preset.target_bpw)
 
     # Group sharded HF tensors sharing one canonical GGUF tensor name (e.g. 128 PLE ngram shards -> per_layer_token_embd.weight)
     # so the MCKP solver assigns ONE unified, block-size-legal quant type to the true GGUF tensor!
@@ -626,6 +849,14 @@ def solve_knapsack_mixed_precision(
             continue
         min_rank = GGML_RANK_MAP.get(it.min_quant, 0)
         max_rank = GGML_RANK_MAP.get(it.max_quant, len(GGML_QUANT_LADDER) - 1)
+        if preset is not None:
+            p_min_q = preset.role_min_quants.get(it.role)
+            if p_min_q:
+                p_min_rank = GGML_RANK_MAP.get(p_min_q, 0)
+                if p_min_rank > min_rank:
+                    min_rank = p_min_rank
+                if p_min_rank > max_rank:
+                    max_rank = p_min_rank
         lo_p = 0
         for p_idx, l_idx_r in enumerate(rungs):
             if GGML_RANK_MAP.get(ladder[l_idx_r], 0) >= min_rank:

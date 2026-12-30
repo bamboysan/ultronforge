@@ -145,6 +145,10 @@ GPU_FORMAT_IDS = {
 }
 GGUF_FORMAT_IDS = {
     "ULTRON_GGUF_DYNAMIC",
+    # Named UltronForge Dynamic GGUF Presets (BPW-normalized, auto-scaled to any model size)
+    "UF-IQ2_XXS", "UF-Q2_K_XL", "UF-Q3_K_XL", "UF-IQ4_XS",
+    "UF-Q4_K_XL", "UF-Q5_K_XL", "UF-Q6_K_XL", "UF-Q8_K_XL",
+    # Standard fixed llama.cpp GGUF presets
     "BF16", "F16", "Q8_0", "Q6_K", "Q5_K_M", "Q5_K_S", "Q4_K_M", "Q4_K_S",
     "IQ4_NL", "IQ4_XS", "Q3_K_M", "Q3_K_S", "IQ3_M", "IQ3_XS", "Q2_K",
     "IQ2_M", "IQ2_XS", "IQ2_XXS", "IQ1_M", "IQ1_S",
@@ -243,6 +247,8 @@ class QuantizationConfig(BaseModel):
             tf = self.target_format.strip().upper()
             if tf == "Q4KM":
                 tf = "Q4_K_M"
+            elif tf.startswith("UF_") and ("UF-" + tf[3:]) in GGUF_FORMAT_IDS:
+                tf = "UF-" + tf[3:]
             self.target_format = tf
             if tf in ("FULL_BF16", "FULL_FP16"):
                 self.export_full_safetensors = True

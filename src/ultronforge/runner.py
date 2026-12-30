@@ -461,24 +461,44 @@ def run_compression_pipeline(
         except Exception:
             free_ext_init = 0.0
 
-    from ultronforge.compress.gguf_knapsack import resolve_tier_target_gb
-
-    effective_target_gb, effective_target_bpw = resolve_tier_target_gb(
-        recipe.compress.tier,
-        profile.estimated_params_b,
-        explicit_target_gb=qcfg.target_size_gb,
-        explicit_target_bpw=qcfg.target_bpw,
+    from ultronforge.compress.gguf_knapsack import (
+        is_uf_dynamic_format,
+        resolve_tier_target_gb,
+        resolve_uf_preset,
     )
-    if effective_target_gb is not None and qcfg.target_size_gb is None:
+
+    uf_preset = resolve_uf_preset(target_fmt)
+    is_uf_dyn = is_uf_dynamic_format(target_fmt)
+    if uf_preset is not None and qcfg.target_size_gb is None and qcfg.target_bpw is None:
+        effective_target_gb, effective_target_bpw = None, float(uf_preset.target_bpw)
         print(
-            f"[Tier] Compression tier '{recipe.compress.tier}' -> auto-targeting {effective_target_gb:.2f} GB "
-            "(24 GB GPU fit with Q8_0 KV cache headroom)",
+            f"[Preset] '{uf_preset.id}' active -> auto-scaled ~{uf_preset.target_bpw:.2f} bpw "
+            f"(base={uf_preset.base_quant}, critical-role floors enforced, zero manual GB target required)",
             flush=True,
         )
+    else:
+        effective_target_gb, effective_target_bpw = resolve_tier_target_gb(
+            recipe.compress.tier,
+            profile.estimated_params_b,
+            explicit_target_gb=qcfg.target_size_gb,
+            explicit_target_bpw=qcfg.target_bpw,
+        )
+        if effective_target_gb is not None and qcfg.target_size_gb is None:
+            print(
+                f"[Tier] Compression tier '{recipe.compress.tier}' -> auto-targeting {effective_target_gb:.2f} GB "
+                "(24 GB GPU fit with Q8_0 KV cache headroom)",
+                flush=True,
+            )
 
     needs_full_copy = target_fmt not in ("FP8_E4M3", "FP8_E5M2", "FULL_BF16", "FULL_FP16")
     need_src_gb = max(profile.source_disk_gb * 1.05, 2.0)
-    need_out_gb = max((float(effective_target_gb) if effective_target_gb else profile.source_disk_gb * 0.30) + 2.5, 4.0)
+    if effective_target_gb:
+        est_out_gb = float(effective_target_gb)
+    elif uf_preset is not None:
+        est_out_gb = max(profile.source_disk_gb * (uf_preset.target_bpw / 16.0), 1.5)
+    else:
+        est_out_gb = profile.source_disk_gb * 0.30
+    need_out_gb = max(est_out_gb + 2.5, 4.0)
     need_inter_gb = max(profile.source_disk_gb * 0.56, 20.0) if (needs_full_copy and not qcfg.direct_gguf_streaming and target_fmt not in ("F16", "BF16")) else 0.0
 
     use_ext_persistent = False
@@ -907,7 +927,7 @@ def run_compression_pipeline(
                 and abs(float(effective_target_gb) - float(_prev_tgt)) > 0.25
             )
             _stale_pre_v501_knapsack = (
-                target_fmt == "ULTRON_GGUF_DYNAMIC"
+                is_uf_dyn
                 and state.is_stage_done(gguf_out_stage)
                 and str(out_stage_meta.get("knapsack_version", "")) != "5.0.1"
             )
@@ -1136,7 +1156,7 @@ def run_compression_pipeline(
 
                 # --- ULTRON-GGUF v2 Stage 2: Automated KL-Divergence Knapsack Mixed-Precision Allocation ---
                 knapsack_plan = None
-                use_knapsack = (target_fmt == "ULTRON_GGUF_DYNAMIC") or (
+                use_knapsack = is_uf_dyn or (
                     qcfg.enable_kl_knapsack and (effective_target_gb is not None or qcfg.target_bpw is not None)
                 )
                 if use_knapsack and target_fmt not in ("F16", "BF16"):
@@ -1145,15 +1165,19 @@ def run_compression_pipeline(
                         solve_knapsack_mixed_precision,
                     )
 
-                    print("[ULTRON-GGUF v2] Profiling tensor sensitivity & solving KL-Knapsack mixed-precision budget...", flush=True)
+                    preset_tag = f" ({uf_preset.id})" if uf_preset is not None else ""
+                    print(f"[ULTRON-GGUF v2] Profiling tensor sensitivity & solving KL-Knapsack mixed-precision budget{preset_tag}...", flush=True)
                     ks_items = ks_pre if (ks_pre is not None and gguf_src_dir == source_dir) else profile_checkpoint_for_knapsack(gguf_src_dir)
                     ks_bpw = effective_target_bpw if effective_target_gb is None else None
                     knapsack_plan = solve_knapsack_mixed_precision(
                         ks_items,
                         target_gb=effective_target_gb,
                         target_bpw=ks_bpw,
+                        preset_id=(uf_preset.id if uf_preset is not None else None),
                     )
                     knapsack_summary = knapsack_plan.to_dict()
+                    if uf_preset is not None:
+                        knapsack_summary["preset_id"] = uf_preset.id
                     atomic_write_json(
                         staging_dir / "ultron_gguf_knapsack_plan.json",
                         {"summary": knapsack_summary, "llama_quantize_flags": knapsack_plan.to_llama_quantize_flags()},
@@ -1252,7 +1276,7 @@ def run_compression_pipeline(
                         "(Zero-Intermediate O(1 layer) Streaming + Crash-Safe Per-Layer Resume)...",
                         flush=True,
                     )
-                    direct_qtype = "Q4_K" if target_fmt == "ULTRON_GGUF_DYNAMIC" else target_fmt
+                    direct_qtype = uf_preset.base_quant if uf_preset is not None else ("Q4_K" if target_fmt == "ULTRON_GGUF_DYNAMIC" else target_fmt)
                     direct_gguf_report = compile_checkpoint_direct_gguf_v3(
                         gguf_src_dir,
                         out_gguf,
@@ -1355,7 +1379,7 @@ def run_compression_pipeline(
                     imat_mode = str(getattr(qcfg, "imatrix_mode", "auto") or "auto").lower()
                     if not qcfg.use_imatrix:
                         imat_mode = "off"
-                    if imat_mode != "off" and target_fmt not in ("Q8_0", "Q6_K"):
+                    if imat_mode != "off" and target_fmt not in ("Q8_0", "Q6_K", "UF-Q8_K_XL"):
                         calib_txt = active_root / "ultron_calib.txt"
                         calib_txt.write_text("\n\n".join(list(BALANCED_CALIBRATION_CORPUS) * 10), encoding="utf-8")
                         imat_path = active_root / "imatrix.dat"
@@ -1490,9 +1514,12 @@ def run_compression_pipeline(
                                 ks_items,
                                 target_gb=effective_target_gb,
                                 target_bpw=ks_bpw_fb,
-                                allowed_types=("Q2_K", "Q3_K", "IQ4_XS", "IQ4_NL", "Q4_K", "Q5_K", "Q6_K", "Q8_0"),
+                                allowed_types=("Q2_K", "Q3_K", "IQ4_XS", "IQ4_NL", "Q4_K", "Q5_K", "Q6_K", "Q8_0", "F16"),
+                                preset_id=(uf_preset.id if uf_preset is not None else None),
                             )
                             knapsack_summary = knapsack_plan.to_dict()
+                            if uf_preset is not None:
+                                knapsack_summary["preset_id"] = uf_preset.id
                             atomic_write_json(
                                 staging_dir / "ultron_gguf_knapsack_plan.json",
                                 {"summary": knapsack_summary, "llama_quantize_flags": knapsack_plan.to_llama_quantize_flags()},
@@ -1750,7 +1777,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser = argparse.ArgumentParser(description="UltronForge 1-to-1 GGUF / FP8 Model Quantization Runner")
     parser.add_argument("--recipe", type=str, default=None, help="Path to ForgeRecipe YAML.")
     parser.add_argument("--input", type=str, default=None, help="HF URL, Repo ID, 'ollama run ...', or local path.")
-    parser.add_argument("--format", type=str, default="ULTRON_GGUF_DYNAMIC", help="Single target output format (e.g. ULTRON_GGUF_DYNAMIC, Q4_K_M, IQ4_XS, FP8_E4M3).")
+    parser.add_argument("--format", type=str, default="UF-Q4_K_XL", help="Single target output format (e.g. UF-Q4_K_XL, UF-Q3_K_XL, UF-Q5_K_XL, UF-IQ4_XS, ULTRON_GGUF_DYNAMIC, Q4_K_M, FP8_E4M3).")
     parser.add_argument("--tier", type=str, default="balanced_parity", choices=["balanced_parity", "ultra_fidelity", "vram_24gb_fit"], help="Compression tier preset ('vram_24gb_fit' targets ~21 GB for 24 GB GPUs + Q8_0 KV cache).")
     parser.add_argument("--target-size-gb", type=float, default=None, help="Exact target GGUF size in GB for ULTRON_GGUF_DYNAMIC KL-Knapsack solver.")
     parser.add_argument("--target-bpw", type=float, default=None, help="Optional target average bits-per-weight for ULTRON_GGUF_DYNAMIC.")

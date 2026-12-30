@@ -422,6 +422,47 @@ def compare(
 
 
 @app.command()
+def presets(
+    as_json: bool = typer.Option(False, "--json", help="Emit raw JSON catalog of UltronForge Dynamic GGUF presets."),
+) -> None:
+    """List named UltronForge Dynamic GGUF presets (`UF-*`) with auto-scaled BPW, role protection & size projections."""
+    from ultronforge.compress.gguf_knapsack import UF_DYNAMIC_PRESETS
+
+    if as_json:
+        console.print_json(json.dumps({k: v.to_dict() for k, v in UF_DYNAMIC_PRESETS.items()}, indent=2))
+        return
+
+    tbl = Table(title=f"UltronForge Dynamic GGUF Presets (`UF-*`) — v{__version__} (Standard GGUF v3)")
+    tbl.add_column("Preset ID", style="bold cyan", no_wrap=True)
+    tbl.add_column("BPW", justify="right", style="green", no_wrap=True)
+    tbl.add_column("~8B / 32B / 70B", justify="right", no_wrap=True)
+    tbl.add_column("Protection Floors (Micro / Out / AttnVO / FFN)")
+
+    for pid, p in UF_DYNAMIC_PRESETS.items():
+        rm = p.role_min_quants
+        sz_8 = (8.0 * p.target_bpw) / 8.0 + 0.12
+        sz_32 = (32.0 * p.target_bpw) / 8.0 + 0.12
+        sz_70 = (70.0 * p.target_bpw) / 8.0 + 0.12
+        roles_str = (
+            f"{rm.get('micro_critical','Q8_0')} / "
+            f"{rm.get('lm_head','Q6_K')} / "
+            f"{rm.get('attn_vo','Q4_K')} / "
+            f"{rm.get('ffn_gate_up', p.base_quant)}"
+        )
+        tbl.add_row(
+            pid,
+            f"{p.target_bpw:.2f}",
+            f"{sz_8:.1f} / {sz_32:.1f} / {sz_70:.1f} GB",
+            roles_str,
+        )
+    console.print(tbl)
+    console.print(
+        "[dim]Usage: python -m ultronforge.runner --input <HF_REPO> --format UF-Q4_K_XL --push-to-hub <USER/REPO> "
+        "(no manual --target-size-gb required; scales automatically to any model size).[/dim]"
+    )
+
+
+@app.command()
 def verify(
     gguf_path: Path = typer.Argument(..., exists=True, help="Path to a .gguf artifact to audit."),
 ) -> None:

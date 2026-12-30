@@ -23,7 +23,15 @@ GPU_QUANT_CATALOG: tuple[dict[str, Any], ...] = (
 )
 
 GGUF_QUANT_CATALOG: tuple[dict[str, Any], ...] = (
-    {"id": "ULTRON_GGUF_DYNAMIC", "bits": 2.85, "tier": "balanced_parity", "desc": "Dynamic mixed-precision GGUF (AGD + KL-Knapsack TARGET_SIZE_GB + imatrix + optional BRECQ/JSD; standard ggml blocks)"},
+    {"id": "ULTRON_GGUF_DYNAMIC", "bits": 2.85, "tier": "balanced_parity", "desc": "Custom-budget Dynamic GGUF (AGD + KL-Knapsack TARGET_SIZE_GB / TARGET_BPW + imatrix + optional BRECQ/JSD)"},
+    {"id": "UF-Q4_K_XL", "bits": 4.75, "tier": "balanced_parity", "desc": "UltronForge Dynamic 4-bit XL (~4.75 bpw; auto-scaled mixed-precision, Output Q8_0, Attn V/O Q6_K, FFN Q4_K)"},
+    {"id": "UF-Q3_K_XL", "bits": 3.75, "tier": "balanced_parity", "desc": "UltronForge Dynamic 3-bit XL (~3.75 bpw; Output/Embed Q6_K, Attn V/O Q5_K, Q/K & ShExp Q4_K, mHC/Router Q8_0)"},
+    {"id": "UF-IQ4_XS", "bits": 4.35, "tier": "balanced_parity", "desc": "UltronForge Dynamic IQ4_XS (~4.35 bpw; fast non-linear 4-bit bulk, Attn V/O & Output Q6_K, mHC/Router Q8_0)"},
+    {"id": "UF-Q5_K_XL", "bits": 5.75, "tier": "ultra_fidelity", "desc": "UltronForge Dynamic 5-bit XL (~5.75 bpw; Output/Embed/Attn V-O Q8_0, Attn Q/K & ShExp Q6_K, FFN Q5_K)"},
+    {"id": "UF-Q6_K_XL", "bits": 6.75, "tier": "ultra_fidelity", "desc": "UltronForge Dynamic 6-bit XL (~6.75 bpw; all Attention/Output/Embed/ShExp/PLE Q8_0, FFN Q6_K)"},
+    {"id": "UF-Q8_K_XL", "bits": 8.55, "tier": "ultra_fidelity", "desc": "UltronForge Dynamic 8-bit XL (~8.55 bpw; micro-critical mHC/DeltaNet/PLE F16, all matrices Q8_0)"},
+    {"id": "UF-Q2_K_XL", "bits": 2.85, "tier": "max_compression", "desc": "UltronForge Dynamic 2-bit XL (~2.85 bpw; imatrix-safe K-quant bulk, Output Q6_K, Attn/ShExp Q4_K, Router Q8_0)"},
+    {"id": "UF-IQ2_XXS", "bits": 2.25, "tier": "max_compression", "desc": "UltronForge Dynamic 2-bit XXS (~2.25 bpw; max compression with Router/mHC Q8_0, Attn >= IQ4_XS, PLE IQ4_NL)"},
     {"id": "BF16", "bits": 16.0, "tier": "ultra_fidelity", "desc": "16-bit BFloat16 GGUF reference"},
     {"id": "F16", "bits": 16.0, "tier": "ultra_fidelity", "desc": "16-bit Float16 GGUF reference"},
     {"id": "Q8_0", "bits": 8.5, "tier": "ultra_fidelity", "desc": "8-bit Q8_0 GGUF (~8.5 bpw)"},

@@ -134,7 +134,7 @@ print(f"[UltronForge v{__version__}] Ready from github.com/{{GITHUB_REPO}} ({{GI
 import os, re
 
 MODEL_INPUT = ""  # @param {type:"string"}
-OUTPUT_FORMAT = "ULTRON_GGUF_DYNAMIC"  # @param ["ULTRON_GGUF_DYNAMIC", "Q4_K_M", "IQ4_XS", "IQ4_NL", "Q5_K_M", "Q6_K", "Q8_0", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "FULL_BF16", "AUTO"]
+OUTPUT_FORMAT = "UF-Q4_K_XL"  # @param ["UF-Q4_K_XL", "UF-Q3_K_XL", "UF-IQ4_XS", "UF-Q5_K_XL", "UF-Q6_K_XL", "UF-Q8_K_XL", "UF-Q2_K_XL", "UF-IQ2_XXS", "ULTRON_GGUF_DYNAMIC", "Q4_K_M", "IQ4_XS", "IQ4_NL", "Q5_K_M", "Q6_K", "Q8_0", "Q3_K_M", "IQ3_M", "IQ3_XS", "Q2_K", "IQ2_M", "IQ2_XXS", "IQ1_M", "FP8_E4M3", "FP8_E5M2", "HQQ_4BIT", "HQQ_3BIT", "BNB_NF4", "BNB_INT8", "FULL_BF16", "AUTO"]
 COMPRESSION_TIER = "balanced_parity"  # @param ["balanced_parity", "ultra_fidelity", "vram_24gb_fit"]
 TARGET_SIZE_GB = 0.0  # @param {type:"number"}
 IMATRIX_MODE = "gpu_only"  # @param ["gpu_only", "auto", "cpu", "off"]

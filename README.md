@@ -5,7 +5,7 @@
 **Automated GGUF / FP8 quantization pipeline, 9-suite benchmark runner, head-to-head comparator, and Hugging Face Hub publisher.**
 
 <p>
-  <a href="https://github.com/bamboysan/ultronforge/releases/tag/v5.2.0"><img src="https://img.shields.io/badge/Release-v5.2.0-111827?style=for-the-badge&logo=github&logoColor=white" alt="Release v5.2.0" /></a>
+  <a href="https://github.com/bamboysan/ultronforge/releases/tag/v5.3.0"><img src="https://img.shields.io/badge/Release-v5.3.0-111827?style=for-the-badge&logo=github&logoColor=white" alt="Release v5.3.0" /></a>
   <a href="https://github.com/bamboysan/ultronforge/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/bamboysan/ultronforge/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-16A34A?style=for-the-badge" alt="MIT License" /></a>
 </p>
@@ -123,9 +123,29 @@ Three profiles are built in: `quick` (smoke subset, wide `±SE`), `standard` (~7
 
 ## Supported Output Formats
 
+### UltronForge Named Dynamic GGUF Presets (`UF-*` — Auto-Scaled, Standard GGUF v3)
+
+Select any `UF-*` preset directly (`--format UF-Q4_K_XL`) with **zero manual `--target-size-gb` calculation**. Each preset scales automatically to any model size (0.5B–671B+) while enforcing per-role protection floors (`mHC` / `DeltaNet` / `PLE` / routers / output / attention / shared experts) via KL-Knapsack and standard `ggml` blocks runnable in Ollama, LM Studio, and `llama.cpp`:
+
+| Preset ID | Target Eff. BPW | Critical-Role Protection Floors | ~8B / ~32B / ~70B Size |
+| :--- | :---: | :--- | :---: |
+| **`UF-IQ2_XXS`** | `2.25` | Micro/Router `Q8_0`, Out/Embed `Q4_K`, Attn/ShExp `IQ4_XS`, PLE `IQ4_NL`, FFN `IQ1_M`/`IQ2_XXS` | ~2.4 / ~9.1 / ~19.8 GB |
+| **`UF-Q2_K_XL`** | `2.85` | Micro/Router `Q8_0`, Out `Q6_K`, Attn/ShExp `Q4_K`, PLE `IQ4_NL`, FFN `Q2_K` *(imatrix-safe)* | ~3.0 / ~11.5 / ~25.1 GB |
+| **`UF-Q3_K_XL`** | `3.75` | Micro/Router `Q8_0`, Out/Embed `Q6_K`, Attn V/O `Q5_K`, Q/K & ShExp `Q4_K`, PLE `IQ4_NL`, FFN `Q3_K` | ~3.9 / ~15.1 / ~32.9 GB |
+| **`UF-IQ4_XS`** | `4.35` | Micro/Router `Q8_0`, Out/Embed/Attn V-O `Q6_K`, Q/K & ShExp `Q4_K`, PLE `IQ4_NL`, FFN `IQ4_XS` | ~4.5 / ~17.5 / ~38.2 GB |
+| **`UF-Q4_K_XL`** *(Default)* | `4.75` | Micro/Router/Out `Q8_0`, Embed/Attn V-O `Q6_K`, Q/K & ShExp `Q5_K`, PLE `IQ4_NL`, FFN `Q4_K` | ~4.9 / ~19.1 / ~41.7 GB |
+| **`UF-Q5_K_XL`** | `5.75` | Micro/Router/Out/Embed/Attn V-O `Q8_0`, Q/K & ShExp `Q6_K`, PLE `IQ4_NL`, FFN `Q5_K` | ~5.9 / ~23.1 / ~50.4 GB |
+| **`UF-Q6_K_XL`** | `6.75` | Micro/Router/Out/Embed/Attn/ShExp/PLE `Q8_0`, FFN `Q6_K` | ~6.9 / ~27.1 / ~59.2 GB |
+| **`UF-Q8_K_XL`** | `8.55` | Micro-critical `F16`, all other matrices `Q8_0` | ~8.7 / ~34.3 / ~74.9 GB |
+
+Run `ultronforge presets` to inspect the full table from the CLI.
+
+### All Format Groups
+
 | Format Group | Format IDs | Compatible Runtime |
 | :--- | :--- | :--- |
-| **Dynamic Mixed-Precision GGUF** | `ULTRON_GGUF_DYNAMIC` (with `--target-size-gb` or `--target-bpw`) | Ollama, LM Studio, `llama.cpp` |
+| **Named Dynamic GGUF (`UF-*`)** | `UF-Q4_K_XL`, `UF-Q3_K_XL`, `UF-IQ4_XS`, `UF-Q5_K_XL`, `UF-Q6_K_XL`, `UF-Q8_K_XL`, `UF-Q2_K_XL`, `UF-IQ2_XXS` | Ollama, LM Studio, `llama.cpp` |
+| **Custom-Budget Dynamic GGUF** | `ULTRON_GGUF_DYNAMIC` (with explicit `--target-size-gb`, `--target-bpw`, or `--tier vram_24gb_fit`) | Ollama, LM Studio, `llama.cpp` |
 | **Fixed GGUF Presets** | `Q8_0`, `Q6_K`, `Q5_K_M`, `Q4_K_M`, `IQ4_XS`, `IQ4_NL`, `Q3_K_M`, `IQ3_M`, `IQ3_XS`, `Q2_K`, `IQ2_M`, `IQ2_XXS`, `IQ1_M` | Ollama, LM Studio, `llama.cpp` |
 | **Safetensors / GPU Formats** | `FP8_E4M3`, `FP8_E5M2`, `HQQ_4BIT`, `HQQ_3BIT`, `BNB_NF4`, `BNB_INT8`, `FULL_BF16` | `vLLM`, `SGLang`, `Transformers` |
 
@@ -156,7 +176,18 @@ ultronforge info
 # Inspect architecture metadata without downloading weights
 ultronforge inspect https://huggingface.co/org/model-name
 
-# Quantize to standard GGUF with a target file size budget (fast GPU-only imatrix mode)
+# List named UltronForge Dynamic GGUF presets (`UF-*`) with BPW & size projections
+ultronforge presets
+
+# Quantize with a named auto-scaled preset (no manual GB target needed!)
+python -m ultronforge.runner \
+  --input "https://huggingface.co/org/model-name" \
+  --format UF-Q4_K_XL \
+  --imatrix-mode gpu_only \
+  --storage auto \
+  --push-to-hub "username/model-gguf"
+
+# Or target an exact file size budget with ULTRON_GGUF_DYNAMIC
 python -m ultronforge.runner \
   --input "https://huggingface.co/org/model-name" \
   --format ULTRON_GGUF_DYNAMIC \

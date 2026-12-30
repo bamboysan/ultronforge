@@ -24,8 +24,16 @@ QUANT_BITS_PER_PARAM: dict[str, float] = {
     "HQQ_4BIT": 4.4,
     "HQQ_3BIT": 3.4,
     "HQQ_2BIT": 2.4,
-    # Complete GGUF + ULTRON-GGUF v2 Dynamic Catalog
+    # Complete GGUF + ULTRON-GGUF v2 Dynamic Catalog + Named UF-* Dynamic Presets
     "ULTRON_GGUF_DYNAMIC": 2.85,
+    "UF-Q8_K_XL": 8.55,
+    "UF-Q6_K_XL": 6.75,
+    "UF-Q5_K_XL": 5.75,
+    "UF-Q4_K_XL": 4.75,
+    "UF-IQ4_XS": 4.35,
+    "UF-Q3_K_XL": 3.75,
+    "UF-Q2_K_XL": 2.85,
+    "UF-IQ2_XXS": 2.25,
     "Q8_0": 8.5,
     "Q6_K": 6.56,
     "Q5_K_M": 5.69,
@@ -252,7 +260,16 @@ def estimate_recipe_resources(recipe: ForgeRecipe) -> ResourceEstimate:
             artifact_sizes[key] = (out_b * bpp) / 8.0 + 0.15
         for gg in qcfg.gguf_quants:
             key = gg.upper()
-            from ultronforge.compress.gguf_knapsack import resolve_tier_target_gb
+            from ultronforge.compress.gguf_knapsack import resolve_tier_target_gb, resolve_uf_preset
+
+            uf_preset = resolve_uf_preset(key)
+            if uf_preset is not None and qcfg.target_size_gb is None and qcfg.target_bpw is None:
+                artifact_sizes[key] = (out_b * float(uf_preset.target_bpw)) / 8.0 + 0.12
+                notes.append(
+                    f"UltronForge Dynamic Preset '{uf_preset.id}' (~{uf_preset.target_bpw:.2f} bpw, "
+                    "auto-scaled to model size with per-role KL-Knapsack protection)."
+                )
+                continue
 
             tier_target_gb, tier_target_bpw = resolve_tier_target_gb(
                 recipe.compress.tier,
@@ -260,7 +277,7 @@ def estimate_recipe_resources(recipe: ForgeRecipe) -> ResourceEstimate:
                 explicit_target_gb=qcfg.target_size_gb,
                 explicit_target_bpw=qcfg.target_bpw,
             )
-            if key == "ULTRON_GGUF_DYNAMIC" and tier_target_gb is not None:
+            if (key == "ULTRON_GGUF_DYNAMIC" or uf_preset is not None) and tier_target_gb is not None:
                 artifact_sizes[key] = float(tier_target_gb)
                 tier_tag = f" (tier={recipe.compress.tier})" if qcfg.target_size_gb is None else ""
                 notes.append(
@@ -268,14 +285,14 @@ def estimate_recipe_resources(recipe: ForgeRecipe) -> ResourceEstimate:
                     "(Offline-Fusable Orthogonal Rotation + KL-Knapsack + Native Ollama GGUF)."
                 )
             else:
-                if key == "ULTRON_GGUF_DYNAMIC" and qcfg.target_bpw is not None:
+                if (key == "ULTRON_GGUF_DYNAMIC" or uf_preset is not None) and qcfg.target_bpw is not None:
                     bpp = float(qcfg.target_bpw)
                 elif key == "ULTRON_GGUF_DYNAMIC" and recipe.compress.tier == "ultra_fidelity" and tier_target_bpw is not None:
                     bpp = float(tier_target_bpw)
                 else:
                     bpp = QUANT_BITS_PER_PARAM.get(key, 4.85)
-                # Mixed-precision protection adds ~4-6% overhead on embed/lm_head/sensitive tensors
-                mix_overhead = 1.05 if (recipe.compress.sensitivity_mixed_precision and bpp < 6.0 and key != "ULTRON_GGUF_DYNAMIC") else 1.0
+                # Mixed-precision protection adds ~4-6% overhead on fixed presets (already accounted for in dynamic formats)
+                mix_overhead = 1.05 if (recipe.compress.sensitivity_mixed_precision and bpp < 6.0 and key != "ULTRON_GGUF_DYNAMIC" and uf_preset is None) else 1.0
                 artifact_sizes[key] = (out_b * bpp * mix_overhead) / 8.0 + 0.12
 
     total_out_gb = sum(artifact_sizes.values())

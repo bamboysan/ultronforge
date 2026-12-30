@@ -811,3 +811,101 @@ def test_iq4_nl_bit_exact_roundtrip_brecq_jsd_vram24gb_and_non_silent_telemetry(
     manifest = json.loads((stage_dir / "ultron_manifest.json").read_text(encoding="utf-8"))
     assert manifest["output"]["brecq_refiner"]["error"] == "RuntimeError: mock failure"
     assert manifest["output"]["jsd_distillation"]["reason"] == "disabled_by_config"
+
+
+# ---------------------------------------------------------------------------
+# 7. Named UltronForge Dynamic GGUF Presets (`UF-*`, Auto-Scaled Standard GGUF)
+# ---------------------------------------------------------------------------
+
+
+def test_uf_named_dynamic_gguf_presets_knapsack_estimator_and_cli() -> None:
+    from ultronforge.compress.gguf_knapsack import (
+        GGML_RANK_MAP,
+        UF_DYNAMIC_PRESETS,
+        UF_DYNAMIC_PRESET_IDS,
+        TensorSensitivityItem,
+        is_uf_dynamic_format,
+        normalize_uf_preset_id,
+        resolve_uf_preset,
+        solve_knapsack_mixed_precision,
+    )
+    from ultronforge.compress.quantize import GGUF_QUANT_CATALOG
+    from ultronforge.config import GGUF_FORMAT_IDS
+    from ultronforge.core.estimator import QUANT_BITS_PER_PARAM
+
+    # A. All 8 UF-* presets are registered everywhere without breaking ULTRON_GGUF_DYNAMIC at index 0
+    assert GGUF_QUANT_CATALOG[0]["id"] == "ULTRON_GGUF_DYNAMIC"
+    assert len(UF_DYNAMIC_PRESET_IDS) == 8
+    cat_ids = {item["id"] for item in GGUF_QUANT_CATALOG}
+    for pid in UF_DYNAMIC_PRESET_IDS:
+        assert pid in GGUF_FORMAT_IDS
+        assert pid in cat_ids
+        assert pid in QUANT_BITS_PER_PARAM
+        assert is_uf_dynamic_format(pid) is True
+        assert resolve_uf_preset(pid) is not None
+
+    # Underscore alias normalization (`uf_q4_k_xl` -> `UF-Q4_K_XL`)
+    assert normalize_uf_preset_id("uf_q4_k_xl") == "UF-Q4_K_XL"
+    qcfg_alias = QuantizationConfig(target_format="uf_q5_k_xl")
+    assert qcfg_alias.target_format == "UF-Q5_K_XL"
+    assert qcfg_alias.gguf_quants == ["UF-Q5_K_XL"]
+
+    # B. Auto-scaled resource estimation scales proportionally with model size (no manual target_size_gb!)
+    rec_8b = ForgeRecipe(
+        name="demo-8b",
+        source=ModelSourceSpec(input="org/demo-8b", param_billions=8.0),
+        compress=CompressionConfig(quantization=QuantizationConfig(target_format="UF-Q4_K_XL")),
+    )
+    rec_70b = ForgeRecipe(
+        name="demo-70b",
+        source=ModelSourceSpec(input="org/demo-70b", param_billions=70.0),
+        compress=CompressionConfig(quantization=QuantizationConfig(target_format="UF-Q4_K_XL")),
+    )
+    est_8b = estimate_recipe_resources(rec_8b)
+    est_70b = estimate_recipe_resources(rec_70b)
+    assert 4.5 <= est_8b.artifact_sizes_gb["UF-Q4_K_XL"] <= 5.2
+    assert 40.0 <= est_70b.artifact_sizes_gb["UF-Q4_K_XL"] <= 43.0
+
+    # C. KL-Knapsack enforces per-role floors, QK=32 legality, and strictly monotonic BPW ladder
+    items = [
+        TensorSensitivityItem("lm_head.weight", "output.weight", 4096 * 1024, (4096, 1024), 1400.0, 3.4, "Q4_K", role="lm_head"),
+        TensorSensitivityItem("model.embed_tokens.weight", "token_embd.weight", 4096 * 1024, (4096, 1024), 550.0, 3.2, "Q4_K", role="embed"),
+        TensorSensitivityItem("model.layers.0.linear_attn.in_proj_a.weight", "blk.0.ssm_beta_alpha.weight", 32 * 1024, (32, 1024), 2000.0, 3.5, "Q8_0", role="micro_critical"),
+        TensorSensitivityItem("model.layers.0.self_attn.v_proj.weight", "blk.0.attn_v.weight", 1024 * 1024, (1024, 1024), 700.0, 3.5, "IQ4_XS", role="attn_vo"),
+        TensorSensitivityItem("model.layers.0.self_attn.q_proj.weight", "blk.0.attn_q.weight", 1024 * 1024, (1024, 1024), 520.0, 3.4, "IQ4_XS", role="attn_qk"),
+        TensorSensitivityItem("model.layers.0.mlp.shared_expert.gate_proj.weight", "blk.0.ffn_gate_shexp.weight", 1024 * 1024, (1024, 1024), 420.0, 3.3, "IQ4_XS", role="shared_expert"),
+        # Narrow QK=32 PLE table (row_dim=128) MUST stay on IQ4_NL/Q8_0/F16, never QK_K=256!
+        TensorSensitivityItem("model.layers.1.ple.ple_embedding.ngram_embedding.weight", "per_layer_token_embd.weight", 65536 * 128, (65536, 128), 65.0, 3.1, "IQ4_NL", role="ngram"),
+        TensorSensitivityItem("model.layers.0.mlp.experts.down_proj", "blk.0.ffn_down_exps.weight", 32 * 1024 * 1024, (32, 1024, 1024), 155.0, 3.1, "IQ2_XXS", role="ffn_down"),
+        TensorSensitivityItem("model.layers.0.mlp.experts.gate_up_proj", "blk.0.ffn_gate_up_exps.weight", 32 * 2048 * 1024, (32, 2048, 1024), 100.0, 3.0, "IQ1_M", role="ffn_gate_up"),
+    ]
+
+    p_q4xl = solve_knapsack_mixed_precision(items, preset_id="UF-Q4_K_XL")
+    assert GGML_RANK_MAP[p_q4xl.gguf_assignments["output.weight"]] >= GGML_RANK_MAP["Q8_0"]
+    assert GGML_RANK_MAP[p_q4xl.gguf_assignments["blk.0.attn_v.weight"]] >= GGML_RANK_MAP["Q6_K"]
+    assert GGML_RANK_MAP[p_q4xl.gguf_assignments["blk.0.attn_q.weight"]] >= GGML_RANK_MAP["Q5_K"]
+    assert p_q4xl.gguf_assignments["blk.0.ssm_beta_alpha.weight"] == "Q8_0"
+    assert p_q4xl.gguf_assignments["per_layer_token_embd.weight"] in ("IQ4_NL", "Q8_0", "F16")
+
+    p_q8xl = solve_knapsack_mixed_precision(items, preset_id="UF-Q8_K_XL")
+    assert p_q8xl.gguf_assignments["blk.0.ssm_beta_alpha.weight"] == "F16"
+    assert p_q8xl.gguf_assignments["blk.0.ffn_gate_up_exps.weight"] == "Q8_0"
+
+    # Effective BPW strictly increases along the UF-* ladder
+    ordered_bpws = [
+        solve_knapsack_mixed_precision(items, preset_id=pid).effective_bpw
+        for pid in ("UF-IQ2_XXS", "UF-Q2_K_XL", "UF-Q3_K_XL", "UF-IQ4_XS", "UF-Q4_K_XL", "UF-Q5_K_XL", "UF-Q6_K_XL", "UF-Q8_K_XL")
+    ]
+    for prev_b, next_b in zip(ordered_bpws, ordered_bpws[1:]):
+        assert next_b > prev_b, f"Expected strictly increasing BPW ladder, got {ordered_bpws}"
+
+    # D. CLI `ultronforge presets --json` & table output
+    runner = CliRunner()
+    res_tbl = runner.invoke(cli_app, ["presets"], env={"NO_COLOR": "1", "TERM": "dumb"})
+    assert res_tbl.exit_code == 0
+    assert "UF-Q4_K_XL" in res_tbl.stdout and "UF-Q3_K_XL" in res_tbl.stdout
+    res_json = runner.invoke(cli_app, ["presets", "--json"])
+    assert res_json.exit_code == 0
+    parsed = json.loads(res_json.stdout)
+    assert set(parsed.keys()) == set(UF_DYNAMIC_PRESETS.keys())
+
