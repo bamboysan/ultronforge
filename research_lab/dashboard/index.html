@@ -205,20 +205,23 @@ async function refresh() {
   const e11 = latest['exp_011_e2e_culp2_slab_engine'];
   const e11b = latest['exp_011b_shared_lut_culp2_slab_engine'];
   const e12 = latest['exp_012_colab_gate1_gate2_notebook_audit'];
+  const e13b = latest['exp_013b_real_l4_v21_turbo_silicon'];
 
-  const iq4nl2 = e10 ? e10.metrics.distributions['Gaussian'].ggml_formats['IQ4_NL'].total_bpw : '—';
-  const l4Gb = e10 ? e10.metrics.gpu_roofline[1].est_bf16_decode_gb_s : '—';
+  const l4RealGb = e13b ? e13b.metrics.gate2_real_cuda_kernel.cuda_decode_bf16_gb_s : '—';
+  const l4PipeX = e13b ? e13b.metrics.gate2_real_cuda_kernel.real_pipelined_speedup_vs_raw_bf16_h2d : '—';
+  const l4EffGb = e13b ? e13b.metrics.gate2_real_cuda_kernel.effective_pipelined_bf16_gb_s : '—';
+  const l4AgdBpw = e13b ? e13b.metrics.gate1a_real_checkpoint_culp2.summary.mean_culp2_q4k_agd_bpw : '—';
   const slBpw = e11b ? e11b.metrics.total_layer_culp2_bpw_incl_hdr : '—';
   const slKl = e11b ? e11b.metrics.codebook_generalization_gap_bpw : '—';
   const p6Best = e6 ? e6.metrics.modes.realistic_hetero.policies.find(p => p.policy.includes('Hetero Knapsack') && p.policy.includes('Optimal-J*')) : null;
   const qwenTps = e5 ? e5.metrics.calibrated_24gb_e2e_matrix[0].ultronspec_lossless_tps : '—';
 
   document.getElementById('kpiGrid').innerHTML = `
-    <div class="kpi"><div class="lbl">.culp v2 32KB SRAM LUT (H10)</div><div class="val">${iq4nl2} bpw</div><div class="sub">IQ4_NL · 100% coalesced · 0 float math</div></div>
-    <div class="kpi"><div class="lbl">Est. L4 CUDA Decode (H10)</div><div class="val">${l4Gb} GB/s</div><div class="sub">4.86x PCIe H2D · 32 KB fits 100% GPUs</div></div>
+    <div class="kpi"><div class="lbl">REAL L4 CUDA Decode (H13)</div><div class="val">${l4RealGb} GB/s</div><div class="sub">v2.1 Turbo · 2.22x vs v2.0 · 0 bit errors!</div></div>
+    <div class="kpi"><div class="lbl">REAL L4 Dual-Stream E2E (H13)</div><div class="val">${l4PipeX}x</div><div class="sub">${l4EffGb} GB/s over 12.34 GB/s PCIe (95.4% roofline!)</div></div>
+    <div class="kpi"><div class="lbl">REAL Qwen4 + AGD .culp2</div><div class="val">${l4AgdBpw} bpw</div><div class="sub">-30.35% vs real DF11 · experts 7.356 bpw</div></div>
     <div class="kpi"><div class="lbl">Shared-LUT Disk Slab (H11)</div><div class="val">${slBpw} bpw</div><div class="sub">-53.2% vs BF16 · KL gap +${slKl} bpw</div></div>
     <div class="kpi"><div class="lbl">40L Optimal-J* + Knapsack (H6)</div><div class="val">${p6Best ? p6Best.vs_naive_bf16 + 'x' : '—'}</div><div class="sub">${p6Best ? p6Best.vs_cached_unif + 'x vs cached · 1.92x uniform' : ''}</div></div>
-    <div class="kpi"><div class="lbl">Colab Gate 1–2 Suite (H12)</div><div class="val">${e12 ? e12.metrics.total_cells + ' cells' : '—'}</div><div class="sub">AST &amp; CUDA OK · 0 bit errors dry-run</div></div>
     <div class="kpi"><div class="lbl">56B-A3B Exact BF16 (24GB)</div><div class="val">${qwenTps} tok/s</div><div class="sub">0.00% quality loss (13.1x vs naive)</div></div>
   `;
 
@@ -323,8 +326,27 @@ async function refresh() {
     `;
   }
 
-  // Phase 3 Card: Self-Contained Colab Gate 1-2 Notebook Audit (exp_012)
-  if (e12) {
+  // Phase 3 Card: REAL NVIDIA L4 Silicon Gate 1-2 Verified Results (H13)
+  if (e13b) {
+    const g2 = e13b.metrics.gate2_real_cuda_kernel;
+    const g1 = e13b.metrics.gate1a_real_checkpoint_culp2.summary;
+    document.getElementById('cardColabGateSuite').innerHTML = `
+      <h3>REAL NVIDIA L4 Silicon Verified · Gate 1 &amp; Gate 2 (H13) <span class="badge b-ok">SILICON PASS · 0 ERRORS</span></h3>
+      <table>
+        <thead><tr><th>Measured Real NVIDIA L4 Metric (Qwen4-35B-A3B)</th><th>v2.0</th><th>v2.1 Turbo</th></tr></thead>
+        <tbody>
+          <tr><td>16,777,216 Real Weights Bit Errors (Serial + Pipelined)</td><td class="mono">0</td><td class="mono" style="color:var(--emerald);font-weight:700;">0 (100.000% Exact)</td></tr>
+          <tr><td>Real Checkpoint Mean (.culp2 + AGD vs DF11 10.767)</td><td class="mono">7.498 bpw</td><td class="mono" style="color:var(--cyan);font-weight:700;">${g1.mean_culp2_q4k_agd_bpw} bpw (-${g1.q4k_agd_savings_vs_df11_pct}%)</td></tr>
+          <tr><td>Pure CUDA Decode Kernel (32 MB BF16)</td><td class="mono">37.77 GB/s</td><td class="mono" style="color:var(--emerald);font-weight:700;">${g2.cuda_decode_bf16_gb_s} GB/s (${g2.cuda_decode_ms} ms · 2.22x!)</td></tr>
+          <tr><td>Serial H2D + Decode Speedup vs Raw BF16 (12.34 GB/s)</td><td class="mono">1.26x</td><td class="mono" style="color:var(--cyan);font-weight:700;">${g2.real_serial_speedup_vs_raw_bf16_h2d}x (${g2.culp2_serial_h2d_plus_decode_ms} ms)</td></tr>
+          <tr style="background:rgba(52,211,153,0.09);"><td><strong>Dual-Stream Pipelined BF16 Delivery</strong></td><td class="mono">—</td><td class="mono" style="color:var(--emerald);font-weight:700;">${g2.effective_pipelined_bf16_gb_s} GB/s → ${g2.real_pipelined_speedup_vs_raw_bf16_h2d}x (95.4% roofline!)</td></tr>
+        </tbody>
+      </table>
+      <div class="callout">
+        <strong>Physical Bus Doubled Losslessly:</strong> Over a real <strong>${g2.pcie_raw_bf16_h2d_gb_s} GB/s</strong> L4 PCIe bus, <span class="mono">.culp v2.1 Turbo</span> delivered <strong>${g2.effective_pipelined_bf16_gb_s} GB/s</strong> of 100% bit-exact BF16 weights (theoretical max = ${g2.theoretical_pcie_roofline_x}x)!
+      </div>
+    `;
+  } else if (e12) {
     const a = e12.metrics;
     document.getElementById('cardColabGateSuite').innerHTML = `
       <h3>Phase 3 · Colab L4/A100 Gate 1–2 Validator Notebook (H12) <span class="badge b-ok">Ready to Run</span></h3>

@@ -1,7 +1,7 @@
 {
   "lab_version": "1.0.0",
   "base_repo_version": "5.3.0",
-  "updated_at_utc": "2026-12-30T05:57:07Z",
+  "updated_at_utc": "2026-12-30T06:03:55Z",
   "hypotheses": [
     {
       "id": "H1",
@@ -304,10 +304,21 @@
       "claim": "Upgrading the verified L4 kernel from v2.0 (128t CTA = 8.3% occupancy, byte-wise refill, serial stream -> 37.77 GB/s & 1.26x) to v2.1 Turbo (512t CTA = 33-66% occupancy, aligned uint32_t __ldg/__byte_perm zero-loop refill, and dual-stream double-buffered H2D+Decode pipelining) pushes real NVIDIA L4 CUDA decode >= 80 GB/s and real E2E PCIe+Decode speedup >= 1.85x (approaching the 2.17x theoretical PCIe roofline) with 0 bit errors across 16.7M real Qwen4-35B-A3B weights.",
       "math_bound": "T_pipelined = max(T_h2d_culp2, T_decode_turbo) ~ max(1.25 ms, ~0.35 ms) = 1.25 ms -> Speedup_E2E = 2.72 ms / 1.25 ms ~ 2.15x.",
       "kill_criteria": "Falsified if v2.1 Turbo produces >= 1 bit error on silicon OR fails to beat v2.0 on both pure CUDA GB/s (> 65 GB/s) and real pipelined E2E speedup (>= 1.75x).",
-      "status": "PROPOSED",
-      "verdict": "",
-      "evidence_exp_ids": [],
-      "measured_highlights": {}
+      "status": "CONFIRMED",
+      "verdict": "H13 STRONGLY CONFIRMED ON REAL NVIDIA L4 SILICON: v2.1 Turbo (512t CTA + aligned uint32 __ldg/__byte_perm refill + dual-stream double-buffering) lifted real CUDA decode 2.22x from 37.77 -> 83.68 GB/s (0.401 ms, 6.78x faster than L4 PCIe!) and pushed real Dual-Stream E2E BF16 delivery from 12.34 -> 25.63 GB/s (2.08x real speedup = 95.4% of the 2.18x physical PCIe roofline!) with 0 bit errors across 16,777,216 real Qwen4-35B-A3B weights!",
+      "evidence_exp_ids": [
+        "exp_013b_real_l4_v21_turbo_silicon"
+      ],
+      "measured_highlights": {
+        "v20_l4_decode_gb_s": 37.77,
+        "v21_l4_decode_gb_s": 83.68,
+        "v21_decode_gain_x": 2.22,
+        "l4_pcie_raw_gb_s": 12.34,
+        "v21_pipelined_effective_gb_s": 25.63,
+        "v21_real_pipelined_speedup_x": 2.08,
+        "roofline_efficiency_pct": 95.4,
+        "bit_errors": 0
+      }
     }
   ]
 }

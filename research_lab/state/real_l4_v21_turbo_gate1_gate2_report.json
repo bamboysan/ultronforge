@@ -1,0 +1,42 @@
+{
+  "hardware_probe": {
+    "cuda_available": true,
+    "gpu_name": "NVIDIA L4",
+    "vram_gb": 22.03,
+    "sm_count": 58,
+    "static_sram_kb": 48.0,
+    "measured_pcie_h2d_gb_s": 12.33
+  },
+  "gate1a_real_checkpoint_culp2": {
+    "summary": {
+      "tensors_audited": 12,
+      "mean_dfloat11_bpw": 10.767,
+      "mean_culp2_q4k_bpw": 8.005,
+      "mean_culp2_q4k_agd_bpw": 7.499,
+      "mean_culp2_iq4nl_bpw": 8.033,
+      "q4k_savings_vs_df11_pct": 25.65,
+      "q4k_agd_savings_vs_df11_pct": 30.35,
+      "gate1a_pass": true
+    }
+  },
+  "gate2_real_cuda_kernel": {
+    "kernel_version": "v2.1_turbo_512t_u32_dualstream",
+    "source": "REAL_CHECKPOINT_WEIGHTS",
+    "gpu_name": "NVIDIA L4",
+    "weights_verified": 16777216,
+    "bit_errors": 0,
+    "pipelined_bit_errors": 0,
+    "culp2_bpw": 7.356,
+    "theoretical_pcie_roofline_x": 2.18,
+    "cuda_decode_ms": 0.401,
+    "cuda_decode_bf16_gb_s": 83.68,
+    "pcie_raw_bf16_h2d_ms": 2.72,
+    "pcie_raw_bf16_h2d_gb_s": 12.34,
+    "culp2_serial_h2d_plus_decode_ms": 1.67,
+    "real_serial_speedup_vs_raw_bf16_h2d": 1.63,
+    "culp2_dualstream_pipelined_ms": 1.3092,
+    "effective_pipelined_bf16_gb_s": 25.63,
+    "real_pipelined_speedup_vs_raw_bf16_h2d": 2.08,
+    "gate2_pass": true
+  }
+}

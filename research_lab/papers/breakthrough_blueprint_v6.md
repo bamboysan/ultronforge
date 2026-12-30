@@ -107,13 +107,19 @@ Stopping at $K^* = \arg\min_{k} (C_{\text{tot}}(k) + V_{\text{oh}} + k D_{\text{
 
 ---
 
-## 5. Immediate Real-Hardware Execution: One-Click Colab L4/A100 Gate 1–2 Validator (`H12`)
+## 5. VERIFIED Real-Silicon Results — NVIDIA L4 + Real `Qwen4-35B-A3B` (`H12` & `H13` **CONFIRMED**)
 
-**Artifact Ready Now:** [`research_lab/notebooks/UltronForge_v6_Gate1_Gate2_Colab_Validator.ipynb`](../notebooks/UltronForge_v6_Gate1_Gate2_Colab_Validator.ipynb) (verified by `exp_012`: 8 cells, 100% pure-Python AST valid, `0` `shell=True`, 5/5 CUDA SRAM/bounds invariants verified, `0` bit errors dry-run).
+Both **Gate 1** and **Gate 2** were executed on real Google Colab **NVIDIA L4 (22.03 GB VRAM, 58 SMs, 48 KB static SRAM, 12.34 GB/s PCIe)** directly on real pre-trained `OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3` `.safetensors` shards ([`real_l4_v21_turbo_gate1_gate2_report.json`](../state/real_l4_v21_turbo_gate1_gate2_report.json)):
 
-1. **Upload the `.ipynb` to Google Colab** with GPU runtime (**NVIDIA L4 / T4 / A100**) and click **Run All**:
-   - **Gate 1A:** Streams real `Qwen4-35B-A3B` `.safetensors` from your Google Drive (`O(1)` RAM) and proves real `.culp v2 | Q4_K / IQ4_NL` + real AGD synergy vs real `DFloat11` (`<= 8.20 bpw`, `>= 22%` better than DF11, `0` bit errors).
-   - **Gate 1B:** Profiles real per-layer MoE router concentration and stickiness across all 40 layers.
-   - **Gate 2:** Compiles native CUDA C++ `culp_v2_warp_decode_kernel` live via `nvcc`, verifies **`0` bit errors across `16,777,216` real weights (`32 MB` BF16)** on real GPU silicon, and times **real `CUDA Decode GB/s`** + **real `PCIe H2D (.culp v2) + Decode` vs `PCIe H2D (Raw BF16)`**!
-   - Auto-saves structured JSON report `real_gpu_gate1_gate2_report.json` directly to your Google Drive.
-2. **Gate 3–4 (Only After Gate 1–2 Real-GPU PASS):** Build fused `io_uring` + `Shared-LUT` `.culp v2` expert slab pager into a `v6.0-alpha` prototype branch and run the real 9-suite `ultronforge eval-hf` head-to-head proving `0.00%` LiveCodeBench / MATH-500 loss on a single 24 GB GPU!
+| Real-Hardware Silicon Metric (`NVIDIA L4` + Real `Qwen4-35B-A3B`) | `v2.0` Baseline (`128t`, byte refill, serial) | **`v2.1 Turbo` (`512t`, aligned `u32`, Dual-Stream)** | Real Gain / Roofline |
+| :--- | :---: | :---: | :---: |
+| **Gate 1A: 12 Real Tensors Mean (`DFloat11 = 10.767 bpw`)** | `8.004` (`+AGD: 7.498 bpw`) | **`8.005` (`+AGD: 7.499 bpw`)** | **`-30.35%` vs real DFloat11!** |
+| **Gate 1A: Real Routed MoE Expert (`16.78M` weights)** | `7.356 bpw` | **`7.356 bpw`** (`-54.0%` vs BF16) | **`-30.6%` vs real DFloat11** |
+| **Gate 2: Bit Errors on Real GPU Silicon (`16,777,216` weights)** | `0` | **`0` (serial & pipelined!)** | **100.000000% Bit-Exact** |
+| **Gate 2: Pure CUDA Decode Throughput (`32 MB` BF16)** | `37.77 GB/s` (`0.888 ms`) | **`83.68 GB/s` (`0.401 ms`)** | **`2.22x` kernel speedup (`6.78x` PCIe!)** |
+| **Gate 2: Serial Single-Stream `H2D + Decode` Speedup** | `1.26x` (`2.153 ms`) | **`1.63x` (`1.670 ms`)** | vs `2.720 ms` raw BF16 H2D |
+| **Gate 2: Dual-Stream Pipelined BF16 Throughput & Speedup** | — | **`25.63 GB/s` (`1.309 ms`) → `2.08x`** | **`95.4%` of `2.18x` physical PCIe roofline!** |
+
+### Remaining Promotion Gates (Phase 4 — Before Merging into Production `src/ultronforge/`)
+- **Gate 3 — Live End-to-End MoE Self-Speculative + `.culp v2.1` Offload Prototype (`v6.0-alpha`):** Combine `Shared-LUT` `.culp v2.1 Turbo` + U-shaped data-driven Concave Cache Knapsack + `Optimal-J*` + real self-speculative rejection sampling on a live MoE checkpoint (`Qwen3-30B-A3B` / `Qwen4-35B-A3B`) on NVIDIA L4.
+- **Gate 4 — Real 9-Suite Head-to-Head (`ultronforge eval-hf`):** Prove `0.00%` LiveCodeBench / MATH-500 degradation vs full BF16 at interactive single-24GB-GPU throughput.
