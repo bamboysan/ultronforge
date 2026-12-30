@@ -404,7 +404,7 @@ def pack_culp2_warp_striped(orig_u16: np.ndarray, base_u16: np.ndarray, *, group
     for b in range(1, 8):
         luts[b] = build_packed_u16_lut(b_codes[b], is_zero_bucket=False)
 
-    stream = np.frombuffer(b"".join(chunks) + (b"\\x00" * 16), dtype=np.uint8).copy()
+    stream = np.frombuffer(b"".join(chunks) + (b"\\x00" * 32), dtype=np.uint8).copy()
     hdr_bytes = 15 + sum(2 + 3 * len(t) for t in [z_lens] + [b_lens[b] for b in range(1, 8)])
     total_bytes = hdr_bytes + warp_base.nbytes + lane_rel.nbytes + stream.nbytes
     return {{
@@ -576,7 +576,7 @@ if shards:
     )
 
     cell_6_gate2 = _code_cell(
-        """#@title 6. GATE 2 — Live CUDA C++ Kernel Compilation, 16M-Weight 0-Bit-Error Proof & Real GB/s Benchmark
+        """#@title 6. GATE 2 (v2.1 TURBO) — 512-Thread CTA + u32 Refill + Dual-Stream Pipelined H2D/Decode Benchmark
 GATE2_REPORT = {}
 
 if not torch.cuda.is_available():
@@ -584,19 +584,19 @@ if not torch.cuda.is_available():
 else:
     from torch.utils.cpp_extension import load_inline
 
-    print("[Gate 2] Compiling native CUDA C++ `culp_v2_warp_decode_kernel` (32 KB static SRAM LUT)...")
+    print("[Gate 2 v2.1 Turbo] Compiling native CUDA C++ `culp_v2_warp_decode_kernel` (512t CTA, u32 refill, 32 KB LUT)...")
     t_comp = time.perf_counter()
     culp2_ext = load_inline(
-        name="ultron_culp2_gate2_ext",
+        name="ultron_culp2_v21_turbo_ext",
         cpp_sources="",
         cuda_sources=CULP2_CUDA_SOURCE,
         extra_cuda_cflags=["-O3", "--use_fast_math"],
         with_cuda=True,
         verbose=False,
     )
-    print(f"[Gate 2] Compiled cleanly in {time.perf_counter() - t_comp:.1f}s!")
+    print(f"[Gate 2 v2.1 Turbo] Compiled cleanly in {time.perf_counter() - t_comp:.1f}s!")
 
-    # Build a 16,777,216-weight (32.0 MB BF16) benchmark matrix tiled from REAL checkpoint weights (or heavy-tail fallback)
+    # Build a 16,777,216-weight (32.0 MB BF16) benchmark matrix tiled from REAL checkpoint weights (or fallback)
     if FIRST_REAL_MATRIX is not None:
         base_m = FIRST_REAL_MATRIX.reshape(-1)
         reps = (16_777_216 + base_m.numel() - 1) // base_m.numel()
@@ -622,66 +622,170 @@ else:
     lr_d = torch.from_numpy(pkg["lane_rel"]).cuda()
     stream_d = torch.from_numpy(pkg["stream"]).cuda()
     base_d = torch.from_numpy(base_u16).cuda()
+    out_d = torch.empty_like(base_d)
 
-    out_d = culp2_ext.decode(lut_d, wb_d, lr_d, stream_d, base_d, pkg["groups_per_tile"])
+    culp2_ext.decode_into(lut_d, wb_d, lr_d, stream_d, base_d, out_d, pkg["groups_per_tile"])
     torch.cuda.synchronize()
     out_cpu = out_d.cpu().numpy().view(np.uint16)
     bit_errors = int(np.sum(out_cpu != orig_u16))
     print(f"  [SILICON VERIFY] 16,777,216 weights decoded on {torch.cuda.get_device_name(0)} -> bit_errors = {bit_errors}")
     assert bit_errors == 0, f"FATAL: {bit_errors} bit errors detected on GPU!"
 
-    # Benchmark pure CUDA Decode kernel throughput
-    REPS = 40
+    # 1. Pure Turbo CUDA Decode kernel throughput (zero-alloc pre-allocated `out_d`)
+    REPS = 50
     ev0, ev1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
     ev0.record()
     for _ in range(REPS):
-        out_d = culp2_ext.decode(lut_d, wb_d, lr_d, stream_d, base_d, pkg["groups_per_tile"])
+        culp2_ext.decode_into(lut_d, wb_d, lr_d, stream_d, base_d, out_d, pkg["groups_per_tile"])
     ev1.record()
     torch.cuda.synchronize()
     dec_ms = ev0.elapsed_time(ev1) / float(REPS)
     bf16_gb_s = (32.0 * 1024 * 1024 / 1e9) / (dec_ms / 1000.0)
 
-    # Benchmark real End-to-End Pinned PCIe H2D: Raw BF16 vs `.culp v2` H2D + CUDA Decode!
+    # 2. Single-stream Serial E2E: Raw BF16 H2D vs `.culp v2.1` H2D + Decode (zero-alloc buffers)
     pin_raw = torch.from_numpy(orig_u16.copy()).pin_memory()
     pin_st = torch.from_numpy(pkg["stream"].copy()).pin_memory()
     pin_wb = torch.from_numpy(pkg["warp_base"].view(np.int32).copy()).pin_memory()
     pin_lr = torch.from_numpy(pkg["lane_rel"].copy()).pin_memory()
+    gpu_raw_dst = torch.empty_like(base_d)
+    gpu_st_dst = torch.empty_like(stream_d)
+    gpu_wb_dst = torch.empty_like(wb_d)
+    gpu_lr_dst = torch.empty_like(lr_d)
 
     ev0.record()
     for _ in range(REPS):
-        _ = pin_raw.to("cuda", non_blocking=True)
+        gpu_raw_dst.copy_(pin_raw, non_blocking=True)
     ev1.record()
     torch.cuda.synchronize()
     raw_h2d_ms = ev0.elapsed_time(ev1) / float(REPS)
 
     ev0.record()
     for _ in range(REPS):
-        sd = pin_st.to("cuda", non_blocking=True)
-        wbd = pin_wb.to("cuda", non_blocking=True)
-        lrd = pin_lr.to("cuda", non_blocking=True)
-        _ = culp2_ext.decode(lut_d, wbd, lrd, sd, base_d, pkg["groups_per_tile"])
+        gpu_st_dst.copy_(pin_st, non_blocking=True)
+        gpu_wb_dst.copy_(pin_wb, non_blocking=True)
+        gpu_lr_dst.copy_(pin_lr, non_blocking=True)
+        culp2_ext.decode_into(lut_d, gpu_wb_dst, gpu_lr_dst, gpu_st_dst, base_d, out_d, pkg["groups_per_tile"])
     ev1.record()
     torch.cuda.synchronize()
-    culp_e2e_ms = ev0.elapsed_time(ev1) / float(REPS)
+    culp_serial_ms = ev0.elapsed_time(ev1) / float(REPS)
+
+    # 3. REAL-WORLD MOE STREAMING: Dual-Stream Double-Buffered Pipelined H2D + Turbo Decode (8 x 4 MB experts = 32 MB!)
+    N_CHUNKS = 8
+    chunk_w = 16_777_216 // N_CHUNKS  # 2,097,152 weights = 4.0 MB BF16 per expert chunk (close to Qwen4 6 MB expert!)
+    chunk_pkgs = []
+    chunk_pin_raw = []
+    chunk_base_d = []
+    chunk_orig_u16 = []
+    for ci in range(N_CHUNKS):
+        s0, s1 = ci * chunk_w, (ci + 1) * chunk_w
+        c_orig = orig_u16[s0:s1]
+        c_base = base_u16[s0:s1]
+        cp = pack_culp2_warp_striped(c_orig, c_base, groups_per_tile=128)
+        chunk_pkgs.append({
+            "lut_d": torch.from_numpy(cp["lut_u16"]).cuda(),
+            "pin_st": torch.from_numpy(cp["stream"].copy()).pin_memory(),
+            "pin_wb": torch.from_numpy(cp["warp_base"].view(np.int32).copy()).pin_memory(),
+            "pin_lr": torch.from_numpy(cp["lane_rel"].copy()).pin_memory(),
+            "groups_per_tile": cp["groups_per_tile"],
+        })
+        chunk_pin_raw.append(torch.from_numpy(c_orig.copy()).pin_memory())
+        chunk_base_d.append(torch.from_numpy(c_base).cuda())
+        chunk_orig_u16.append(c_orig)
+
+    # Pre-allocate 2 double-buffer slots on GPU (zero runtime malloc!)
+    max_st_len = max(p["pin_st"].numel() for p in chunk_pkgs)
+    max_wb_len = max(p["pin_wb"].numel() for p in chunk_pkgs)
+    max_lr_shape = chunk_pkgs[0]["pin_lr"].shape
+    db_st = [torch.empty(max_st_len, dtype=torch.uint8, device="cuda") for _ in range(2)]
+    db_wb = [torch.empty(max_wb_len, dtype=torch.int32, device="cuda") for _ in range(2)]
+    db_lr = [torch.empty(max_lr_shape, dtype=torch.uint16, device="cuda") for _ in range(2)]
+    db_out = [torch.empty(chunk_w, dtype=torch.uint16, device="cuda") for _ in range(2)]
+
+    stream_h2d = torch.cuda.Stream()
+    stream_dec = torch.cuda.Stream()
+    h2d_done = [torch.cuda.Event(), torch.cuda.Event()]
+    dec_done = [torch.cuda.Event(), torch.cuda.Event()]
+
+    # Verify 0 bit errors across ALL 8 pipelined expert chunks!
+    pipe_bit_errors = 0
+    torch.cuda.synchronize()
+    for ci in range(N_CHUNKS):
+        sl = ci & 1
+        cp = chunk_pkgs[ci]
+        with torch.cuda.stream(stream_h2d):
+            if ci >= 2:
+                stream_h2d.wait_event(dec_done[sl])
+            st_len = cp["pin_st"].numel()
+            db_st[sl][:st_len].copy_(cp["pin_st"], non_blocking=True)
+            db_wb[sl].copy_(cp["pin_wb"], non_blocking=True)
+            db_lr[sl].copy_(cp["pin_lr"], non_blocking=True)
+            h2d_done[sl].record(stream_h2d)
+        with torch.cuda.stream(stream_dec):
+            stream_dec.wait_event(h2d_done[sl])
+            culp2_ext.decode_into(
+                cp["lut_d"], db_wb[sl], db_lr[sl], db_st[sl][:st_len], chunk_base_d[ci], db_out[sl], cp["groups_per_tile"]
+            )
+            dec_done[sl].record(stream_dec)
+        stream_dec.synchronize()
+        pipe_bit_errors += int(np.sum(db_out[sl].cpu().numpy().view(np.uint16) != chunk_orig_u16[ci]))
+    assert pipe_bit_errors == 0, f"FATAL: {pipe_bit_errors} bit errors in pipelined decode!"
+
+    # Timed Continuous Dual-Stream Pipelined Benchmark (32 MB BF16 across 8 overlapped expert chunks!)
+    PIPE_REPS = 30
+    torch.cuda.synchronize()
+    ev0.record()
+    gstep = 0
+    for _ in range(PIPE_REPS):
+        for ci in range(N_CHUNKS):
+            sl = gstep & 1
+            cp = chunk_pkgs[ci]
+            st_len = cp["pin_st"].numel()
+            with torch.cuda.stream(stream_h2d):
+                if gstep >= 2:
+                    stream_h2d.wait_event(dec_done[sl])
+                db_st[sl][:st_len].copy_(cp["pin_st"], non_blocking=True)
+                db_wb[sl].copy_(cp["pin_wb"], non_blocking=True)
+                db_lr[sl].copy_(cp["pin_lr"], non_blocking=True)
+                h2d_done[sl].record(stream_h2d)
+            with torch.cuda.stream(stream_dec):
+                stream_dec.wait_event(h2d_done[sl])
+                culp2_ext.decode_into(
+                    cp["lut_d"], db_wb[sl], db_lr[sl], db_st[sl][:st_len], chunk_base_d[ci], db_out[sl], cp["groups_per_tile"]
+                )
+                dec_done[sl].record(stream_dec)
+            gstep += 1
+    torch.cuda.current_stream().wait_stream(stream_h2d)
+    torch.cuda.current_stream().wait_stream(stream_dec)
+    ev1.record()
+    torch.cuda.synchronize()
+    culp_pipelined_ms = ev0.elapsed_time(ev1) / float(PIPE_REPS)
 
     raw_h2d_gb_s = (32.0 * 1024 * 1024 / 1e9) / (raw_h2d_ms / 1000.0)
-    e2e_speedup = raw_h2d_ms / max(culp_e2e_ms, 1e-6)
+    serial_speedup = raw_h2d_ms / max(culp_serial_ms, 1e-6)
+    pipelined_speedup = raw_h2d_ms / max(culp_pipelined_ms, 1e-6)
+    effective_pipe_gb_s = (32.0 * 1024 * 1024 / 1e9) / (culp_pipelined_ms / 1000.0)
 
     GATE2_REPORT = {
+        "kernel_version": "v2.1_turbo_512t_u32_dualstream",
         "source": src_tag,
         "gpu_name": torch.cuda.get_device_name(0),
         "weights_verified": 16_777_216,
         "bit_errors": bit_errors,
+        "pipelined_bit_errors": pipe_bit_errors,
         "culp2_bpw": pkg["total_bpw"],
+        "theoretical_pcie_roofline_x": round(16.0 / pkg["total_bpw"], 2),
         "cuda_decode_ms": round(dec_ms, 4),
         "cuda_decode_bf16_gb_s": round(bf16_gb_s, 2),
         "pcie_raw_bf16_h2d_ms": round(raw_h2d_ms, 4),
         "pcie_raw_bf16_h2d_gb_s": round(raw_h2d_gb_s, 2),
-        "culp2_h2d_plus_decode_ms": round(culp_e2e_ms, 4),
-        "real_e2e_speedup_vs_raw_bf16_h2d": round(e2e_speedup, 2),
-        "gate2_pass": bool(bit_errors == 0 and bf16_gb_s > raw_h2d_gb_s and e2e_speedup > 1.25),
+        "culp2_serial_h2d_plus_decode_ms": round(culp_serial_ms, 4),
+        "real_serial_speedup_vs_raw_bf16_h2d": round(serial_speedup, 2),
+        "culp2_dualstream_pipelined_ms": round(culp_pipelined_ms, 4),
+        "effective_pipelined_bf16_gb_s": round(effective_pipe_gb_s, 2),
+        "real_pipelined_speedup_vs_raw_bf16_h2d": round(pipelined_speedup, 2),
+        "gate2_pass": bool(bit_errors == 0 and pipe_bit_errors == 0 and bf16_gb_s > raw_h2d_gb_s and pipelined_speedup >= 1.75),
     }
-    print("\\n[GATE 2 REAL GPU SILICON BENCHMARK]")
+    print("\\n[GATE 2 v2.1 TURBO REAL GPU SILICON BENCHMARK]")
     print(json.dumps(GATE2_REPORT, indent=2))
 """
     )
@@ -758,10 +862,10 @@ def audit_notebook_and_dry_run(nb_path: Path) -> dict[str, Any]:
     cell3_src = "".join(code_cells[2].get("source", []))
     cuda_checks = {
         "static_sram_32kb_lut": ("s_lut[8][CULP2_LUT_SIZE]" in cell3_src) and ("CULP2_LUT_SIZE = 2048" in cell3_src),
-        "safe_uint64_refill_le_48": "bits_avail <= 48" in cell3_src,
+        "turbo_512t_cta_launch_bounds": "__launch_bounds__(512, 2)" in cell3_src and "warps_per_cta = 16" in cell3_src,
+        "aligned_u32_zero_loop_refill": "bits_avail <= 32" in cell3_src and "__byte_perm(__ldg(p32++)" in cell3_src,
         "warp_shuffle_integer_gmax": "__shfl_xor_sync(0xFFFFFFFFu" in cell3_src,
-        "coalesced_lane_stride": "tile_start + (g << 5) + lane" in cell3_src,
-        "cuda_extension_pybind": "PYBIND11_MODULE" in cell3_src,
+        "current_cuda_stream_zero_alloc": "CUDAStream.h" in cell3_src and "decode_into" in cell3_src,
     }
 
     # Execute Cell 3 inside an isolated namespace + dry-run pack/decode round-trip on real GGML Q4_K!

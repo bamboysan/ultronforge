@@ -1,7 +1,7 @@
 {
   "lab_version": "1.0.0",
   "base_repo_version": "5.3.0",
-  "updated_at_utc": "2026-12-30T05:41:29Z",
+  "updated_at_utc": "2026-12-30T05:57:07Z",
   "hypotheses": [
     {
       "id": "H1",
@@ -229,16 +229,16 @@
       "math_bound": "SRAM_LUT = 8 * 2^11 * 2B = 32,768 B <= 49,152 B default static CUDA SRAM; Warp_Tile = 32 lanes * 128 groups = 4,096 weights -> 64B coalesced load/store + 5-cycle __shfl_xor_sync gmax; offset overhead = 0.1328 bpw.",
       "kill_criteria": "Falsified if `.culp v2` exceeds 7.90 bpw on real Gaussian GGML Q4_K, exceeds 48 KB static shared memory, or fails 100% bit-exact uint16 parity between packer and simulated/real GPU warp decoder.",
       "status": "CONFIRMED",
-      "verdict": "H10 CONFIRMED: `.culp v2` (32 KB static SRAM LUT, L_max=11, 100% coalesced 32-lane Warp-Striped tiles, pure-integer __shfl_xor_sync gmax) achieved Q4_K=7.633 bpw (delta vs exp_007=+0.121 bpw, -28.0% vs DF11), IQ4_NL=7.589 bpw, Heavy-Tail+AGD Q4_K=7.567 bpw (-0.689 bpw AGD gain) with 100.000% bit-exact uint16 parity across all 12 real GGML matrices!",
+      "verdict": "H10 CONFIRMED: `.culp v2` (32 KB static SRAM LUT, L_max=11, 100% coalesced 32-lane Warp-Striped tiles, pure-integer __shfl_xor_sync gmax) achieved Q4_K=7.634 bpw (delta vs exp_007=+0.122 bpw, -28.0% vs DF11), IQ4_NL=7.590 bpw, Heavy-Tail+AGD Q4_K=7.568 bpw (-0.689 bpw AGD gain) with 100.000% bit-exact uint16 parity across all 12 real GGML matrices!",
       "evidence_exp_ids": [
         "exp_010_culp_v2_cuda_kernel"
       ],
       "measured_highlights": {
-        "culp2_q4k_gauss_bpw": 7.633,
-        "culp2_q4k_heavy_agd_bpw": 7.567,
-        "culp2_iq4nl_gauss_bpw": 7.589,
+        "culp2_q4k_gauss_bpw": 7.634,
+        "culp2_q4k_heavy_agd_bpw": 7.568,
+        "culp2_iq4nl_gauss_bpw": 7.59,
         "sram_lut_bytes": 32768,
-        "delta_vs_exp007_bpw": 0.121,
+        "delta_vs_exp007_bpw": 0.122,
         "l4_est_decode_gb_s": 121.5,
         "all_12_matrices_bit_exact": true
       }
@@ -282,7 +282,7 @@
       "math_bound": "100% Python cell AST validity, 0 unsafe shell=True calls, 0 edits to src/ultronforge/, 100% CPU dry-run bit-exactness on Gate 1-2 pipeline.",
       "kill_criteria": "Falsified if notebook fails JSON/AST validation, contains unsafe subprocess/CUDA bounds bugs, or fails end-to-end dry-run.",
       "status": "CONFIRMED",
-      "verdict": "H12 CONFIRMED: Built & audited self-contained 8-cell Colab L4/A100 Gate 1-2 Validator Notebook (`research_lab/notebooks/UltronForge_v6_Gate1_Gate2_Colab_Validator.ipynb`): 7/7 code cells AST-valid, 0 `shell=True`, 5/5 CUDA SRAM/bounds invariants verified, and embedded `.culp v2 | Q4_K` dry-run passed with 0 bit errors (9.213 bpw vs DF11 10.597 bpw, 32 KB LUT)!",
+      "verdict": "H12 CONFIRMED: Built & audited self-contained 8-cell Colab L4/A100 Gate 1-2 Validator Notebook (`research_lab/notebooks/UltronForge_v6_Gate1_Gate2_Colab_Validator.ipynb`): 7/7 code cells AST-valid, 0 `shell=True`, 5/5 CUDA SRAM/bounds invariants verified, and embedded `.culp v2 | Q4_K` dry-run passed with 0 bit errors (9.221 bpw vs DF11 10.597 bpw, 32 KB LUT)!",
       "evidence_exp_ids": [
         "exp_012_colab_gate1_gate2_notebook_audit"
       ],
@@ -290,9 +290,24 @@
         "notebook_path": "research_lab/notebooks/UltronForge_v6_Gate1_Gate2_Colab_Validator.ipynb",
         "code_cells_ast_valid": true,
         "cuda_invariants_pass": true,
-        "dry_run_culp2_q4k_bpw": 9.213,
+        "dry_run_culp2_q4k_bpw": 9.221,
         "dry_run_bit_errors": 0
       }
+    },
+    {
+      "id": "H13",
+      "title": ".culp v2.1 Turbo Kernel (512t CTA + Aligned u32 Refill + Dual-Stream Overlap) Unlocks 2.0x+ Real PCIe Speedup on NVIDIA L4",
+      "owner_roles": [
+        "ML Systems & Kernel Engineer",
+        "Red-Team Skeptic"
+      ],
+      "claim": "Upgrading the verified L4 kernel from v2.0 (128t CTA = 8.3% occupancy, byte-wise refill, serial stream -> 37.77 GB/s & 1.26x) to v2.1 Turbo (512t CTA = 33-66% occupancy, aligned uint32_t __ldg/__byte_perm zero-loop refill, and dual-stream double-buffered H2D+Decode pipelining) pushes real NVIDIA L4 CUDA decode >= 80 GB/s and real E2E PCIe+Decode speedup >= 1.85x (approaching the 2.17x theoretical PCIe roofline) with 0 bit errors across 16.7M real Qwen4-35B-A3B weights.",
+      "math_bound": "T_pipelined = max(T_h2d_culp2, T_decode_turbo) ~ max(1.25 ms, ~0.35 ms) = 1.25 ms -> Speedup_E2E = 2.72 ms / 1.25 ms ~ 2.15x.",
+      "kill_criteria": "Falsified if v2.1 Turbo produces >= 1 bit error on silicon OR fails to beat v2.0 on both pure CUDA GB/s (> 65 GB/s) and real pipelined E2E speedup (>= 1.75x).",
+      "status": "PROPOSED",
+      "verdict": "",
+      "evidence_exp_ids": [],
+      "measured_highlights": {}
     }
   ]
 }

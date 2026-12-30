@@ -1,0 +1,170 @@
+{
+  "hardware_probe": {
+    "cuda_available": true,
+    "gpu_name": "NVIDIA L4",
+    "vram_gb": 22.03,
+    "sm_count": 58,
+    "static_sram_kb": 48.0,
+    "measured_pcie_h2d_gb_s": 12.32
+  },
+  "gate1a_real_checkpoint_culp2": {
+    "tensors": [
+      {
+        "key": "model.language_model.layers.11.mlp.experts.down_proj",
+        "shape": [512, 512],
+        "dfloat11_bpw": 10.601,
+        "formats": {
+          "Q4_K": {"culp2_bpw": 7.502, "savings_vs_df11_pct": 29.23, "escape_rate_pct": 4.576},
+          "IQ4_NL": {"culp2_bpw": 7.489, "savings_vs_df11_pct": 29.36, "escape_rate_pct": 6.066},
+          "Q4_K_AGD": {"culp2_bpw": 7.477, "agd_gain_bpw": 0.025}
+        }
+      },
+      {
+        "key": "model.language_model.layers.11.mlp.experts.gate_up_proj",
+        "shape": [128, 2048],
+        "dfloat11_bpw": 10.593,
+        "formats": {
+          "Q4_K": {"culp2_bpw": 7.518, "savings_vs_df11_pct": 29.03, "escape_rate_pct": 4.697},
+          "IQ4_NL": {"culp2_bpw": 7.505, "savings_vs_df11_pct": 29.15, "escape_rate_pct": 6.19},
+          "Q4_K_AGD": {"culp2_bpw": 7.464, "agd_gain_bpw": 0.054}
+        }
+      },
+      {
+        "key": "model.language_model.layers.12.mlp.experts.down_proj",
+        "shape": [512, 512],
+        "dfloat11_bpw": 10.603,
+        "formats": {
+          "Q4_K": {"culp2_bpw": 7.508, "savings_vs_df11_pct": 29.19, "escape_rate_pct": 4.563},
+          "IQ4_NL": {"culp2_bpw": 7.503, "savings_vs_df11_pct": 29.24, "escape_rate_pct": 6.162},
+          "Q4_K_AGD": {"culp2_bpw": 7.483, "agd_gain_bpw": 0.025}
+        }
+      },
+      {
+        "key": "model.language_model.layers.12.mlp.experts.gate_up_proj",
+        "shape": [128, 2048],
+        "dfloat11_bpw": 10.612,
+        "formats": {
+          "Q4_K": {"culp2_bpw": 7.547, "savings_vs_df11_pct": 28.88, "escape_rate_pct": 4.781},
+          "IQ4_NL": {"culp2_bpw": 7.542, "savings_vs_df11_pct": 28.93, "escape_rate_pct": 6.392},
+          "Q4_K_AGD": {"culp2_bpw": 7.484, "agd_gain_bpw": 0.063}
+        }
+      },
+      {
+        "key": "model.language_model.hyper_connection_mixer.input_mix_weight_down.weight",
+        "shape": [32, 8192],
+        "dfloat11_bpw": 10.913,
+        "formats": {
+          "Q4_K": {"culp2_bpw": 8.001, "savings_vs_df11_pct": 26.68, "escape_rate_pct": 6.385},
+          "IQ4_NL": {"culp2_bpw": 8.041, "savings_vs_df11_pct": 26.32, "escape_rate_pct": 9.156},
+          "Q4_K_AGD": {"culp2_bpw": 7.456, "agd_gain_bpw": 0.545}
+        }
+      },
+      {
+        "key": "model.language_model.hyper_connection_mixer.input_mix_weight_up.weight",
+        "shape": [1024, 256],
+        "dfloat11_bpw": 10.997,
+        "formats": {
+          "Q4_K": {"culp2_bpw": 8.935, "savings_vs_df11_pct": 18.75, "escape_rate_pct": 11.452},
+          "IQ4_NL": {"culp2_bpw": 9.192, "savings_vs_df11_pct": 16.41, "escape_rate_pct": 17.277},
+          "Q4_K_AGD": {"culp2_bpw": 7.586, "agd_gain_bpw": 1.349}
+        }
+      },
+      {
+        "key": "model.language_model.layers.0.attn_hyper_connection.input_mix_weight_up.weight",
+        "shape": [1024, 256],
+        "dfloat11_bpw": 11.019,
+        "formats": {
+          "Q4_K": {"culp2_bpw": 8.373, "savings_vs_df11_pct": 24.01, "escape_rate_pct": 8.329},
+          "IQ4_NL": {"culp2_bpw": 8.409, "savings_vs_df11_pct": 23.69, "escape_rate_pct": 11.572},
+          "Q4_K_AGD": {"culp2_bpw": 7.445, "agd_gain_bpw": 0.928}
+        }
+      },
+      {
+        "key": "model.language_model.layers.0.linear_attn.in_proj_z.weight",
+        "shape": [128, 2048],
+        "dfloat11_bpw": 10.709,
+        "formats": {
+          "Q4_K": {"culp2_bpw": 7.741, "savings_vs_df11_pct": 27.72, "escape_rate_pct": 5.436},
+          "IQ4_NL": {"culp2_bpw": 7.738, "savings_vs_df11_pct": 27.74, "escape_rate_pct": 7.41},
+          "Q4_K_AGD": {"culp2_bpw": 7.45, "agd_gain_bpw": 0.291}
+        }
+      },
+      {
+        "key": "model.language_model.layers.0.linear_attn.out_proj.weight",
+        "shape": [64, 4096],
+        "dfloat11_bpw": 10.791,
+        "formats": {
+          "Q4_K": {"culp2_bpw": 7.917, "savings_vs_df11_pct": 26.63, "escape_rate_pct": 6.115},
+          "IQ4_NL": {"culp2_bpw": 7.92, "savings_vs_df11_pct": 26.61, "escape_rate_pct": 8.445},
+          "Q4_K_AGD": {"culp2_bpw": 7.457, "agd_gain_bpw": 0.46}
+        }
+      },
+      {
+        "key": "model.language_model.layers.1.linear_attn.in_proj_b.weight",
+        "shape": [32, 2048],
+        "dfloat11_bpw": 10.841,
+        "formats": {
+          "Q4_K": {"culp2_bpw": 8.796, "savings_vs_df11_pct": 18.86, "escape_rate_pct": 7.993},
+          "IQ4_NL": {"culp2_bpw": 8.747, "savings_vs_df11_pct": 19.32, "escape_rate_pct": 11.594},
+          "Q4_K_AGD": {"culp2_bpw": 7.821, "agd_gain_bpw": 0.975}
+        }
+      },
+      {
+        "key": "model.language_model.layers.1.linear_attn.in_proj_z.weight",
+        "shape": [128, 2048],
+        "dfloat11_bpw": 10.837,
+        "formats": {
+          "Q4_K": {"culp2_bpw": 8.569, "savings_vs_df11_pct": 20.93, "escape_rate_pct": 9.159},
+          "IQ4_NL": {"culp2_bpw": 8.656, "savings_vs_df11_pct": 20.13, "escape_rate_pct": 13.21},
+          "Q4_K_AGD": {"culp2_bpw": 7.388, "agd_gain_bpw": 1.181}
+        }
+      },
+      {
+        "key": "model.language_model.layers.1.linear_attn.out_proj.weight",
+        "shape": [64, 4096],
+        "dfloat11_bpw": 10.689,
+        "formats": {
+          "Q4_K": {"culp2_bpw": 7.644, "savings_vs_df11_pct": 28.49, "escape_rate_pct": 5.033},
+          "IQ4_NL": {"culp2_bpw": 7.65, "savings_vs_df11_pct": 28.43, "escape_rate_pct": 6.949},
+          "Q4_K_AGD": {"culp2_bpw": 7.466, "agd_gain_bpw": 0.178}
+        }
+      }
+    ],
+    "summary": {
+      "tensors_audited": 12,
+      "mean_dfloat11_bpw": 10.767,
+      "mean_culp2_q4k_bpw": 8.004,
+      "mean_culp2_q4k_agd_bpw": 7.498,
+      "mean_culp2_iq4nl_bpw": 8.033,
+      "q4k_savings_vs_df11_pct": 25.66,
+      "q4k_agd_savings_vs_df11_pct": 30.36,
+      "gate1a_pass": true
+    }
+  },
+  "gate1b_real_moe_routers": [
+    {"key": "model.language_model.layers.0.mlp.gate.weight", "num_experts": 256, "top_k": 8, "top25pct_hit_share_pct": 65.04, "sticky_overlap": 0.454},
+    {"key": "model.language_model.layers.1.mlp.gate.weight", "num_experts": 256, "top_k": 8, "top25pct_hit_share_pct": 62.94, "sticky_overlap": 0.461},
+    {"key": "model.language_model.layers.10.mlp.gate.weight", "num_experts": 256, "top_k": 8, "top25pct_hit_share_pct": 58.3, "sticky_overlap": 0.435},
+    {"key": "model.language_model.layers.15.mlp.gate.weight", "num_experts": 256, "top_k": 8, "top25pct_hit_share_pct": 57.57, "sticky_overlap": 0.46},
+    {"key": "model.language_model.layers.24.mlp.gate.weight", "num_experts": 256, "top_k": 8, "top25pct_hit_share_pct": 60.06, "sticky_overlap": 0.443},
+    {"key": "model.language_model.layers.25.mlp.gate.weight", "num_experts": 256, "top_k": 8, "top25pct_hit_share_pct": 64.99, "sticky_overlap": 0.463},
+    {"key": "model.language_model.layers.26.mlp.gate.weight", "num_experts": 256, "top_k": 8, "top25pct_hit_share_pct": 69.19, "sticky_overlap": 0.462},
+    {"key": "model.language_model.layers.35.mlp.gate.weight", "num_experts": 256, "top_k": 8, "top25pct_hit_share_pct": 69.73, "sticky_overlap": 0.469},
+    {"key": "model.language_model.layers.7.mlp.gate.weight", "num_experts": 256, "top_k": 8, "top25pct_hit_share_pct": 56.45, "sticky_overlap": 0.435},
+    {"key": "model.language_model.layers.8.mlp.gate.weight", "num_experts": 256, "top_k": 8, "top25pct_hit_share_pct": 54.74, "sticky_overlap": 0.415}
+  ],
+  "gate2_real_cuda_kernel": {
+    "source": "REAL_CHECKPOINT_WEIGHTS",
+    "gpu_name": "NVIDIA L4",
+    "weights_verified": 16777216,
+    "bit_errors": 0,
+    "culp2_bpw": 7.356,
+    "cuda_decode_ms": 0.8883,
+    "cuda_decode_bf16_gb_s": 37.77,
+    "pcie_raw_bf16_h2d_ms": 2.7207,
+    "pcie_raw_bf16_h2d_gb_s": 12.33,
+    "culp2_h2d_plus_decode_ms": 2.1532,
+    "real_e2e_speedup_vs_raw_bf16_h2d": 1.26,
+    "gate2_pass": true
+  }
+}
