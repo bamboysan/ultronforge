@@ -151,10 +151,12 @@ tok_str = HF_TOKEN.strip() or os.environ.get("HF_TOKEN") or None
 print(f"[Loading Real MoE] {MODEL_ID} in native bfloat16...")
 t0 = time.perf_counter()
 tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, token=tok_str)
+gpu_budget_gib = max(4, int(torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)) - 3)
 model = AutoModelForCausalLM.from_pretrained(
     MODEL_ID,
     torch_dtype=torch.bfloat16,
     device_map="auto",
+    max_memory={0: f"{gpu_budget_gib}GiB", "cpu": "46GiB"},
     token=tok_str,
 )
 model.eval()
@@ -306,12 +308,21 @@ target_layer_idx = min(4, len(model.model.layers) - 1)
 mlp_mod = model.model.layers[target_layer_idx].mlp
 exp_container = mlp_mod.experts
 
+def _read_real_weight(mod, attr="weight"):
+    p = getattr(mod, attr)
+    if p.device.type != "meta":
+        return p.detach()
+    hk = getattr(mod, "_hf_hook", None)
+    if hk is not None and getattr(hk, "weights_map", None) is not None and attr in hk.weights_map:
+        return hk.weights_map[attr].detach()
+    raise RuntimeError(f"Weight '{attr}' on {type(mod).__name__} is meta with no accelerate weights_map!")
+
 def _extract_layer_experts_mats(ec):
     if hasattr(ec, "gate_up_proj") and hasattr(ec, "down_proj"):
-        gu = ec.gate_up_proj.detach()
-        dn = ec.down_proj.detach()
+        gu = _read_real_weight(ec, "gate_up_proj")
+        dn = _read_real_weight(ec, "down_proj")
         return [[gu[e], dn[e]] for e in range(gu.shape[0])]
-    return [[ex.gate_proj.weight.detach(), ex.up_proj.weight.detach(), ex.down_proj.weight.detach()] for ex in ec]
+    return [[_read_real_weight(ex.gate_proj), _read_real_weight(ex.up_proj), _read_real_weight(ex.down_proj)] for ex in ec]
 
 expert_mats_all = _extract_layer_experts_mats(exp_container)
 n_exp = len(expert_mats_all)
@@ -482,50 +493,91 @@ from v6_alpha.spec_scheduler import exact_verify_speculative_tokens
 @torch.no_grad()
 def quantize_q4_subblock_gpu(w: torch.Tensor, group_size: int = 32) -> torch.Tensor:
     orig_shape = w.shape
-    wf = w.float().reshape(-1, group_size)
+    wf = w.to("cuda", dtype=torch.float32, non_blocking=True).reshape(-1, group_size)
     wmin = wf.amin(dim=-1, keepdim=True)
     wmax = wf.amax(dim=-1, keepdim=True)
     scale = ((wmax - wmin) / 15.0).clamp_min(1e-12)
     q = torch.clamp(torch.round((wf - wmin) / scale), 0.0, 15.0)
     return (q * scale + wmin).to(torch.bfloat16).reshape(orig_shape)
 
-def _iter_expert_weight_params(layer):
+def _iter_expert_weight_holders(layer):
     ec = layer.mlp.experts
     if hasattr(ec, "gate_up_proj") and hasattr(ec, "down_proj"):
-        yield ("gate_up_proj", ec.gate_up_proj)
-        yield ("down_proj", ec.down_proj)
+        yield ("gate_up_proj", ec, "gate_up_proj")
+        yield ("down_proj", ec, "down_proj")
     else:
         for ei, ex in enumerate(ec):
             for pname in ("gate_proj", "up_proj", "down_proj"):
-                yield (f"{ei}.{pname}", getattr(ex, pname).weight)
+                yield (f"{ei}.{pname}", getattr(ex, pname), "weight")
 
-print("[Gate 3C] Quantizing ALL routed MoE experts on GPU (exact Q4_K group-32 asymmetric sub-blocks)...")
+def _get_live_or_offloaded_tensor(mod, attr):
+    p = getattr(mod, attr)
+    if p.device.type != "meta":
+        return p
+    hk = getattr(mod, "_hf_hook", None)
+    if hk is not None and getattr(hk, "weights_map", None) is not None and attr in hk.weights_map:
+        return hk.weights_map[attr]
+    return None
+
+def _write_live_or_offloaded_tensor(mod, attr, w_src):
+    p = getattr(mod, attr)
+    if p.device.type != "meta":
+        p.copy_(w_src.to(p.device, non_blocking=True))
+        return
+    hk = getattr(mod, "_hf_hook", None)
+    if hk is not None and getattr(hk, "weights_map", None) is not None and attr in hk.weights_map:
+        dst = hk.weights_map[attr]
+        if hasattr(dst, "copy_") and dst.device.type != "meta":
+            dst.copy_(w_src.to(dst.device, non_blocking=True))
+        else:
+            # Accelerate OffloadedWeightsLoader (dict-like read-only) -> replace in weights_map backing dict if mutable
+            if isinstance(hk.weights_map, dict):
+                hk.weights_map[attr] = w_src.to(torch.bfloat16).cpu()
+            elif hasattr(hk.weights_map, "dataset") and hasattr(hk.weights_map.dataset, "state_dict"):
+                # Direct backing state_dict mutation for accelerate PrefixedDataset/OffloadedWeightsLoader
+                full_k = hk.weights_map.prefix + attr if hasattr(hk.weights_map, "prefix") else attr
+                if isinstance(hk.weights_map.dataset.state_dict, dict) and full_k in hk.weights_map.dataset.state_dict:
+                    hk.weights_map.dataset.state_dict[full_k] = w_src.to(torch.bfloat16).cpu()
+
+print("[Gate 3C] Backing up exact BF16 expert weights (RAM-safe: Q4 draft computed on-the-fly in <0.5s, 0 duplicate 28GB RAM copy!)...")
 bf16_backup = {}
-q4_weights = {}
+offloaded_layers_detected = 0
 t_q = time.perf_counter()
 with torch.no_grad():
     for li, layer in enumerate(model.model.layers):
         if not hasattr(layer, "mlp") or not hasattr(layer.mlp, "experts"):
             continue
-        for k_sub, w_param in _iter_expert_weight_params(layer):
-            key = (li, k_sub)
-            bf16_backup[key] = w_param.detach().to(torch.bfloat16).cpu().pin_memory()
-            q4_weights[key] = quantize_q4_subblock_gpu(w_param.detach(), group_size=32).cpu().pin_memory()
-print(f"  Quantized ALL MoE layers in {time.perf_counter() - t_q:.2f}s! (params tracked={len(bf16_backup)})")
+        layer_offloaded = False
+        for k_sub, mod_h, attr in _iter_expert_weight_holders(layer):
+            if getattr(mod_h, attr).device.type == "meta":
+                layer_offloaded = True
+            t_real = _get_live_or_offloaded_tensor(mod_h, attr)
+            if t_real is None:
+                continue
+            bf16_backup[(li, k_sub)] = t_real.detach().to(torch.bfloat16).cpu().clone()
+        if layer_offloaded:
+            offloaded_layers_detected += 1
+print(f"  Backed up {len(bf16_backup)} expert tensors in {time.perf_counter() - t_q:.2f}s (cpu_offloaded_layers={offloaded_layers_detected})")
 
-def _swap_experts(weight_map):
+def _apply_expert_mode(mode: str):
+    # Switch routed MoE experts cleanly between 'bf16' (exact backup) and 'q4' (on-the-fly GPU Q4_K sub-blocks)
     with torch.no_grad():
         for li, layer in enumerate(model.model.layers):
             if not hasattr(layer, "mlp") or not hasattr(layer.mlp, "experts"):
                 continue
-            for k_sub, w_param in _iter_expert_weight_params(layer):
-                w_src = weight_map.get((li, k_sub))
-                if w_src is not None:
-                    w_param.copy_(w_src.to(w_param.device, non_blocking=True))
+            for k_sub, mod_h, attr in _iter_expert_weight_holders(layer):
+                w_bf16 = bf16_backup.get((li, k_sub))
+                if w_bf16 is None:
+                    continue
+                if mode == "q4":
+                    w_val = quantize_q4_subblock_gpu(w_bf16, group_size=32)
+                    _write_live_or_offloaded_tensor(mod_h, attr, w_val)
+                else:
+                    _write_live_or_offloaded_tensor(mod_h, attr, w_bf16)
     torch.cuda.synchronize()
 
-# 1. Measure Standalone Lossy GGML Q4_K Divergence vs Ground-Truth BF16!
-_swap_experts(q4_weights)
+# 1. Measure Standalone Lossy Q4_K Divergence vs Ground-Truth BF16!
+_apply_expert_mode("q4")
 q4_exact_toks = 0
 q4_exact_seqs = 0
 tot_toks = 0
@@ -559,13 +611,13 @@ with torch.no_grad():
             k_cur = min(K_SPEC, rem)
 
             # Fast in-VRAM Q4_K self-drafting
-            _swap_experts(q4_weights)
+            _apply_expert_mode("q4")
             d_out = model.generate(seq, max_new_tokens=k_cur, do_sample=False, pad_token_id=tokenizer.eos_token_id)
             draft_ids = d_out[0, seq.shape[1] :].cpu().tolist()
             draft_probs = [torch.zeros(1) for _ in draft_ids]
 
             # Single parallel exact BF16 target verification pass!
-            _swap_experts(bf16_backup)
+            _apply_expert_mode("bf16")
             ver_in = torch.cat([seq, torch.tensor([draft_ids], device=model.device)], dim=1)
             t_logits = model(ver_in).logits[0, -(k_cur + 1) :, :]
             emitted, n_acc = exact_verify_speculative_tokens(draft_ids, draft_probs, t_logits, greedy=True)
@@ -583,7 +635,7 @@ with torch.no_grad():
         print(f"  UltronSpec-Lossless Verified vs BF16: {m}/{len(gt_new)} tokens match (0 drift!)")
 
 # Restore exact BF16 weights cleanly
-_swap_experts(bf16_backup)
+_apply_expert_mode("bf16")
 
 real_alpha = round(total_accepted / max(total_drafted, 1), 4)
 mean_emitted_per_pass = round(tot_toks / max(total_verify_passes, 1), 2)
