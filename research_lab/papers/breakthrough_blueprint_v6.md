@@ -120,6 +120,11 @@ Both **Gate 1** and **Gate 2** were executed on real Google Colab **NVIDIA L4 (2
 | **Gate 2: Serial Single-Stream `H2D + Decode` Speedup** | `1.26x` (`2.153 ms`) | **`1.63x` (`1.670 ms`)** | vs `2.720 ms` raw BF16 H2D |
 | **Gate 2: Dual-Stream Pipelined BF16 Throughput & Speedup** | — | **`25.63 GB/s` (`1.309 ms`) → `2.08x`** | **`95.4%` of `2.18x` physical PCIe roofline!** |
 
-### Remaining Promotion Gates (Phase 4 — Before Merging into Production `src/ultronforge/`)
-- **Gate 3 — Live End-to-End MoE Self-Speculative + `.culp v2.1` Offload Prototype (`v6.0-alpha`):** Combine `Shared-LUT` `.culp v2.1 Turbo` + U-shaped data-driven Concave Cache Knapsack + `Optimal-J*` + real self-speculative rejection sampling on a live MoE checkpoint (`Qwen3-30B-A3B` / `Qwen4-35B-A3B`) on NVIDIA L4.
-- **Gate 4 — Real 9-Suite Head-to-Head (`ultronforge eval-hf`):** Prove `0.00%` LiveCodeBench / MATH-500 degradation vs full BF16 at interactive single-24GB-GPU throughput.
+### Phase 4 — `v6.0-alpha` Modular Engine & Gate 3 Live Open-Weight MoE Suite (`H14`–`H16` **CONFIRMED LOCALLY**)
+- **Modular Prototype Package (`research_lab/v6_alpha/`):**
+  - [`culp2_codec.py`](../v6_alpha/culp2_codec.py): Single-source-of-truth Shared-LUT `.culp v2.2` codec + **2D-Grid Batched Shared-LUT CUDA Kernel (`decode_batch_shared_lut`, `dim3(blocks, M)`)** decoding `M=1..16` unseen cold experts in **1 launch + 1 4-byte-aligned DMA** (`7.448 bpw`, KL gap **`+0.004 bpw`**, alignment overhead `<= 0.00073 bpw`, `0` bit errors — `exp_015`).
+  - [`spec_scheduler.py`](../v6_alpha/spec_scheduler.py): Data-driven Concave Cache Knapsack (auto-adapts to U-shaped/arbitrary real router curves), Decaying LFU-LRU, `Optimal-J*` MultiLayer-SpecStop, and Leviathan exact rejection sampling.
+  - [`moe_offload_engine.py`](../v6_alpha/moe_offload_engine.py): Live end-to-end PyTorch `UltronSpecMoEEngine` proven to recover **100.00% exact BF16 tokens (`80/80` vs standalone GGML Q4_K `88.75%`)** with `0` weight bit errors and `-52.42%` cold bytes vs raw BF16 (`3.74x` total I/O cut — `exp_014`).
+- **Gate 3 Live Colab NVIDIA L4 Validator Notebook (READY NOW):**
+  - [`UltronForge_v6_Gate3_Live_MoE_Colab.ipynb`](../notebooks/UltronForge_v6_Gate3_Live_MoE_Colab.ipynb) (audited by `exp_016`: 7 cells, 6/6 AST valid, `0` `shell=True`, 5/5 v2.2 Batched CUDA invariants) tests real live generation on `allenai/OLMoE-1B-7B-0125-Instruct` (13.8 GB) or `Qwen/Qwen1.5-MoE-A2.7B-Chat` (28.6 GB > 22 GB L4 VRAM!).
+- **Gate 4 (Post-Gate 3 Production Promotion):** Real 9-suite `ultronforge eval-hf` head-to-head proving `0.00%` LiveCodeBench / MATH-500 loss on a single 24 GB GPU before promoting `v6_alpha` into `src/ultronforge/`.

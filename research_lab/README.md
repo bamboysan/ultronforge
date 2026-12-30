@@ -14,14 +14,16 @@ This lab investigates **post-training, inference-time, compression, memory-hiera
 4. **Red-Team Skeptic (Adversarial Reviewer):** Actively falsifies every win and permanently logs every negative or partial finding (`exp_002`, `exp_003`, `exp_006`, `exp_008`, `exp_011`).
 
 ## Directory Map
-- [`state/hypotheses.json`](state/hypotheses.json) — Structured hypothesis registry (`H1`–`H12`) with mathematical bounds, kill criteria, and verdicts.
-- [`state/experiments.jsonl`](state/experiments.jsonl) — Append-only structured telemetry log of all 15 executed PoC runs.
-- [`state/findings.md`](state/findings.md) — Rolling lab notebook documenting Phase 1–3 breakthroughs, falsifications, and Red-Team audits.
-- [`state/smoke_gate1_report.json`](state/smoke_gate1_report.json) — Verified smoke output of the `O(1)`-RAM multi-shard safetensors validator (`exp_009`).
-- [`experiments/`](experiments/) — Reproducible PoCs (`exp_001` through `exp_012`).
-- [`notebooks/UltronForge_v6_Gate1_Gate2_Colab_Validator.ipynb`](notebooks/UltronForge_v6_Gate1_Gate2_Colab_Validator.ipynb) — Self-contained 8-cell Google Colab L4/T4/A100 Gate 1–2 Validator Notebook (`H12`).
-- [`dashboard/`](dashboard/) — Live Preview Web App v3.0 (`python research_lab/dashboard/server.py`, default `http://127.0.0.1:8799`).
-- [`papers/breakthrough_blueprint_v6.md`](papers/breakthrough_blueprint_v6.md) — Formal technical whitepaper & v6 systems blueprint (Rev 3.0).
+- [`v6_alpha/`](v6_alpha/) — Modular `UltronSpec-Lossless v6.0-alpha` prototype package (`culp2_codec.py`, `spec_scheduler.py`, `moe_offload_engine.py`, including 2D-grid `decode_batch_shared_lut` CUDA kernel).
+- [`state/hypotheses.json`](state/hypotheses.json) — Structured hypothesis registry (`H1`–`H16`) with mathematical bounds, kill criteria, and verdicts.
+- [`state/experiments.jsonl`](state/experiments.jsonl) — Append-only structured telemetry log of all executed PoC & real NVIDIA L4 silicon runs.
+- [`state/findings.md`](state/findings.md) — Rolling lab notebook documenting Phase 1–4 breakthroughs, falsifications, real L4 silicon passes, and Red-Team audits.
+- [`state/real_l4_v21_turbo_gate1_gate2_report.json`](state/real_l4_v21_turbo_gate1_gate2_report.json) — Verified REAL NVIDIA L4 silicon report (`83.68 GB/s` CUDA decode, `2.08x` dual-stream PCIe doubling, `0` bit errors across `16.78M` real `Qwen4-35B-A3B` weights).
+- [`experiments/`](experiments/) — Reproducible PoCs (`exp_001` through `exp_016`).
+- [`notebooks/UltronForge_v6_Gate1_Gate2_Colab_Validator.ipynb`](notebooks/UltronForge_v6_Gate1_Gate2_Colab_Validator.ipynb) — Gate 1–2 Real-Checkpoint & `.culp v2.1 Turbo` CUDA Silicon Validator.
+- [`notebooks/UltronForge_v6_Gate3_Live_MoE_Colab.ipynb`](notebooks/UltronForge_v6_Gate3_Live_MoE_Colab.ipynb) — Gate 3 Live Open-Weight MoE (`OLMoE-1B-7B` / `Qwen1.5-MoE-A2.7B`) End-to-End Validator.
+- [`dashboard/`](dashboard/) — Live Preview Web App v4.0 (`python research_lab/dashboard/server.py`, default `http://127.0.0.1:8799`).
+- [`papers/breakthrough_blueprint_v6.md`](papers/breakthrough_blueprint_v6.md) — Formal technical whitepaper & v6 systems blueprint.
 
 ## Quickstart
 ```bash

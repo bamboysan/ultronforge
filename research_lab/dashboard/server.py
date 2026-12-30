@@ -42,9 +42,12 @@ ALLOWED_EXPERIMENTS: dict[str, tuple[Path, list[str]]] = {
     "exp_011": (EXPERIMENTS_DIR / "exp_011_e2e_culp2_slab_engine_sim.py", []),
     "exp_011b": (EXPERIMENTS_DIR / "exp_011b_shared_layer_lut_slab_engine.py", []),
     "exp_012": (EXPERIMENTS_DIR / "exp_012_verify_colab_gate_suite.py", []),
+    "exp_014": (EXPERIMENTS_DIR / "exp_014_v6_alpha_engine_e2e_poc.py", []),
+    "exp_015": (EXPERIMENTS_DIR / "exp_015_fused_shared_lut_batched_kernel.py", []),
+    "exp_016": (EXPERIMENTS_DIR / "exp_016_verify_gate3_live_moe_notebook.py", []),
 }
 
-app = FastAPI(title="UltronForge Autonomous AI Research Lab — Live Dashboard", version="3.0.0")
+app = FastAPI(title="UltronForge Autonomous AI Research Lab — Live Dashboard", version="4.0.0")
 
 
 @app.get("/", response_class=HTMLResponse)

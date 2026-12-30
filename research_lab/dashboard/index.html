@@ -94,8 +94,8 @@
 <div class="wrap">
   <header>
     <div class="title">
-      <h1>UltronForge Autonomous AI Research Lab — Phase 1–3 (v3.0)</h1>
-      <p>Isolated Frontier Sandbox (<span class="mono">research_lab/</span>) · Base Repo <span class="mono">v5.3.0</span> (Untouched) · Hypotheses <span class="mono">H1–H12</span></p>
+      <h1>UltronForge Autonomous AI Research Lab — Phase 1–4 (v4.0)</h1>
+      <p>Isolated Frontier Sandbox (<span class="mono">research_lab/</span>) · Base Repo <span class="mono">v5.3.0</span> (Untouched) · Hypotheses <span class="mono">H1–H16</span></p>
     </div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <span class="pill"><span class="dot"></span> Live Auto-Sync (3s)</span>
@@ -106,27 +106,30 @@
   <div class="kpi-grid" id="kpiGrid"></div>
 
   <div class="tabs">
-    <button class="tab active" onclick="switchTab('overview', this)">Overview &amp; Phase 3 Kernel / Shared-LUT</button>
-    <button class="tab" onclick="switchTab('hypotheses', this)">Hypotheses H1–H12 &amp; Verdicts</button>
+    <button class="tab active" onclick="switchTab('overview', this)">Overview · Real L4 Silicon &amp; v6.0-alpha</button>
+    <button class="tab" onclick="switchTab('hypotheses', this)">Hypotheses H1–H16 &amp; Verdicts</button>
     <button class="tab" onclick="switchTab('experiments', this)">Experiment Telemetry &amp; Runner</button>
     <button class="tab" onclick="switchTab('findings', this)">Rolling Findings &amp; Red-Team</button>
-    <button class="tab" onclick="switchTab('paper', this)">v6 Breakthrough Blueprint (Rev 3.0)</button>
+    <button class="tab" onclick="switchTab('paper', this)">v6 Breakthrough Blueprint</button>
   </div>
 
   <div id="view-overview" class="view active">
     <div class="grid">
+      <div class="card" id="cardColabGateSuite"></div>
+      <div class="card" id="cardPhase4Engine"></div>
+    </div>
+    <div class="grid" style="margin-top:16px;">
       <div class="card" id="cardCulp2Kernel"></div>
       <div class="card" id="cardSharedLutRescue"></div>
     </div>
     <div class="grid" style="margin-top:16px;">
       <div class="card" id="chart40LSpecStop"></div>
-      <div class="card" id="cardColabGateSuite"></div>
+      <div class="card" id="chartCulpRealGgml"></div>
     </div>
     <div class="grid" style="margin-top:16px;">
-      <div class="card" id="chartCulpRealGgml"></div>
       <div class="card" id="chartHybridCpuGpu"></div>
+      <div class="card" id="tableE2E"></div>
     </div>
-    <div class="card" style="margin-top:16px;" id="tableE2E"></div>
   </div>
 
   <div id="view-hypotheses" class="view">
@@ -135,7 +138,7 @@
 
   <div id="view-experiments" class="view">
     <div class="card" style="margin-bottom:14px;">
-      <h3>Reproducible PoC Runner (H1–H12) <span class="mono" id="runStatus" style="color:var(--muted);font-weight:400;">Idle</span></h3>
+      <h3>Reproducible PoC Runner (H1–H16) <span class="mono" id="runStatus" style="color:var(--muted);font-weight:400;">Idle</span></h3>
       <div id="runnerBtns" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;"></div>
     </div>
     <div class="card" id="expLogTable"></div>
@@ -206,6 +209,9 @@ async function refresh() {
   const e11b = latest['exp_011b_shared_lut_culp2_slab_engine'];
   const e12 = latest['exp_012_colab_gate1_gate2_notebook_audit'];
   const e13b = latest['exp_013b_real_l4_v21_turbo_silicon'];
+  const e14 = latest['exp_014_v6_alpha_live_moe_engine'];
+  const e15 = latest['exp_015_batched_shared_lut_cuda_kernel'];
+  const e16 = latest['exp_016_gate3_live_moe_notebook_audit'];
 
   const l4RealGb = e13b ? e13b.metrics.gate2_real_cuda_kernel.cuda_decode_bf16_gb_s : '—';
   const l4PipeX = e13b ? e13b.metrics.gate2_real_cuda_kernel.real_pipelined_speedup_vs_raw_bf16_h2d : '—';
@@ -224,6 +230,28 @@ async function refresh() {
     <div class="kpi"><div class="lbl">40L Optimal-J* + Knapsack (H6)</div><div class="val">${p6Best ? p6Best.vs_naive_bf16 + 'x' : '—'}</div><div class="sub">${p6Best ? p6Best.vs_cached_unif + 'x vs cached · 1.92x uniform' : ''}</div></div>
     <div class="kpi"><div class="lbl">56B-A3B Exact BF16 (24GB)</div><div class="val">${qwenTps} tok/s</div><div class="sub">0.00% quality loss (13.1x vs naive)</div></div>
   `;
+
+  // Phase 4 Card: UltronSpec v6.0-alpha Live MoE Engine (H14) & Batched Shared-LUT Kernel (H15) + Gate 3 (H16)
+  if (e14 || e15) {
+    const m14 = e14 ? e14.metrics : {};
+    const m15 = e15 ? e15.metrics : {};
+    document.getElementById('cardPhase4Engine').innerHTML = `
+      <h3>Phase 4 · <span class="mono">v6.0-alpha</span> Live MoE Engine &amp; Batched Kernel (H14–H16) <span class="badge b-ok">Gate 3 Ready</span></h3>
+      <table>
+        <thead><tr><th>End-to-End Prototype Metric</th><th>Measured Value</th></tr></thead>
+        <tbody>
+          <tr><td>Standalone Real GGML Q4_K Token Match vs BF16</td><td class="mono" style="color:var(--amber);">${m14.standalone_q4k_tok_match_pct ?? '—'}% (seq exact: ${m14.standalone_q4k_seq_exact_pct ?? '—'}%)</td></tr>
+          <tr style="background:rgba(52,211,153,0.08);"><td><strong>UltronSpec v6.0-alpha Exact BF16 Recovery</strong></td><td class="mono" style="color:var(--emerald);font-weight:700;">${m14.v6_alpha_tok_match_pct ?? '—'}% tokens · ${m14.v6_alpha_seq_exact_pct ?? '—'}% seqs · ${m14.total_weight_bit_errors ?? 0} bit errors</td></tr>
+          <tr><td>Live Engine Shared-LUT .culp v2.2 &amp; Cold Cut</td><td class="mono" style="color:var(--cyan);font-weight:700;">${m14.mean_shared_lut_culp2_bpw ?? '—'} bpw (-${m14.cold_bytes_cut_vs_raw_bf16_pct ?? '—'}% vs BF16 · ${m14.total_io_reduction_vs_naive_bf16_x ?? '—'}x I/O cut)</td></tr>
+          <tr><td>Batched 2D-Grid Kernel (M=1..16 Unseen Experts)</td><td class="mono" style="color:var(--emerald);font-weight:700;">1 launch / 1 DMA · ${m15.unseen_16_bpw ?? '—'} bpw (KL ${m15.kl_gap_bpw ?? '—'}) · ${m15.total_bit_errors ?? 0} errors</td></tr>
+          <tr><td>Colab L4 Gate 3 Live-MoE Notebook (H16)</td><td class="mono">${e16 ? '7 cells · 6/6 AST OK · 5/5 v2.2 CUDA OK' : 'Pending'}</td></tr>
+        </tbody>
+      </table>
+      <div class="callout">
+        <strong>Ready for Live Open-Weight MoE Gate 3:</strong> Open <span class="mono">UltronForge_v6_Gate3_Live_MoE_Colab.ipynb</span> on Colab L4 to benchmark real <span class="mono">OLMoE-1B-7B</span> or <span class="mono">Qwen1.5-MoE-A2.7B</span> live!
+      </div>
+    `;
+  }
 
   // Phase 3 Card A: .culp v2 32 KB Static SRAM LUT & CUDA Roofline (exp_010)
   if (e10) {
